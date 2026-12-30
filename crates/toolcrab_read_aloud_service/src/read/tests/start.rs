@@ -11,34 +11,26 @@ use super::*;
 const SHORT_FIRST: &str = "Hello to you all.\n\nThis second part is a good deal longer than the \
                            first one.\n\nA third part ends the text here for good.";
 
+/// Decision record: `docs/adr/0093-read-aloud-playback.md`.
 #[test]
 fn the_start_waits_while_the_speech_ready_would_end_before_the_next_unit() {
-    // The measured sample: 1.12 s of speech voiced in 2.3 s, the next unit 3.9 s.
     assert!(waits_for_next(1, 1.12, 2.3, 1.12, Some(3.9)));
-    // A long first unit, a shorter next one.
     assert!(!waits_for_next(1, 7.96, 5.0, 7.96, Some(1.0)));
-    // No unit left.
     assert!(!waits_for_next(1, 0.5, 10.0, 0.5, None));
-    // A shorter next unit is judged as long as the last one took, never shorter.
     assert!(waits_for_next(1, 1.99, 2.0, 2.0, Some(0.5)));
     assert!(!waits_for_next(1, 2.0, 2.0, 2.0, Some(0.5)));
-    // A longer one by its share, the fixed part of a voicing added to both: (6 + 4) / (6 + 1).
     assert!(waits_for_next(1, 1.42, 1.0, 1.0, Some(4.0)));
     assert!(!waits_for_next(1, 1.43, 1.0, 1.0, Some(4.0)));
-    // Speech ready of several units counts whole.
     assert!(!waits_for_next(1, 6.0, 2.0, 1.0, Some(3.0)));
-    // An engine that took no time never holds; a unit of no sound waits for the next one.
     assert!(!waits_for_next(1, 0.5, 0.0, 0.5, Some(30.0)));
     assert!(!waits_for_next(1, 0.0, 0.0, 0.0, Some(1.0)));
     assert!(waits_for_next(1, 0.0, 1.0, 0.0, Some(1.0)));
 }
 
+/// Decision record: `docs/adr/0093-read-aloud-playback.md`.
 #[test]
 fn a_short_first_clause_starts_without_the_rest_of_its_sentence() {
-    // Measured, 16 steps: a 1.68 s clause voiced in 0.58 s, 1.4 s of it heard; the rest of
-    // its sentence, 4.52 s, took 0.78 s. Judged by its share alone it would wait (1.56 s).
     assert!(!waits_for_next(1, 1.4, 0.58, 1.68, Some(4.52)));
-    // A longer rest of up to 12.5 s still starts it; a slower voicing does not.
     assert!(!waits_for_next(1, 1.4, 0.58, 1.68, Some(12.5)));
     assert!(waits_for_next(1, 1.4, 0.58, 1.68, Some(13.0)));
     assert!(waits_for_next(1, 1.4, 1.2, 1.68, Some(4.52)));
@@ -46,13 +38,10 @@ fn a_short_first_clause_starts_without_the_rest_of_its_sentence() {
 
 #[test]
 fn the_start_waits_for_one_more_unit_at_most() {
-    // Voicing three times slower than the speech: one unit held waits, two never do.
     assert!(waits_for_next(1, 3.0, 9.0, 3.0, Some(6.0)));
     assert!(!waits_for_next(2, 9.0, 18.0, 6.0, Some(6.0)));
     assert!(!waits_for_next(3, 9.0, 18.0, 6.0, Some(6.0)));
-    // A unit of no sound held twice: the start no longer waits.
     assert!(!waits_for_next(2, 0.0, 1.0, 0.0, Some(1.0)));
-    // Fast voicing starts with one unit; no unit left starts at any count.
     assert!(!waits_for_next(1, 3.0, 0.5, 3.0, Some(6.0)));
     assert!(!waits_for_next(1, 3.0, 9.0, 3.0, None));
     assert!(!waits_for_next(2, 9.0, 18.0, 6.0, None));
@@ -81,7 +70,6 @@ fn raw_and_played(samples: &[i16]) -> (f64, f64) {
 
 #[test]
 fn the_start_judges_the_speech_ready_by_what_will_play() {
-    // A 3 s unit, 2 s of it padding, voiced in 2 s; the next unit as long.
     let (raw, played) = raw_and_played(&padded(1.0, 1.0));
     assert!(played < 1.2, "padding trimmed: {played}");
     assert!(
@@ -89,9 +77,7 @@ fn the_start_judges_the_speech_ready_by_what_will_play() {
         "raw would start"
     );
     assert!(waits_for_next(1, played, 2.0, raw, Some(raw)), "it waits");
-    // The cap still ends the wait.
     assert!(!waits_for_next(MAX_HELD, played, 2.0, raw, Some(raw)));
-    // A unit with no padding plays all of it: the same numbers as raw.
     let (raw, played) = raw_and_played(&padded(0.0, 2.0));
     assert_eq!(played, raw);
     assert!(!waits_for_next(1, played, 2.0, raw, Some(raw)));
@@ -101,7 +87,6 @@ fn the_start_judges_the_speech_ready_by_what_will_play() {
 #[test]
 fn played_speech_exactly_as_long_as_the_next_voicing_starts_at_once() {
     let (raw, played) = raw_and_played(&padded(1.0, 1.0));
-    // The next unit, as long, is judged to take `played` seconds to voice: ready meets it.
     assert!(!waits_for_next(1, played, played, raw, Some(raw)));
     assert!(waits_for_next(1, played, played + 0.001, raw, Some(raw)));
 }
@@ -111,6 +96,7 @@ fn a_unit_without_a_time_budget_is_judged_by_its_characters() {
     let piece = |text: &str, duration| toolcrab_tts::Piece {
         text: text.into(),
         language: toolcrab_tts::Language::Other,
+        voice_language: toolcrab_tts::Language::Other,
         duration,
         paragraph_end: true,
         source: 0..text.len(),
@@ -166,7 +152,6 @@ fn slow_voicing_starts_the_player_with_the_second_unit_voiced() {
     let (rig, hand, _) = controlled("hold-slow", SHORT_FIRST.len());
     let id = at_unit_one(&rig, &hand, SHORT_FIRST, 10_000);
     holds(&rig, id);
-    // Unit 1 voiced far slower than it speaks; unit 2 stays held at its first piece of sound.
     hand.ms.fetch_add(60_000, Ordering::SeqCst);
     rig.gates.chunk.set(Some(CHUNKS));
     until("the start before unit 2 is voiced", || {

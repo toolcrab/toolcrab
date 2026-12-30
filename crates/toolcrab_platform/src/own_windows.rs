@@ -1,5 +1,6 @@
 //! Which of this app's windows hold the focus, as the UI toolkit reports it: what
-//! `this_app_is_active` answers where no other app's window can be asked about (native Wayland).
+//! [`crate::this_app_is_active`] answers where no other app's window can be asked about (native
+//! Wayland).
 
 use std::collections::BTreeSet;
 use std::sync::Mutex;
@@ -22,7 +23,6 @@ impl Focused {
         }
     }
 
-    /// One of the windows holds the focus.
     pub fn any(&self) -> bool {
         !self.0.is_empty()
     }
@@ -55,7 +55,6 @@ mod tests {
         assert!(!focused.any(), "none at start");
         focused.set(1, true);
         assert!(focused.any());
-        // The focus moves from window 1 to 2, the gain told before the loss.
         focused.set(2, true);
         focused.set(1, false);
         assert!(focused.any(), "window 2 still has it");

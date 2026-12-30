@@ -23,7 +23,7 @@ pub const CAPTURE_EXCLUSION_BUILD: u32 = 19041;
 
 /// Poll interval while the pointer moves or a button is held.
 pub const FAST_POLL: Duration = Duration::from_millis(16);
-/// Poll interval once the pointer has rested for `REST`.
+/// Poll interval once the pointer has rested for [`REST`].
 pub const SLOW_POLL: Duration = Duration::from_millis(100);
 pub const REST: Duration = Duration::from_secs(1);
 
@@ -76,8 +76,8 @@ pub struct Sample {
 /// The events between poll `before` (`None`: the first) and `now`; `clicked_between`: a button
 /// went down and up again between them, which the two polls cannot see. A press found by a poll
 /// is at `now` and from where `before` saw the pointer with no button down, and the move follows
-/// it. A click between two polls is released at `from`, where the island places its press, so the
-/// move after it is plain hover there.
+/// it. A click between two polls is released at the `from` of its [`PointerEvent::Down`], where the
+/// island places its press, so the move after it is plain hover there.
 pub fn pointer_events(
     before: Option<Sample>,
     now: Sample,
@@ -111,13 +111,14 @@ pub fn pointer_events(
 }
 
 /// The poll the first one after a full-screen cover is compared with, `last` being the one before
-/// it: a held button's, so a release during the cover still comes as one `Up` and a button held
-/// through it brings no second `Down`; otherwise none, so the pointer is reported where it is.
+/// it: a held button's, so a release during the cover still comes as one [`PointerEvent::Up`] and a
+/// button held through it brings no second [`PointerEvent::Down`]; otherwise none, so the pointer
+/// is reported where it is.
 pub fn kept_through_cover(last: Option<Sample>) -> Option<Sample> {
     last.filter(|sample| sample.pressed)
 }
 
-/// How long to wait before the next poll: fast while the pointer moved within `REST` or a button
+/// How long to wait before the next poll: fast while the pointer moved within [`REST`] or a button
 /// is held, slow while it rests.
 pub fn poll_interval(still_for: Duration, pressed: bool) -> Duration {
     if pressed || still_for < REST {
@@ -352,7 +353,6 @@ mod tests {
         assert!(!on_island(press_of(&events)), "{events:?}");
         assert_eq!(events.last(), Some(&PointerEvent::Moved(200.0, 20.0)));
         assert!(on_island(events.last().expect("the move")));
-        // Just past the zone's edge counts as beside it too.
         let events = pointer_events(
             Some(sample(300.0, 39.0, false)),
             sample(299.0, 39.0, true),
@@ -384,8 +384,6 @@ mod tests {
 
     #[test]
     fn a_press_after_a_quick_move_is_seen_where_it_happened() {
-        // A move into the tray popover and a click there within one poll: the popover reads the
-        // press `at`, which must be inside it.
         let popover =
             |(x, y): (f64, f64)| (500.0..800.0).contains(&x) && (30.0..430.0).contains(&y);
         let resting = sample(900.0, 200.0, false);
@@ -481,7 +479,6 @@ mod tests {
                 "{covered_polls} polls covered"
             );
         }
-        // Released where it was pressed: the release alone.
         let still = sample(5.0, 5.0, true);
         assert_eq!(
             across_a_cover(
@@ -532,7 +529,6 @@ mod tests {
             events,
             vec![PointerEvent::Moved(1.0, 1.0), PointerEvent::Moved(4.0, 4.0)]
         );
-        // A press begun while covered lands where the pointer is, not where it was before.
         let events = across_a_cover(&[sample(1.0, 1.0, false)], 2, &[sample(4.0, 4.0, true)]);
         assert_eq!(
             events,

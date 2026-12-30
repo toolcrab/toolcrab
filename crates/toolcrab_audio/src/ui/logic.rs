@@ -9,7 +9,9 @@ use toolcrab_platform::equalizer::{BANDS, EqPreset, MAX_BAND_DB};
 use super::eq_mode::EqMode;
 use super::processing::LINE_HEIGHT;
 use crate::service::{EqChoice, EqPoints, EqSetting, Presets};
-use toolcrab_platform::{AudioSide, BoostProblem, TapError};
+use toolcrab_platform::{
+    AudioSide, BoostProblem, ControlState, DefaultDevice, OutputDevice, TapError,
+};
 use toolcrab_ui::settings_page::setting_label;
 use toolcrab_ui::{Lucide, Presentation, i18n, key, t, tokens};
 
@@ -48,15 +50,15 @@ pub fn still_held<K: PartialEq>(held: Option<&K>, drags: bool, open: Option<&K>)
 
 /// A dragged value this close to 100 % lands on 100 %.
 pub const SNAP_ZONE: u16 = 3;
-/// ← / → change the volume by this much; with ⇧ by `FINE_STEP`.
+/// ← / → change the volume by this much; with ⇧ by [`FINE_STEP`].
 pub const STEP: i32 = 5;
 pub const FINE_STEP: i32 = 1;
 /// How often levels are read while the mixer is on screen (12.5 Hz).
 pub const LEVEL_REFRESH: Duration = Duration::from_millis(80);
 /// How often the mixer is redrawn while a level indicator moves (30 Hz).
 pub const ANIMATION_FRAME: Duration = Duration::from_micros(33_333);
-/// The mixer counts as hidden when it has not been drawn for this long (another tab, or the
-/// popover closed); then it stops renewing the meters' lease.
+/// The mixer counts as hidden when it has not been drawn for this long (another tab, or the popover
+/// closed).
 pub const SHOWN_WITHIN: Duration = Duration::from_millis(250);
 /// Levels below this show no indicator at all.
 pub const LEVEL_SHOWN: f32 = 0.02;
@@ -70,9 +72,9 @@ pub fn row_key(app: &AudioApp) -> String {
     app.key().unwrap_or_else(|| format!("pid:{}", app.pid))
 }
 
-/// The name of `app` for a screen reader, which its row, strip and panel are groups of: the
-/// shown one, or without one the app id or the process (`service::apps::group` names an app the
-/// same way).
+/// The name of `app` for a screen reader, which its row, strip and panel are groups of: the shown
+/// one, or without one the app id or the process ([`crate::service::group`] names an app the same
+/// way).
 pub fn spoken_name(app: &AudioApp) -> String {
     if app.name.trim().is_empty() {
         app.key().unwrap_or_else(|| format!("Process {}", app.pid))
@@ -114,7 +116,6 @@ pub fn master_equalizer_name() -> String {
     t!("audio.master.equalizer_name")
 }
 
-/// The icon of a device's transport.
 pub fn transport_icon(transport: toolcrab_platform::Transport) -> toolcrab_ui::Lucide {
     use toolcrab_platform::Transport::*;
 
@@ -185,7 +186,6 @@ pub fn default_device_menu(
         .collect()
 }
 
-/// The tooltip of an app's device button.
 pub fn app_device_tooltip(chosen: Option<&crate::service::AppOutput>) -> String {
     match chosen {
         None => t!("audio.device.plays_on_default"),
@@ -194,8 +194,26 @@ pub fn app_device_tooltip(chosen: Option<&crate::service::AppOutput>) -> String 
     }
 }
 
+/// The locale key of the sentence for `error`; the step and the number are only in the log.
+///
+/// Decision record: `docs/adr/0140-failures-say-why-in-the-apps-language.md`.
+fn tap_error_key(error: &TapError) -> &'static str {
+    match error {
+        TapError::ProcessesGone => toolcrab_ui::key!("audio.reason.processes_gone"),
+        TapError::NoOutputDevice => toolcrab_ui::key!("audio.reason.no_output_device"),
+        TapError::NoMicrophoneAccess | TapError::MicrophoneAccessPending => {
+            toolcrab_ui::key!("audio.reason.no_microphone_access")
+        }
+        TapError::Refused { .. } => toolcrab_ui::key!("audio.reason.refused"),
+        TapError::Failed { .. } | TapError::NoAudioThread => {
+            toolcrab_ui::key!("audio.reason.failed")
+        }
+    }
+}
+
 /// Why `app` cannot be controlled, why its tap failed, or why its equalizer or its volume above
-/// 100 % is not heard, in the user's language (the commands return the English `AudioApp::reason`).
+/// 100 % is not heard, in the user's language (the commands return the English
+/// [`AudioApp::reason`]).
 pub fn reason_label(app: &AudioApp) -> Option<String> {
     if let Some(denial) = app.denial {
         return Some(match denial {
@@ -209,22 +227,8 @@ pub fn reason_label(app: &AudioApp) -> Option<String> {
             Denial::ProAudio => t!("audio.reason.pro_audio"),
         });
     }
-    let tap = app.tap_error.as_ref().map(|error| match error {
-        TapError::ProcessesGone => t!("audio.reason.processes_gone"),
-        TapError::NoOutputDevice => t!("audio.reason.no_output_device"),
-        TapError::NoMicrophoneAccess | TapError::MicrophoneAccessPending => {
-            t!("audio.reason.no_microphone_access")
-        }
-        TapError::Refused { step, status } => {
-            t!("audio.reason.refused", step = step, status = status)
-        }
-        TapError::Failed { step, status } => t!(
-            "audio.reason.failed",
-            step = step,
-            status = format!("0x{:08x}", *status as u32)
-        ),
-    });
-    tap.or_else(|| {
+    let tap = app.tap_error.as_ref().map(tap_error_key);
+    tap.map(|key| t!(key)).or_else(|| {
         let percent = percent_text(100);
         let ReplayProblem { lost, why } = app.boost_problem?;
         Some(match (lost, why) {
@@ -260,32 +264,67 @@ pub fn problem_label(app: &AudioApp) -> Option<String> {
     app.controllable.then(|| reason_label(app)).flatten()
 }
 
-/// The output picker's tooltip for the current device's `name` (`None`: no output); without
-/// `choosable` (the system's default device cannot be chosen here) it only names the device.
-pub fn output_tooltip(name: Option<&str>, choosable: bool) -> String {
-    if !choosable {
-        return t!("audio.output.plain_tooltip", name = output_name(name));
+/// The default device of one side as the pickers and the widget show it.
+///
+/// Decision record: `docs/adr/0037-audio-taps-and-settings.md`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CurrentDevice {
+    Listed(OutputDevice),
+    /// There is none, or it is not in the list.
+    None,
+    /// The system did not say whether there is one.
+    Unread,
+}
+
+impl CurrentDevice {
+    pub fn of(default: &DefaultDevice, devices: &[OutputDevice]) -> Self {
+        let uid = match default {
+            DefaultDevice::Present(uid) => uid,
+            DefaultDevice::Missing => return CurrentDevice::None,
+            DefaultDevice::Failed(_) => return CurrentDevice::Unread,
+        };
+        let listed = devices.iter().find(|device| device.uid == *uid);
+        listed
+            .cloned()
+            .map_or(CurrentDevice::None, CurrentDevice::Listed)
     }
-    match name {
-        Some(name) => t!("audio.output.tooltip", name = name),
-        None => t!("audio.output.none_tooltip"),
+
+    pub fn output_icon(&self) -> Lucide {
+        match self {
+            CurrentDevice::Listed(device) => transport_icon(device.transport),
+            CurrentDevice::None | CurrentDevice::Unread => Lucide::Speaker,
+        }
     }
 }
 
-/// The output widget's label for the current device's `name` (`None`: no output).
-pub fn output_name(name: Option<&str>) -> String {
-    name.map_or_else(|| t!("audio.output.none"), str::to_string)
+/// The output picker's tooltip; without `choosable` (the system's default device cannot be
+/// chosen here) it only names the device.
+pub fn output_tooltip(current: &CurrentDevice, choosable: bool) -> String {
+    match current {
+        CurrentDevice::Unread => t!("audio.output.unread_tooltip"),
+        _ if !choosable => t!("audio.output.plain_tooltip", name = output_name(current)),
+        CurrentDevice::Listed(device) => t!("audio.output.tooltip", name = device.name),
+        CurrentDevice::None => t!("audio.output.none_tooltip"),
+    }
 }
 
-/// The output widget's tooltip for the current device's `name` (`None`: no output); without
-/// `choosable` it only names the device.
-pub fn output_widget_tooltip(name: Option<&str>, choosable: bool) -> String {
-    if !choosable {
-        return output_tooltip(name, false);
+/// The label of the output picker and the output widget.
+pub fn output_name(current: &CurrentDevice) -> String {
+    match current {
+        CurrentDevice::Listed(device) => device.name.clone(),
+        CurrentDevice::None => t!("audio.output.none"),
+        CurrentDevice::Unread => t!("audio.output.unread"),
     }
-    match name {
-        Some(name) => t!("audio.output.widget_tooltip", name = name),
-        None => t!("audio.output.widget_none_tooltip"),
+}
+
+/// The output widget's tooltip; without `choosable` it only names the device.
+pub fn output_widget_tooltip(current: &CurrentDevice, choosable: bool) -> String {
+    match current {
+        CurrentDevice::Listed(device) if choosable => {
+            t!("audio.output.widget_tooltip", name = device.name)
+        }
+        CurrentDevice::None if choosable => t!("audio.output.widget_none_tooltip"),
+        _ => output_tooltip(current, choosable),
     }
 }
 
@@ -312,9 +351,9 @@ pub fn with_manual_order(manual: &[String], automatic: &[String]) -> Vec<String>
     order
 }
 
-/// The list to save after the shown rows were put in `shown` order: those rows (without
-/// rows that have no bundle id), then the saved keys of apps not shown now, so an app that
-/// comes back keeps its place.
+/// The list to save after the shown rows were put in `shown` order: those rows (without rows that
+/// have no app id), then the saved keys of apps not shown now, so an app that comes back keeps its
+/// place.
 pub fn saved_order(shown: &[String], previous: &[String]) -> Vec<String> {
     let mut saved: Vec<String> = shown
         .iter()
@@ -336,10 +375,11 @@ pub fn is_listed(app: &AudioApp) -> bool {
     app.has_owner
 }
 
-/// True when the app's setting differs from the default (volume changed, muted, off centre
-/// or not flat).
+/// True when the app's own setting differs from the default: volume changed, muted, off centre or
+/// an equalizer of its own that is not flat. The curve of a master it follows does not count.
 fn is_changed(app: &AudioApp) -> bool {
-    volume_changed(app) || balance_changed(app.balance) || EqShown::of_app(app).on()
+    let own_equalizer = app.equalizer_own.is_some() && EqShown::of_app(app).on();
+    volume_changed(app) || balance_changed(app.balance) || own_equalizer
 }
 
 /// The row keys in display order. `previous` is the order already shown: its rows keep their
@@ -382,22 +422,37 @@ pub const AUDIBLE_HOLD: Duration = Duration::from_secs(5);
 pub const REGROUP_EVERY: Duration = Duration::from_secs(1);
 
 /// How the mute-all button looks for an output mute state: (tooltip, muted look, disabled).
-/// `None` = the device has no mute control: a disabled button that says so.
-pub fn mute_all_button(output_muted: Option<bool>) -> (String, bool, bool) {
-    match output_muted {
-        Some(true) => (t!("audio.quick.unmute_all"), true, false),
-        Some(false) => (t!("audio.quick.mute_all"), false, false),
-        None => (t!("audio.quick.no_mute_control"), false, true),
+/// Without an output device, for a device without a mute control and for one whose control could
+/// not be read the button is disabled and says which of the three it is.
+///
+/// Decision record: `docs/adr/0037-audio-taps-and-settings.md`.
+pub fn mute_all_button(
+    output_mute: &ControlState<bool>,
+    output: &DefaultDevice,
+) -> (String, bool, bool) {
+    match output_mute {
+        ControlState::Present(true) => (t!("audio.quick.unmute_all"), true, false),
+        ControlState::Present(false) => (t!("audio.quick.mute_all"), false, false),
+        ControlState::Absent if *output == DefaultDevice::Missing => {
+            (t!("audio.output.none"), false, true)
+        }
+        ControlState::Absent => (t!("audio.quick.no_mute_control"), false, true),
+        ControlState::Failed(_) => (t!("audio.quick.unread_mute_control"), false, true),
     }
 }
 
-/// How the microphone button looks: (tooltip, muted look, disabled). `None` = the input device
-/// has no mute control.
-pub fn mic_button(input_muted: Option<bool>) -> (String, bool, bool) {
-    match input_muted {
-        Some(true) => (t!("audio.quick.mic_unmute"), true, false),
-        Some(false) => (t!("audio.quick.mic_mute_tooltip"), false, false),
-        None => (t!("audio.quick.no_mic_control"), false, true),
+/// Like [`mute_all_button`], for the microphone.
+///
+/// Decision record: `docs/adr/0037-audio-taps-and-settings.md`.
+pub fn mic_button(input_mute: &ControlState<bool>, input: &DefaultDevice) -> (String, bool, bool) {
+    match input_mute {
+        ControlState::Present(true) => (t!("audio.quick.mic_unmute"), true, false),
+        ControlState::Present(false) => (t!("audio.quick.mic_mute_tooltip"), false, false),
+        ControlState::Absent if *input == DefaultDevice::Missing => {
+            (t!("audio.input.none"), false, true)
+        }
+        ControlState::Absent => (t!("audio.quick.no_mic_control"), false, true),
+        ControlState::Failed(_) => (t!("audio.quick.unread_mic_control"), false, true),
     }
 }
 
@@ -408,8 +463,8 @@ pub fn sort_tooltip(mode: SortMode) -> String {
     }
 }
 
-/// Group of a row in "playing apps first": 0 playing (heard within `AUDIBLE_HOLD`), 1 changed
-/// or muted, 2 the rest. Playing wins over changed.
+/// Group of a row in "playing apps first": 0 playing (heard within [`AUDIBLE_HOLD`]), 1 changed or
+/// muted, 2 the rest. Playing wins over changed.
 pub fn active_group(heard_recently: bool, app: &AudioApp) -> u8 {
     if heard_recently {
         0
@@ -436,10 +491,11 @@ pub struct MixerOrder {
 
 impl MixerOrder {
     /// The row keys in display order now.
-    /// - `Fixed`: as `mixer_order`: sorted at the first call (and when switched to), then fixed.
-    /// - `ActiveFirst`: by `active_group`, then name, then key. Rows never move while `held` (a
-    ///   slider or another row control is pressed; new rows go to the end meanwhile), and
-    ///   groups change at most once per `REGROUP_EVERY`.
+    /// - [`SortMode::Fixed`]: as [`mixer_order`]: sorted at the first call (and when switched to),
+    ///   then fixed.
+    /// - [`SortMode::ActiveFirst`]: by [`active_group`], then name, then key. Rows never move while
+    ///   `held` (a slider or another row control is pressed; new rows go to the end meanwhile), and
+    ///   groups change at most once per [`REGROUP_EVERY`].
     ///
     /// Switching the mode sorts once at once.
     pub fn update(
@@ -503,8 +559,8 @@ impl MixerOrder {
     }
 }
 
-/// The volume a dragged slider value stands for: rounded, kept in 0–200, and pulled to 100
-/// within `SNAP_ZONE` on either side.
+/// The volume a dragged slider value stands for: rounded, kept in 0–200, and pulled to 100 within
+/// [`SNAP_ZONE`] on either side.
 pub fn snap(value: f32) -> u16 {
     if !value.is_finite() {
         return 100;
@@ -528,7 +584,7 @@ pub fn percent_text(volume: u16) -> String {
     i18n::percent(f64::from(volume))
 }
 
-/// Above 100 % the sound is amplified (and can clip), so the slider turns orange.
+/// Above 100 % the sound is amplified (and can clip).
 pub fn is_boosted(volume: u16) -> bool {
     volume > 100
 }
@@ -539,8 +595,8 @@ pub fn shows_boost(app: &AudioApp) -> bool {
     is_boosted(app.volume) && app.boost_problem.is_none()
 }
 
-/// The volume above 100 % is not in effect, so its number is struck through; one up to 100 %
-/// stays in effect when only the equalizer is lost.
+/// The volume above 100 % is not in effect; one up to 100 % stays in effect when only the equalizer
+/// is lost.
 pub fn boost_lost(app: &AudioApp) -> bool {
     is_boosted(app.volume) && app.boost_problem.is_some()
 }
@@ -566,18 +622,18 @@ pub fn output_changed(app: &AudioApp) -> bool {
     app.output.is_some()
 }
 
-/// `volume_changed`, and it is heard now: not while the app's tap failed (it plays untouched), nor
-/// at a volume above 100 % that plays at 100 %.
+/// [`volume_changed`], and it is heard now: not while the app's tap failed (it plays untouched),
+/// nor at a volume above 100 % that plays at 100 %.
 pub fn volume_heard(app: &AudioApp) -> bool {
     volume_changed(app) && app.tap_error.is_none() && !boost_lost(app)
 }
 
-/// `app`'s `balance_changed`, and it is heard now: not while the app's tap failed.
+/// `app`'s [`balance_changed`], and it is heard now: not while the app's tap failed.
 pub fn balance_heard(app: &AudioApp) -> bool {
     balance_changed(app.balance) && app.tap_error.is_none()
 }
 
-/// `output_changed`, and `app` plays there now: while its device is away or its tap failed, it
+/// [`output_changed`], and `app` plays there now: while its device is away or its tap failed, it
 /// plays on the system default.
 pub fn output_heard(app: &AudioApp) -> bool {
     output_changed(app)
@@ -624,7 +680,7 @@ pub fn list_index(order: &[String], key: &str, extra_open: Option<&str>) -> Opti
     Some(index + usize::from(above))
 }
 
-/// True while the section is on screen: it was drawn within `SHOWN_WITHIN`.
+/// True while the section is on screen: it was drawn within [`SHOWN_WITHIN`].
 pub fn on_screen(since_drawn: Duration) -> bool {
     since_drawn < SHOWN_WITHIN
 }
@@ -640,16 +696,16 @@ const BAR_WAVES: [[(f32, f32); 2]; 3] = [
     [(1.0, 4.0), (1.2, 2.7)],
 ];
 
-/// The time for `bar_heights` after `elapsed` since any fixed start: wrapped to `BAR_LOOP`,
-/// so it keeps its precision however long the app runs.
+/// The time for [`bar_heights`] after `elapsed` since any fixed start: wrapped to [`BAR_LOOP`], so
+/// it keeps its precision however long the app runs.
 pub fn bar_time(elapsed: Duration) -> f32 {
     (elapsed.as_secs_f64() % f64::from(BAR_LOOP)) as f32
 }
 
-/// The three bar heights of the level indicator at `time` seconds (shares of its full height,
-/// left, middle, right), or `None` below `LEVEL_SHOWN`: a silent app shows no indicator. Each
-/// bar swings between `MIN_BAR` and a top that grows with `level` (the smoothed level, 0..=1,
-/// already on a decibel scale), so loud sound moves the bars widely and quiet sound barely.
+/// The three bar heights of the level indicator at `time` seconds (shares of its full height, left,
+/// middle, right), or `None` below [`LEVEL_SHOWN`]: a silent app shows no indicator. Each bar
+/// swings between [`MIN_BAR`] and a top that grows with `level` (the smoothed level, 0..=1, already
+/// on a decibel scale), so loud sound moves the bars widely and quiet sound barely.
 pub fn bar_heights(level: f32, time: f32) -> Option<[f32; 3]> {
     if level.is_nan() || level < LEVEL_SHOWN {
         return None;
@@ -661,39 +717,31 @@ pub fn bar_heights(level: f32, time: f32) -> Option<[f32; 3]> {
             .iter()
             .map(|&(period, phase)| (std::f32::consts::TAU * time / period + phase).sin())
             .sum();
-        // Two waves sum to -2..=2; the swing is 0..=1.
         let swing = 0.5 + wave / 4.0;
         MIN_BAR + (1.0 - MIN_BAR) * level * swing
     }))
 }
 
-/// The spectrum meter of a narrow row: one bar per band of `spectrum::BANDS`, low
+/// The spectrum meter of a narrow row: one bar per band of [`crate::service::spectrum::BANDS`], low
 /// frequencies at the left.
 pub const METER_BARS: usize = crate::service::spectrum::BANDS;
 /// A meter bar's width and the space between two bars.
 pub const METER_BAR_WIDTH: f32 = 3.0;
 pub const METER_BAR_GAP: f32 = 1.0;
-/// The meter's fixed width: 22 × 3 + 21 × 1 = 87.
+/// The meter's fixed width.
 pub const METER_WIDTH: f32 =
     METER_BARS as f32 * METER_BAR_WIDTH + (METER_BARS - 1) as f32 * METER_BAR_GAP;
-/// The meter's full height (it sits on the 22-point button line).
+/// The meter's full height (it sits on the button line).
 pub const METER_HEIGHT: f32 = 12.0;
 /// The least space between the meter and the buttons on the narrow button line.
 pub const METER_BUTTONS_GAP: f32 = 8.0;
-/// The five button slots (the widest case) and the four gaps between them: 5 × 22 + 4 × 4 = 126.
-pub const BUTTONS_WIDTH: f32 =
-    ROW_BUTTONS as f32 * tokens::ICON_BUTTON + (ROW_BUTTONS - 1) as f32 * ROW_PART_GAP;
-/// The narrowest mixer whose button line holds the whole meter and the buttons:
-/// 8 + 87 + 8 + 126 = 229. Narrower, the meter is cut from the left (its lowest bands).
-pub const MIN_NARROW_WIDTH: f32 =
-    2.0 * ROW_PADDING + METER_WIDTH + METER_BUTTONS_GAP + BUTTONS_WIDTH;
 /// How fast a shown band falls towards a lower reading, per second (0–1 scale): from full to
 /// nothing in half a second. A higher reading shows at once.
 pub const BAND_FALL_PER_SECOND: f32 = 2.0;
 
 /// The shown bands after `elapsed` since they were last moved towards `target` (the latest
-/// reading): each one rises to its target at once and falls by at most
-/// `BAND_FALL_PER_SECOND`; all stay in 0..=1, and a target that is not a number counts as 0.
+/// reading): each one rises to its target at once and falls by at most [`BAND_FALL_PER_SECOND`];
+/// all stay in 0..=1, and a target that is not a number counts as 0.
 pub fn smooth_bands(
     shown: &[f32; METER_BARS],
     target: &[f32; METER_BARS],
@@ -715,8 +763,8 @@ pub fn smooth_bands(
     })
 }
 
-/// One meter bar: its height as a share of `METER_HEIGHT` (at least `MIN_BAR`, so silence is
-/// a flat line) and whether it is lit (its band is at least `LEVEL_SHOWN`).
+/// One meter bar: its height as a share of [`METER_HEIGHT`] (at least [`MIN_BAR`], so silence is a
+/// flat line) and whether it is lit (its band is at least [`LEVEL_SHOWN`]).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct MeterBar {
     pub height: f32,
@@ -743,11 +791,11 @@ pub const HEADER_HEIGHT: f32 = tokens::ICON_BUTTON + tokens::GAP;
 /// Height of the divider row between the device rows and the apps (a line ending in the
 /// sort button) and the gap under it.
 pub const DIVIDER_ROW_HEIGHT: f32 = tokens::ICON_BUTTON + tokens::GAP;
-/// The popover may grow to this share of the visible screen for the mixer (other sections
-/// keep `POPOVER_MAX_SCREEN_FRACTION`): the device rows take a fixed part of it.
+/// The popover may grow to this share of the visible screen for the mixer (other sections keep
+/// [`tokens::POPOVER_MAX_SCREEN_FRACTION`]): the device rows take a fixed part of it.
 pub const POPOVER_SCREEN_FRACTION: f32 = 2.0 / 3.0;
 
-/// How an app's row is laid out, chosen by the mixer's width (`row_layout`).
+/// How an app's row is laid out, chosen by the mixer's width ([`row_layout`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RowLayout {
     /// Two lines: grip, icon, name, slider and percent; under them the buttons, at the right.
@@ -767,41 +815,68 @@ pub const DB_WIDTH: f32 = 56.0;
 /// The space at each side of a row (`px_1`) and between its parts (`gap_1`).
 pub const ROW_PADDING: f32 = 4.0;
 pub const ROW_PART_GAP: f32 = 4.0;
-/// A row's buttons: reset, balance, equalizer, output device, mute (each takes its place when
-/// hidden, except the equalizer and the output device where the system has none). The widest
-/// case, with both slots: the layout thresholds below use it.
-pub const ROW_BUTTONS: usize = 5;
 
-/// The number of button slots in a row: `ROW_BUTTONS`, one fewer each where the system cannot
-/// route an app to an output device (`routable` false) or has no app equalizer (`equalizer`
-/// false), whose slot is then absent.
-pub const fn row_buttons(routable: bool, equalizer: bool) -> usize {
-    ROW_BUTTONS - !routable as usize - !equalizer as usize
+/// The button slots of an app row. Reset, balance and mute always have one; these have one only
+/// where the system offers the function. A slot keeps its place in a row that hides its button.
+///
+/// Decision record: `docs/adr/0034-audio-mixer-layout.md`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RowSlots {
+    pub equalizer: bool,
+    /// The app's output device.
+    pub device: bool,
+    /// Play / pause of the app's own player.
+    pub playback: bool,
 }
+
+impl RowSlots {
+    pub fn of(capabilities: &toolcrab_platform::Capabilities) -> Self {
+        use toolcrab_platform::Capability;
+        Self {
+            equalizer: capabilities.offers(Some(Capability::AppEqualizer)),
+            device: capabilities.offers(Some(Capability::AppOutput)),
+            playback: capabilities.offers(Some(Capability::PerAppPlayback)),
+        }
+    }
+
+    pub fn count(self) -> usize {
+        const ALWAYS: usize = 3;
+        ALWAYS + usize::from(self.equalizer) + usize::from(self.device) + usize::from(self.playback)
+    }
+
+    /// The width of all slots and the gaps between them.
+    pub fn width(self) -> f32 {
+        let count = self.count() as f32;
+        count * tokens::ICON_BUTTON + (count - 1.0) * ROW_PART_GAP
+    }
+}
+
 /// The slider is never narrower than this in the wide layout.
 pub const MIN_WIDE_SLIDER: f32 = 120.0;
-/// The narrowest mixer whose rows are one line: the padding, the grip, icon and name with their
-/// two gaps, the slider at `MIN_WIDE_SLIDER`, the percent, the dB, the buttons with their gaps
-/// and the four gaps between the row's parts (8 + 150 + 120 + 32 + 56 + 126 + 16 = 508).
-pub const WIDE_ROW_MIN_WIDTH: f32 = 2.0 * ROW_PADDING
-    + toolcrab_ui::sortable::GRIP_SIZE
-    + tokens::APP_ICON
-    + NAME_WIDTH
-    + 2.0 * ROW_PART_GAP
-    + MIN_WIDE_SLIDER
-    + PERCENT_WIDTH
-    + DB_WIDTH
-    + BUTTONS_WIDTH
-    + 4.0 * ROW_PART_GAP;
+/// The narrowest mixer whose rows are one line: the padding, the grip, icon and name with their two
+/// gaps, the slider at [`MIN_WIDE_SLIDER`], the percent, the dB, the buttons of `slots` with their
+/// gaps and the four gaps between the row's parts.
+pub fn wide_row_min_width(slots: RowSlots) -> f32 {
+    2.0 * ROW_PADDING
+        + toolcrab_ui::sortable::GRIP_SIZE
+        + tokens::APP_ICON
+        + NAME_WIDTH
+        + 2.0 * ROW_PART_GAP
+        + MIN_WIDE_SLIDER
+        + PERCENT_WIDTH
+        + DB_WIDTH
+        + slots.width()
+        + 4.0 * ROW_PART_GAP
+}
 /// The narrow layout's first line (the slider is 24 high) and its button line.
 pub const NARROW_LINE_HEIGHT: f32 = 28.0;
 pub const BUTTON_LINE_HEIGHT: f32 = tokens::ICON_BUTTON;
 /// The space between two narrow rows, so each two-line row reads as one item.
 pub const NARROW_ROW_GAP: f32 = 6.0;
 
-/// The row layout for a mixer `width` points wide (zero or not a number: narrow).
-pub fn row_layout(width: f32) -> RowLayout {
-    if width >= WIDE_ROW_MIN_WIDTH {
+/// The layout of rows with `slots` in a mixer `width` points wide (zero or not a number: narrow).
+pub fn row_layout(width: f32, slots: RowSlots) -> RowLayout {
+    if width >= wide_row_min_width(slots) {
         RowLayout::Wide
     } else {
         RowLayout::Narrow
@@ -824,9 +899,9 @@ pub fn row_gap(layout: RowLayout) -> f32 {
     }
 }
 
-/// Height of the mixer for `rows` rows (at most `MAX_VISIBLE_ROWS`, more scroll) in `layout`,
-/// with or without the permission notice, with the header and the divider row (the device
-/// rows and the balance rows are added by the caller).
+/// Height of the mixer for `rows` rows (at most [`MAX_VISIBLE_ROWS`], more scroll) in `layout`,
+/// with or without the permission notice, with the header and the divider row (the device rows and
+/// the balance rows are added by the caller).
 pub fn mixer_height(rows: usize, notice: bool, layout: RowLayout) -> f32 {
     let list = match rows.min(MAX_VISIBLE_ROWS) {
         0 => tokens::EMPTY_STATE_HEIGHT,
@@ -1028,13 +1103,14 @@ impl EqShown {
     /// The chips in order ("Default" where offered, the built-in presets, "Custom", the user's
     /// `presets`), each with whether it is selected: "Default" while following, else the own
     /// choice's. "Custom" stands for the own curve of `mode`.
+    ///
+    /// Decision record: `docs/adr/0035-audio-presets-in-the-mixer.md`.
     pub fn chips(&self, mode: EqMode, presets: &Presets) -> Vec<(EqChip, bool)> {
         let picked = if self.own == Some(mode.own_choice()) {
             EqChip::Choice(EqChoice::Custom)
         } else {
             self.picked()
         };
-        // By id: a preset replaced just now may play its earlier curve for a moment.
         let picked = picked.id();
         let saved = presets.list().iter().map(|preset| preset.saved().into());
         let choices = EqPreset::ALL
@@ -1153,21 +1229,20 @@ pub const EQ_CHIP_MIN_WIDTH: f32 = 96.0;
 pub fn equalizer_lines(cells: usize, width: f32) -> (usize, usize) {
     let cells = cells.max(1);
     let room = width - 2.0 * ROW_PADDING + ROW_PART_GAP;
-    // `as` maps NaN to 0 and saturates.
     let fit = ((room / (EQ_CHIP_MIN_WIDTH + ROW_PART_GAP)) as usize).clamp(1, cells);
     let lines = cells.div_ceil(fit);
     (lines, cells.div_ceil(lines))
 }
 
-/// An equalizer row's own height with `cells` cells in a mixer `width` points wide: its cell
-/// lines and the band sliders. Its state line comes on top (`processing::line_space`).
+/// An equalizer row's own height with `cells` cells in a mixer `width` points wide: its cell lines
+/// and the band sliders. Its state line comes on top ([`super::processing::line_space`]).
 pub fn equalizer_row_height(cells: usize, width: f32) -> f32 {
     let (lines, _) = equalizer_lines(cells, width);
     lines as f32 * (BALANCE_ROW_HEIGHT + ROW_PART_GAP) + EQ_SLIDERS_HEIGHT
 }
 
 /// The own height of an equalizer row with the switch `Sliders | Points`, showing `mode`: the
-/// switch's line, then as `equalizer_row_height` with the sliders or the graph.
+/// switch's line, then as [`equalizer_row_height`] with the sliders or the graph.
 pub fn switched_equalizer_row_height(mode: EqMode, cells: usize, width: f32) -> f32 {
     BALANCE_ROW_HEIGHT + ROW_PART_GAP + equalizer_row_height(cells, width) - EQ_SLIDERS_HEIGHT
         + mode.body_height()
@@ -1199,8 +1274,9 @@ pub fn master_equalizer_row_space(mode: Option<EqMode>, presets: usize, width: f
 /// Height of a band's value text above its slider and of its frequency under it.
 pub const EQ_LABEL_HEIGHT: f32 = 16.0;
 /// Height of a band slider's track.
+///
+/// Decision record: `docs/adr/0034-audio-mixer-layout.md`.
 pub const EQ_TRACK_HEIGHT: f32 = 96.0;
-// Low vision: a shorter track is hard to drag.
 const _: () = assert!(EQ_TRACK_HEIGHT >= 96.0);
 /// Room above and below a band's track: the thumb and its hover ring overhang the track's ends.
 pub const EQ_THUMB_ROOM: f32 = 12.0;
@@ -1222,7 +1298,7 @@ pub fn band_accessibility_label(hz: f32) -> String {
     band_accessibility_label_in(&i18n::locale(), hz)
 }
 
-/// `band_accessibility_label` in `locale`.
+/// [`band_accessibility_label`] in `locale`.
 fn band_accessibility_label_in(locale: &str, hz: f32) -> String {
     let (value, key) = match whole_band(hz) {
         (khz, true) => (khz, key!("audio.equalizer.khz")),
@@ -1246,10 +1322,9 @@ pub fn band_value_text(db: i8) -> String {
     signed(f64::from(db), WHOLE)
 }
 
-/// The gain for a dragged band slider value, whole dB within ±`MAX_BAND_DB`.
+/// The gain for a dragged band slider value, whole dB within ±[`MAX_BAND_DB`].
 pub fn band_from_slider(value: f32) -> i8 {
     let max = MAX_BAND_DB as i8;
-    // `as` maps NaN to 0 and saturates.
     (value.round() as i8).clamp(-max, max)
 }
 
@@ -1275,7 +1350,6 @@ pub fn row_balance_tooltip(balance: i32) -> String {
 
 /// The balance for a dragged slider value (-100..=100), whole and snapped to the centre.
 pub fn balance_from_slider(value: f32) -> i32 {
-    // `as` maps NaN to 0 and saturates; `snap_balance` clamps.
     snap_balance(value.round() as i32)
 }
 
@@ -1325,9 +1399,9 @@ pub fn device_controls_toggle(open: bool) -> (Lucide, String) {
     }
 }
 
-/// The master rows for this OS (`capabilities`), the devices present (a default output, a
-/// default input, any input to choose) and the user's `listening` choice. Nothing here
-/// records: only `mic_meter` (and the service, by the same choice) does.
+/// The master rows for this OS (`capabilities`), the devices present (a default output, a default
+/// input, any input to choose) and the user's `listening` choice. Nothing here records: only
+/// [`MasterRows::mic_meter`] (and the service, by the same choice) does.
 pub fn master_rows(
     capabilities: &toolcrab_platform::Capabilities,
     has_output: bool,
@@ -1386,17 +1460,21 @@ pub fn listen_tooltip(on: bool) -> String {
     }
 }
 
-/// The input picker's tooltip for the current device's `name` (`None`: no default input).
-pub fn input_tooltip(name: Option<&str>) -> String {
-    match name {
-        Some(name) => t!("audio.input.tooltip", name = name),
-        None => t!("audio.input.none_tooltip"),
+pub fn input_tooltip(current: &CurrentDevice) -> String {
+    match current {
+        CurrentDevice::Listed(device) => t!("audio.input.tooltip", name = device.name),
+        CurrentDevice::None => t!("audio.input.none_tooltip"),
+        CurrentDevice::Unread => t!("audio.input.unread_tooltip"),
     }
 }
 
-/// The input picker's label for the current device's `name`.
-pub fn input_name(name: Option<&str>) -> String {
-    name.map_or_else(|| t!("audio.input.none"), str::to_string)
+/// The input picker's label.
+pub fn input_name(current: &CurrentDevice) -> String {
+    match current {
+        CurrentDevice::Listed(device) => device.name.clone(),
+        CurrentDevice::None => t!("audio.input.none"),
+        CurrentDevice::Unread => t!("audio.input.unread"),
+    }
 }
 
 /// The layout a mixer shown in `presentation` uses when `chosen` is set: the popover is too
@@ -1408,7 +1486,7 @@ pub fn shown_layout(chosen: MixerLayout, presentation: Presentation) -> MixerLay
     }
 }
 
-/// An app volume as the decibels of its gain (`gain_of_percent`), whole and with a real minus
+/// An app volume as the decibels of its gain ([`gain_of_percent`]), whole and with a real minus
 /// sign: "0 dB", "−6 dB", "+4 dB"; "−∞ dB" at 0 %.
 pub fn db_text(volume: u16) -> String {
     let gain = f64::from(gain_of_percent(f32::from(volume)));
@@ -1455,7 +1533,7 @@ pub fn db_note(volume: u16) -> String {
     format!("({})", db_text(volume))
 }
 
-/// The dB after a device's `percent`, as `db_note` writes it: `db` is what the device reports
+/// The dB after a device's `percent`, as [`db_note`] writes it: `db` is what the device reports
 /// (`None`, NaN or +∞: nothing shown); "(−∞ dB)" at 0 %, whatever floor the device reports.
 pub fn device_db_note(percent: u16, db: Option<f32>) -> Option<String> {
     let db = db.filter(|db| !db.is_nan() && *db != f32::INFINITY)?;
@@ -1612,17 +1690,16 @@ pub enum PanelSubject {
     },
 }
 
-/// The panel subject of `app` where per-app play / pause (`playback`) and per-app output
-/// (`routable`) are offered and its equalizer shows in the mode `equalizer`; the same checks as its row.
+/// The panel subject of `app` whose row has `slots` and whose equalizer shows in the mode
+/// `equalizer`; the same checks as its row.
 pub fn app_panel_subject(
     app: &AudioApp,
-    playback: bool,
-    routable: bool,
+    slots: RowSlots,
     equalizer: Option<EqMode>,
 ) -> PanelSubject {
     PanelSubject::App {
-        playback: playback && app.playback.is_some(),
-        output: app_output_offered(app, routable),
+        playback: slots.playback && app.playback.is_some(),
+        output: app_output_offered(app, slots.device),
         balance: row_balance_button(app, false).is_some(),
         equalizer,
     }
@@ -1646,9 +1723,11 @@ pub enum PanelLine {
     /// The system output picker.
     OutputPicker,
     Balance,
-    /// An equalizer block in this mode with this many cells (`app_eq_cells` or `master_eq_cells`).
+    /// An equalizer block in this mode with this many cells ([`app_eq_cells`] or
+    /// [`master_eq_cells`]).
     Equalizer(EqMode, usize),
-    /// The master equalizer is off, with a button to its setting (`processing::Line::MasterOff`).
+    /// The master equalizer is off, with a button to its setting
+    /// ([`super::processing::Line::MasterOff`]).
     MasterOff,
 }
 
@@ -1716,8 +1795,8 @@ pub fn panel_line_height(line: PanelLine, width: f32) -> f32 {
     }
 }
 
-/// The height the panel with `lines` adds under the strips in a mixer `width` points wide: the
-/// gap above it, its top line, and its lines (`panel_content_width` wide) with `PANEL_GAP` above
+/// The height the panel with `lines` adds under the strips in a mixer `width` points wide: the gap
+/// above it, its top line, and its lines ([`panel_content_width`] wide) with [`PANEL_GAP`] above
 /// each; none without lines.
 pub fn strip_panel_space(lines: &[PanelLine], width: f32) -> f32 {
     if lines.is_empty() {
@@ -1777,7 +1856,7 @@ pub fn ease_out(t: f32) -> f32 {
     1.0 - (1.0 - t).powi(3)
 }
 
-/// A scroll gliding from one distance (points scrolled down) to another over `PANEL_GLIDE`.
+/// A scroll gliding from one distance (points scrolled down) to another over [`PANEL_GLIDE`].
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Glide {
     pub from: f32,
@@ -1792,7 +1871,7 @@ impl Glide {
         self.from + (self.to - self.from) * ease_out(gone / PANEL_GLIDE.as_secs_f32())
     }
 
-    /// True once `PANEL_GLIDE` has passed since the start.
+    /// True once [`PANEL_GLIDE`] has passed since the start.
     pub fn done(&self, now: Instant) -> bool {
         now.saturating_duration_since(self.start) >= PANEL_GLIDE
     }
@@ -1847,7 +1926,7 @@ pub fn edge_scrolled(scrolled: f32, speed: f32, max: f32) -> f32 {
 }
 
 /// The tooltip of a strip's select button while it is `selected` or not, with a line for each of
-/// `changes` (`app_panel_changes` or `speakers_panel_changes`).
+/// `changes` ([`app_panel_changes`] or [`speakers_panel_changes`]).
 pub fn strip_select_tooltip(selected: bool, changes: &[String]) -> String {
     let click = if selected {
         t!("audio.strip.deselect")
@@ -1903,12 +1982,32 @@ pub fn changed_tooltip(tooltip: String, changed: bool, words: String) -> String 
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use toolcrab_platform::equalizer::BAND_HZ;
     use toolcrab_platform::sizes::{LINUX_PANEL_WIDTH, MACOS_PANEL_WIDTH, PANEL_WIDTHS};
 
     const SLIDERS: Option<EqMode> = Some(EqMode::Sliders);
+
+    const NO_SLOTS: RowSlots = RowSlots {
+        equalizer: false,
+        device: false,
+        playback: false,
+    };
+    const ALL_SLOTS: RowSlots = RowSlots {
+        equalizer: true,
+        device: true,
+        playback: true,
+    };
+    const NO_PLAYBACK: RowSlots = RowSlots {
+        playback: false,
+        ..ALL_SLOTS
+    };
+
+    /// The narrowest mixer whose button line holds the whole meter and the buttons of `slots`.
+    pub(crate) fn min_narrow_width(slots: RowSlots) -> f32 {
+        2.0 * ROW_PADDING + METER_WIDTH + METER_BUTTONS_GAP + slots.width()
+    }
 
     /// The popover's content width when the popover is `panel` wide.
     fn popover(panel: f32) -> f32 {
@@ -2090,6 +2189,56 @@ mod tests {
     }
 
     #[test]
+    fn a_followed_master_leaves_an_app_at_its_defaults_unchanged() {
+        let rock = EqChoice::from(EqPreset::Rock);
+        let plays = |app: &mut AudioApp, own| {
+            app.equalizer = rock;
+            app.equalizer_own = own;
+            app.equalizer_bands = [4, 3, 0, 0, 0, 0, 0, 2, 3, 4];
+        };
+        let mut follows = app("Alpha", Some("follows"));
+        plays(&mut follows, None);
+        let mut points = app("Beta", Some("follows.points"));
+        points.equalizer = EqChoice::Points;
+        points.equalizer_points = crate::service::points::tests::points(&[(1000.0, 3.0)]);
+        let mut own_flat = app("Chat", Some("own.flat"));
+        own_flat.equalizer_own = Some(EqPreset::Flat.into());
+        let mut own = app("Zoom", Some("own"));
+        plays(&mut own, Some(rock));
+        let mut own_points = points.clone();
+        own_points.name = "Zulu".into();
+        own_points.app_id = Some(toolcrab_platform::AppId::parse("own.points"));
+        own_points.equalizer_own = Some(EqChoice::Points);
+        let mut quieter = follows.clone();
+        quieter.name = "Yard".into();
+        quieter.app_id = Some(toolcrab_platform::AppId::parse("follows.quieter"));
+        quieter.volume = 99;
+
+        for (app, changed) in [
+            (&follows, false),
+            (&points, false),
+            (&own_flat, false),
+            (&own, true),
+            (&own_points, true),
+            (&quieter, true),
+        ] {
+            assert_eq!(is_changed(app), changed, "{:?}", app.app_id);
+            assert_eq!(active_group(false, app), if changed { 1 } else { 2 });
+        }
+        assert_eq!(
+            mixer_order(&[follows, points, own_flat, own, own_points, quieter], None),
+            keys(&[
+                "follows.quieter",
+                "own",
+                "own.points",
+                "follows",
+                "follows.points",
+                "own.flat"
+            ])
+        );
+    }
+
+    #[test]
     fn equal_names_are_ordered_by_key_so_the_order_is_stable() {
         let apps = [app("Same", Some("b.two")), app("Same", Some("a.one"))];
         assert_eq!(mixer_order(&apps, None), keys(&["a.one", "b.two"]));
@@ -2107,7 +2256,6 @@ mod tests {
         let beta = app("Beta", Some("b"));
         let first = mixer_order(&[alpha.clone(), beta.clone()], None);
         assert_eq!(first, keys(&["a", "b"]));
-        // Beta starts playing, becomes audible, gets a new volume and is muted.
         let mut changed = beta.clone();
         changed.playing = true;
         changed.audible = Some(true);
@@ -2177,7 +2325,6 @@ mod tests {
         ];
         let mut order = MixerOrder::default();
         let now = Instant::now();
-        // Mid is both playing and changed: it is in the playing group.
         let shown = order.update(
             SortMode::ActiveFirst,
             &apps,
@@ -2339,19 +2486,76 @@ mod tests {
     }
 
     #[test]
-    fn mute_all_button_for_on_off_and_no_mute_control() {
+    fn mute_all_button_for_on_off_no_control_and_one_that_was_not_read() {
         assert_eq!(
-            mute_all_button(Some(false)),
+            mute_all_button(&ControlState::Absent, &DefaultDevice::Missing),
+            ("No output".to_string(), false, true)
+        );
+        let speakers = DefaultDevice::Present("speakers".into());
+        let mute_all_button = |mute: &ControlState<bool>| mute_all_button(mute, &speakers);
+        assert_eq!(
+            mute_all_button(&ControlState::Present(false)),
             ("Mute all sound".to_string(), false, false)
         );
         assert_eq!(
-            mute_all_button(Some(true)),
+            mute_all_button(&ControlState::Present(true)),
             ("Unmute all sound".to_string(), true, false)
         );
         assert_eq!(
-            mute_all_button(None),
+            mute_all_button(&ControlState::Absent),
             (
                 "This output device has no mute control".to_string(),
+                false,
+                true
+            )
+        );
+        assert_eq!(
+            mute_all_button(&unread_mute()),
+            (
+                "Toolcrab could not read the mute control of this output device. The log says why."
+                    .to_string(),
+                false,
+                true
+            )
+        );
+    }
+
+    fn unread_mute() -> ControlState<bool> {
+        ControlState::Failed(TapError::Failed {
+            step: "look up the device's mute control",
+            status: -50,
+        })
+    }
+
+    #[test]
+    fn mic_button_for_on_off_no_control_and_one_that_was_not_read() {
+        assert_eq!(
+            mic_button(&ControlState::Absent, &DefaultDevice::Missing),
+            ("No input".to_string(), false, true)
+        );
+        let mic = DefaultDevice::Present("mic".into());
+        let mic_button = |mute: &ControlState<bool>| mic_button(mute, &mic);
+        assert_eq!(
+            mic_button(&ControlState::Present(false)),
+            ("Mute the microphone".to_string(), false, false)
+        );
+        assert_eq!(
+            mic_button(&ControlState::Present(true)),
+            ("Unmute the microphone".to_string(), true, false)
+        );
+        assert_eq!(
+            mic_button(&ControlState::Absent),
+            (
+                "This input device has no mute control".to_string(),
+                false,
+                true
+            )
+        );
+        assert_eq!(
+            mic_button(&unread_mute()),
+            (
+                "Toolcrab could not read the mute control of this input device. The log says why."
+                    .to_string(),
                 false,
                 true
             )
@@ -2359,23 +2563,29 @@ mod tests {
     }
 
     #[test]
-    fn mic_button_for_on_off_and_no_mute_control() {
-        assert_eq!(
-            mic_button(Some(false)),
-            ("Mute the microphone".to_string(), false, false)
-        );
-        assert_eq!(
-            mic_button(Some(true)),
-            ("Unmute the microphone".to_string(), true, false)
-        );
-        assert_eq!(
-            mic_button(None),
-            (
-                "This input device has no mute control".to_string(),
-                false,
-                true
-            )
-        );
+    fn an_unread_mute_control_has_its_own_sentence_in_each_language() {
+        use toolcrab_platform::os_words::{LINUX, MACOS, WINDOWS};
+        let locales = i18n::available();
+        assert_eq!(locales.len(), 12);
+        for (unread, absent) in [
+            ("unread_mute_control", "no_mute_control"),
+            ("unread_mic_control", "no_mic_control"),
+        ] {
+            for locale in locales.iter().copied() {
+                for os in [MACOS, LINUX, WINDOWS] {
+                    let text = |locale, key: &str| {
+                        i18n::text_for(locale, &os, &format!("audio.quick.{key}"), &[])
+                    };
+                    let sentence = text(locale, unread);
+                    let at = format!("{locale} {unread}: {sentence}");
+                    assert!(sentence.contains("Toolcrab"), "{at}");
+                    assert!(!sentence.contains(&text(locale, absent)), "{at}");
+                    assert!(!sentence.contains("%{"), "{at}");
+                    assert!(!sentence.contains(|c: char| c.is_numeric()), "{at}");
+                    assert_eq!(sentence == text("en", unread), locale == "en", "{at}");
+                }
+            }
+        }
     }
 
     #[test]
@@ -2627,7 +2837,6 @@ mod tests {
     #[test]
     fn bars_move_smoothly_and_repeat_after_the_loop() {
         let level = 1.0;
-        // At 30 frames a second no bar jumps more than 15 % of the height between frames.
         let frame = ANIMATION_FRAME.as_secs_f32();
         for step in 0..180 {
             let time = step as f32 * frame;
@@ -2658,20 +2867,21 @@ mod tests {
 
     #[test]
     fn the_wide_threshold_is_the_sum_of_the_row_parts_with_a_usable_slider() {
-        // Padding; grip, icon, name and their two gaps; slider; percent; dB; four gaps between
-        // these five parts; five buttons, four gaps.
         let handle = 12.0 + 20.0 + 110.0 + 2.0 * 4.0;
-        let buttons = 5.0 * 22.0 + 4.0 * 4.0;
-        let parts = 2.0 * 4.0 + handle + 120.0 + 32.0 + 56.0 + buttons + 4.0 * 4.0;
-        assert_eq!(WIDE_ROW_MIN_WIDTH, parts);
-        assert_eq!(parts, 508.0);
-        // The main window's usual width keeps one-line rows.
-        const { assert!(WIDE_ROW_MIN_WIDTH <= 548.0) };
+        for (slots, count, threshold) in [
+            (NO_SLOTS, 3.0, 456.0),
+            (NO_PLAYBACK, 5.0, 508.0),
+            (ALL_SLOTS, 6.0, 534.0),
+        ] {
+            let buttons = count * 22.0 + (count - 1.0) * 4.0;
+            let parts = 2.0 * 4.0 + handle + 120.0 + 32.0 + 56.0 + buttons + 4.0 * 4.0;
+            assert_eq!(wide_row_min_width(slots), parts, "{slots:?}");
+            assert_eq!(parts, threshold, "{slots:?}");
+        }
     }
 
     #[test]
     fn the_narrow_slider_gets_the_room_the_shorter_name_leaves() {
-        // Line 1: padding, grip, icon, name and their gaps, gap, slider, gap, percent.
         let slider = |width: f32| {
             width - 2.0 * ROW_PADDING - (12.0 + 20.0 + NARROW_NAME_WIDTH + 8.0) - 8.0 - 32.0
         };
@@ -2679,7 +2889,7 @@ mod tests {
             assert_eq!(slider(popover(panel)), room, "{panel}");
         }
         assert_eq!(
-            slider(MIN_NARROW_WIDTH),
+            slider(min_narrow_width(NO_PLAYBACK)),
             61.0,
             "the narrowest supported width"
         );
@@ -2688,54 +2898,86 @@ mod tests {
 
     #[test]
     fn the_row_layout_turns_wide_exactly_at_the_threshold() {
-        assert_eq!(row_layout(0.0), RowLayout::Narrow);
-        assert_eq!(row_layout(-10.0), RowLayout::Narrow);
-        assert_eq!(row_layout(f32::NAN), RowLayout::Narrow);
-        assert_eq!(row_layout(WIDE_ROW_MIN_WIDTH - 0.5), RowLayout::Narrow);
-        assert_eq!(row_layout(WIDE_ROW_MIN_WIDTH), RowLayout::Wide);
-        assert_eq!(row_layout(WIDE_ROW_MIN_WIDTH + 0.5), RowLayout::Wide);
-        assert_eq!(row_layout(f32::INFINITY), RowLayout::Wide);
+        for slots in [NO_SLOTS, NO_PLAYBACK, ALL_SLOTS] {
+            let layout = |width| row_layout(width, slots);
+            let threshold = wide_row_min_width(slots);
+            assert_eq!(layout(0.0), RowLayout::Narrow);
+            assert_eq!(layout(-10.0), RowLayout::Narrow);
+            assert_eq!(layout(f32::NAN), RowLayout::Narrow);
+            assert_eq!(layout(threshold - 0.5), RowLayout::Narrow);
+            assert_eq!(layout(threshold), RowLayout::Wide);
+            assert_eq!(layout(threshold + 0.5), RowLayout::Wide);
+            assert_eq!(layout(f32::INFINITY), RowLayout::Wide);
+        }
+    }
+
+    #[test]
+    fn a_width_between_the_two_thresholds_is_wide_only_without_playback() {
+        for width in [508.0, 520.0, 533.5] {
+            assert_eq!(row_layout(width, NO_PLAYBACK), RowLayout::Wide, "{width}");
+            assert_eq!(row_layout(width, ALL_SLOTS), RowLayout::Narrow, "{width}");
+        }
     }
 
     #[test]
     fn the_usual_widths_get_their_layout() {
-        for panel in PANEL_WIDTHS {
-            assert_eq!(row_layout(popover(panel)), RowLayout::Narrow, "{panel}");
-        }
-        assert_eq!(row_layout(popover(tokens::PANEL_WIDTH)), RowLayout::Narrow);
         let window = tokens::WINDOW_WIDTH - tokens::WINDOW_SIDEBAR - 2.0 * tokens::WINDOW_PADDING;
-        assert_eq!(row_layout(window), RowLayout::Wide);
+        for slots in [NO_SLOTS, NO_PLAYBACK, ALL_SLOTS] {
+            for panel in PANEL_WIDTHS.into_iter().chain([tokens::PANEL_WIDTH]) {
+                let layout = row_layout(popover(panel), slots);
+                assert_eq!(layout, RowLayout::Narrow, "{panel}");
+            }
+            assert_eq!(row_layout(window, slots), RowLayout::Wide, "{slots:?}");
+        }
     }
 
     #[test]
-    fn the_device_and_equalizer_slots_are_buttons_only_where_offered() {
-        assert_eq!(row_buttons(true, true), ROW_BUTTONS);
-        assert_eq!(row_buttons(false, true), ROW_BUTTONS - 1);
-        assert_eq!(row_buttons(true, false), ROW_BUTTONS - 1);
-        assert_eq!(row_buttons(false, false), ROW_BUTTONS - 2);
+    fn each_offered_function_adds_one_slot_to_the_three_every_row_has() {
+        use toolcrab_platform::{Capabilities, Capability, Support};
+        let slots = |offered: &[Capability]| {
+            let base = Capabilities::NONE.with(Capability::PerAppVolume, Support::Available);
+            RowSlots::of(&offered.iter().fold(base, |capabilities, capability| {
+                capabilities.with(*capability, Support::Available)
+            }))
+        };
+        let (equalizer, device, playback) = (
+            Capability::AppEqualizer,
+            Capability::AppOutput,
+            Capability::PerAppPlayback,
+        );
+        assert_eq!(slots(&[]), NO_SLOTS);
+        assert_eq!(NO_SLOTS.count(), 3);
+        for one in [equalizer, device, playback] {
+            assert_eq!(slots(&[one]).count(), 4, "{one:?}");
+        }
+        assert_eq!(slots(&[equalizer, device]), NO_PLAYBACK);
+        assert_eq!(NO_PLAYBACK.count(), 5);
+        assert_eq!(slots(&[device, playback]).count(), 5);
+        assert_eq!(slots(&[equalizer, device, playback]), ALL_SLOTS);
+        assert_eq!(ALL_SLOTS.count(), 6);
+        assert_eq!(RowSlots::of(&Capabilities::ALL), ALL_SLOTS);
     }
 
     #[test]
     fn the_meter_and_the_buttons_fit_the_narrow_button_line() {
         assert_eq!(METER_BARS, 22);
         assert_eq!(METER_WIDTH, 22.0 * 3.0 + 21.0 * 1.0);
-        assert_eq!(BUTTONS_WIDTH, 5.0 * 22.0 + 4.0 * 4.0);
-        assert_eq!(MIN_NARROW_WIDTH, 8.0 + 87.0 + 8.0 + 126.0);
-        let line = |width: f32| width - 2.0 * ROW_PADDING;
-        for (panel, space) in [(MACOS_PANEL_WIDTH, 87.0), (LINUX_PANEL_WIDTH, 135.0)] {
-            assert_eq!(
-                line(popover(panel)) - METER_WIDTH - BUTTONS_WIDTH,
-                space,
-                "space between them in the popover {panel} wide"
-            );
+        let room =
+            |width: f32, slots: RowSlots| width - 2.0 * ROW_PADDING - METER_WIDTH - slots.width();
+        for (slots, buttons, macos, linux) in [
+            (NO_SLOTS, 3.0 * 22.0 + 2.0 * 4.0, 139.0, 187.0),
+            (NO_PLAYBACK, 5.0 * 22.0 + 4.0 * 4.0, 87.0, 135.0),
+            (ALL_SLOTS, 6.0 * 22.0 + 5.0 * 4.0, 61.0, 109.0),
+        ] {
+            assert_eq!(slots.width(), buttons, "{slots:?}");
+            for (panel, space) in [(MACOS_PANEL_WIDTH, macos), (LINUX_PANEL_WIDTH, linux)] {
+                assert_eq!(room(popover(panel), slots), space, "{panel}, {slots:?}");
+            }
+            let narrowest = min_narrow_width(slots);
+            assert_eq!(narrowest, 8.0 + 87.0 + 8.0 + buttons, "{slots:?}");
+            assert_eq!(room(narrowest, slots), METER_BUTTONS_GAP, "just fits");
+            assert_eq!(row_layout(narrowest, slots), RowLayout::Narrow);
         }
-        assert_eq!(
-            line(MIN_NARROW_WIDTH) - METER_WIDTH - BUTTONS_WIDTH,
-            METER_BUTTONS_GAP,
-            "just fits at the narrowest supported width"
-        );
-        assert!(line(MIN_NARROW_WIDTH - 1.0) - METER_WIDTH - BUTTONS_WIDTH < METER_BUTTONS_GAP);
-        assert_eq!(row_layout(MIN_NARROW_WIDTH), RowLayout::Narrow);
         const { assert!(METER_HEIGHT <= BUTTON_LINE_HEIGHT) };
     }
 
@@ -2834,7 +3076,6 @@ mod tests {
 
     #[test]
     fn mixer_height_for_zero_one_and_many_rows_with_and_without_notice() {
-        // The output picker and the divider row with the sort button, kept without apps too.
         let top = HEADER_HEIGHT + DIVIDER_ROW_HEIGHT;
         assert_eq!(top, 2.0 * (tokens::ICON_BUTTON + tokens::GAP));
         for layout in [RowLayout::Narrow, RowLayout::Wide] {
@@ -2995,7 +3236,6 @@ mod tests {
                 connected,
             });
             app.tap_error = tap_error;
-            // The balance needs no copy of the sound, so a lost boost leaves both.
             for problem in [None, boost, equalizer] {
                 app.boost_problem = problem;
                 let now = [balance_heard(&app), output_heard(&app)];
@@ -3143,7 +3383,6 @@ mod tests {
             })
         };
         let failed = Some(TapError::ProcessesGone);
-        // The state, then what the button says: a follower's, an own one's.
         type Change = Box<dyn Fn(&mut AudioApp)>;
         let cases: [(&str, Change, _, _); 5] = [
             ("fine", Box::new(|_| ()), "Rock", "Pop"),
@@ -3283,7 +3522,6 @@ mod tests {
             "Default first, then the presets and Custom"
         );
         assert_eq!(selected(following), [EqChip::Default]);
-        // Following a master that plays Rock still selects Default, not Rock.
         let mut follows_rock = plain.clone();
         follows_rock.equalizer = EqPreset::Rock.into();
         follows_rock.equalizer_bands = [3; BANDS];
@@ -3599,28 +3837,27 @@ mod tests {
             master_equalizer_row_space(SLIDERS, 0, 0.0),
             12.0 * line + sliders + tokens::GAP
         );
-        let wide = row_layout(548.0);
+        let wide = row_layout(548.0, ALL_SLOTS);
         assert_eq!(wide, RowLayout::Wide);
         assert_eq!(
             app_equalizer_row_space(SLIDERS, 0, wide, 548.0),
             4.0 * 26.0 + 152.0 + 2.0
         );
-        let narrow = row_layout(332.0);
+        let narrow = row_layout(332.0, ALL_SLOTS);
         assert_eq!(narrow, RowLayout::Narrow);
         assert_eq!(
             app_equalizer_row_space(SLIDERS, 0, narrow, 332.0),
             5.0 * 26.0 + 152.0 + NARROW_ROW_GAP
         );
-        // At the layout threshold only the gap above the row changes.
-        for width in [WIDE_ROW_MIN_WIDTH - 0.5, WIDE_ROW_MIN_WIDTH] {
-            let layout = row_layout(width);
+        let threshold = wide_row_min_width(ALL_SLOTS);
+        for width in [threshold - 0.5, threshold] {
+            let layout = row_layout(width, ALL_SLOTS);
             assert_eq!(
                 app_equalizer_row_space(SLIDERS, 0, layout, width),
                 line + equalizer_row_height(app_eq_cells(0), width) + row_gap(layout),
                 "{width}"
             );
         }
-        // Each drawn line is one cell line high, plus the gap under it.
         for width in [0.0, 200.0, 332.0, 548.0, 1200.0] {
             for cells in [app_eq_cells(0), master_eq_cells(0)] {
                 let (_, per_line) = equalizer_lines(cells, width);
@@ -3717,7 +3954,6 @@ mod tests {
                     EqShown::of_master(master).reset_enabled(EqMode::Sliders),
                     "master {band} {db}"
                 );
-                // The master's kept curve under a preset has none.
                 assert!(
                     !EqShown::of_master(master.with_choice(EqPreset::Rock))
                         .reset_enabled(EqMode::Sliders),
@@ -3732,7 +3968,6 @@ mod tests {
                 "every band at {db}"
             );
         }
-        // Following a master that plays a custom curve: nothing of its own to reset.
         music.equalizer_own = None;
         music.equalizer_bands = [5; BANDS];
         assert!(
@@ -3802,13 +4037,11 @@ mod tests {
     fn an_extra_row_slider_is_held_only_while_a_press_on_its_open_row_lasts() {
         let bands = [-12, -1, 0, 1, 12, 3, 0, 0, -5, 7];
         let (a, b) = ("a".to_string(), "b".to_string());
-        // A pointer drag holds its band until the press ends.
         let held = hold_after_change(Some(a.clone()), true);
         assert_eq!(held.as_ref(), Some(&a));
         assert!(still_held(held.as_ref(), true, Some(&a)));
         assert_eq!(band_slider_values(bands, Some(3))[3], None, "mid-drag");
         assert!(!still_held(held.as_ref(), false, Some(&a)), "released");
-        // An assistive step (no press) holds nothing, so a model change moves its slider.
         let stepped = hold_after_change(Some(a.clone()), false);
         assert_eq!(stepped, None);
         assert!(!still_held(stepped.as_ref(), true, Some(&a)));
@@ -3817,7 +4050,6 @@ mod tests {
             bands.map(Some)
         );
         assert_eq!(hold_after_change(None::<String>, true), None, "no open row");
-        // The row closing or switching app mid-drag drops the hold.
         assert!(!still_held(held.as_ref(), true, None), "closed");
         assert!(!still_held(held.as_ref(), true, Some(&b)), "another app");
         assert!(!still_held(None, true, Some(&a)), "nothing held");
@@ -3926,31 +4158,92 @@ mod tests {
 
     #[test]
     fn the_output_picker_and_widget_name_the_device_or_no_output() {
-        assert_eq!(output_name(Some("Desk")), "Desk");
-        assert_eq!(output_name(None), "No output");
+        let desk = CurrentDevice::Listed(output_device("desk", "Desk"));
+        let none = CurrentDevice::None;
+        assert_eq!(output_name(&desk), "Desk");
+        assert_eq!(output_name(&none), "No output");
         assert_eq!(
-            output_tooltip(Some("Desk"), true),
+            output_tooltip(&desk, true),
             "Output: Desk — click to switch"
         );
         assert_eq!(
-            output_tooltip(None, true),
+            output_tooltip(&none, true),
             "Output: No output — click to switch"
         );
         assert_eq!(
-            output_widget_tooltip(Some("Desk"), true),
+            output_widget_tooltip(&desk, true),
             "Output: Desk — open the mixer to switch"
         );
         assert_eq!(
-            output_widget_tooltip(None, true),
+            output_widget_tooltip(&none, true),
             "Output: No output — open the mixer to switch"
         );
         for tooltip in [output_tooltip, output_widget_tooltip] {
-            assert_eq!(
-                tooltip(Some("Desk"), false),
-                "Output: Desk",
-                "nothing to switch"
-            );
-            assert_eq!(tooltip(None, false), "Output: No output");
+            assert_eq!(tooltip(&desk, false), "Output: Desk", "nothing to switch");
+            assert_eq!(tooltip(&none, false), "Output: No output");
+            let unread = i18n::text_in("en", "audio.output.unread_tooltip", &[]);
+            for choosable in [true, false] {
+                assert_eq!(tooltip(&CurrentDevice::Unread, choosable), unread);
+            }
+        }
+    }
+
+    fn output_device(uid: &str, name: &str) -> OutputDevice {
+        OutputDevice {
+            uid: uid.into(),
+            name: name.into(),
+            transport: toolcrab_platform::Transport::Headphones,
+        }
+    }
+
+    #[test]
+    fn the_current_device_is_listed_none_or_unread() {
+        let devices = [
+            output_device("speakers", "Speakers"),
+            output_device("desk", "Desk"),
+        ];
+        let present = |uid: &str| DefaultDevice::Present(uid.into());
+        let failed = DefaultDevice::Failed(TapError::NoAudioThread);
+        let [_, desk] = devices.clone();
+        let listed = CurrentDevice::Listed(desk);
+        for (default, devices, current) in [
+            (present("desk"), &devices[..], listed.clone()),
+            (present("gone"), &devices[..], CurrentDevice::None),
+            (present("desk"), &[], CurrentDevice::None),
+            (DefaultDevice::Missing, &devices[..], CurrentDevice::None),
+            (failed.clone(), &devices[..], CurrentDevice::Unread),
+            (failed, &[], CurrentDevice::Unread),
+        ] {
+            assert_eq!(CurrentDevice::of(&default, devices), current, "{default:?}");
+        }
+        assert_eq!(listed.output_icon(), Lucide::Headphones);
+        for current in [CurrentDevice::None, CurrentDevice::Unread] {
+            assert_eq!(current.output_icon(), Lucide::Speaker);
+        }
+    }
+
+    #[test]
+    fn an_unread_device_is_neither_none_nor_a_code_in_each_language() {
+        use toolcrab_platform::os_words::{LINUX, MACOS, WINDOWS};
+        let locales = i18n::available();
+        assert_eq!(locales.len(), 12);
+        for side in ["output", "input"] {
+            for locale in locales.iter().copied() {
+                for os in [MACOS, LINUX, WINDOWS] {
+                    let none = i18n::text_for(locale, &os, &format!("audio.{side}.none"), &[]);
+                    for part in ["unread", "unread_tooltip"] {
+                        let key = format!("audio.{side}.{part}");
+                        let text = i18n::text_for(locale, &os, &key, &[]);
+                        let at = format!("{locale} {key}: {text}");
+                        assert_ne!(text, key, "{at}");
+                        assert!(!text.contains(&none), "{at}");
+                        assert!(!text.contains("%{"), "{at}");
+                        assert!(!text.contains(|c: char| c.is_numeric()), "{at}");
+                        let english = i18n::text_for("en", &os, &key, &[]);
+                        assert_eq!(text == english, locale == "en", "{at}");
+                    }
+                }
+            }
         }
     }
 
@@ -4118,7 +4411,7 @@ mod tests {
         }))
         .unwrap();
         assert!(
-            refused.starts_with("macOS refused the audio tap (create the tap, error -50);"),
+            refused.starts_with("macOS refused the audio tap; the audio capture permission"),
             "{refused}"
         );
         assert!(
@@ -4132,7 +4425,8 @@ mod tests {
         .unwrap();
         assert_eq!(
             failed_step,
-            "The sound system failed a step (capture the app's sound, error 0x88890004)."
+            "Toolcrab could not control this app's sound. Set its volume again; if that does not \
+             help, restart Toolcrab. The log says why."
         );
         let mut windows = failed(TapError::Failed {
             step: "x",
@@ -4140,6 +4434,47 @@ mod tests {
         });
         windows.reason = None;
         assert!(!permission_refused(&[windows]), "no permission notice");
+    }
+
+    #[test]
+    fn a_failed_tap_shows_no_step_and_no_number_in_each_language() {
+        use toolcrab_platform::os_words::{LINUX, MACOS, WINDOWS};
+        let locales = i18n::available();
+        assert_eq!(locales.len(), 12);
+        let step = "create the tap";
+        let mut errors = vec![
+            TapError::ProcessesGone,
+            TapError::NoOutputDevice,
+            TapError::NoMicrophoneAccess,
+            TapError::MicrophoneAccessPending,
+            TapError::NoAudioThread,
+        ];
+        for status in [0, 1, -50, i32::MIN, i32::MAX, 0x8889_0004_u32 as i32] {
+            errors.push(TapError::Refused { step, status });
+            errors.push(TapError::Failed { step, status });
+        }
+        for error in &errors {
+            let app = AudioApp {
+                reason: Some(error.to_string()),
+                tap_error: Some(error.clone()),
+                ..app("Music", Some("com.apple.Music"))
+            };
+            let key = tap_error_key(error);
+            let english = i18n::text_in("en", key, &[]);
+            assert_eq!(reason_label(&app).unwrap(), english, "{error:?}");
+            for locale in locales.iter().copied() {
+                for os in [MACOS, LINUX, WINDOWS] {
+                    let text = i18n::text_for(locale, &os, key, &[]);
+                    let at = format!("{locale} {error:?}: {text}");
+                    assert_ne!(text, key, "{at}");
+                    assert!(!text.contains(step), "{at}");
+                    assert!(!text.contains("%{"), "{at}");
+                    assert!(!text.contains(|c: char| c.is_numeric()), "{at}");
+                    let source = i18n::text_for("en", &os, key, &[]);
+                    assert_eq!(text == source, locale == "en", "{at}");
+                }
+            }
+        }
     }
 
     #[test]
@@ -4422,10 +4757,12 @@ mod tests {
                 .all(|l| !l.checked)
         );
         assert!(default_device_menu(&[], Some("mic")).is_empty());
-        assert_eq!(input_name(Some("USB")), "USB");
-        assert_eq!(input_name(None), "No input");
-        assert_eq!(input_tooltip(Some("USB")), "Input: USB — click to switch");
-        assert_eq!(input_tooltip(None), "Input: No input — click to switch");
+        let usb = CurrentDevice::Listed(device("usb"));
+        let none = CurrentDevice::None;
+        assert_eq!(input_name(&usb), "USB");
+        assert_eq!(input_name(&none), "No input");
+        assert_eq!(input_tooltip(&usb), "Input: USB — click to switch");
+        assert_eq!(input_tooltip(&none), "Input: No input — click to switch");
         assert_eq!(listen_tooltip(false), "Listen to the microphone level");
         assert_eq!(listen_tooltip(true), "Stop listening");
     }
@@ -4492,10 +4829,8 @@ mod tests {
         assert_eq!(whole_db(2.5), "+3 dB");
         assert_eq!(whole_db(-0.4), "0 dB", "no minus sign on a rounded zero");
         assert_eq!(whole_db(0.0), "0 dB");
-        // 20·log10(1.5) = 3.52 and 20·log10(0.5041) = −5.95: the nearest whole dB.
         assert_eq!(db_text(150), "+4 dB");
         assert_eq!(db_text(71), "−6 dB");
-        // 20·log10(0.9409) = −0.53 at 97 %, −0.35 at 98 %.
         assert_eq!(db_text(97), "−1 dB");
         assert_eq!(db_text(98), "0 dB");
     }
@@ -4735,7 +5070,6 @@ mod tests {
             assert_eq!(strips_height(true, true, &[], width), plain + 2.0 * notice);
         }
         assert_eq!(strip_panel_space(&[], 548.0), 0.0);
-        // The two buttons fit.
         const {
             assert!(
                 2.0 * tokens::ICON_BUTTON + STRIP_GAP + 2.0 * (STRIP_PADDING + STRIP_FRAME)
@@ -4820,7 +5154,6 @@ mod tests {
         ] {
             app.output = output.map(own);
             app.balance = balance;
-            // The volume has its own button, so it is never among them.
             for (volume, muted) in [(100, false), (40, false), (100, true)] {
                 (app.volume, app.muted) = (volume, muted);
                 let changes = app_panel_changes(&app, equalized, &presets);
@@ -4892,7 +5225,7 @@ mod tests {
     fn an_app_panel_offers_what_its_row_offers() {
         let music = app("Music", Some("com.apple.Music"));
         assert_eq!(
-            app_panel_subject(&playing(music.clone()), true, true, SLIDERS),
+            app_panel_subject(&playing(music.clone()), ALL_SLOTS, SLIDERS),
             PanelSubject::App {
                 playback: true,
                 output: true,
@@ -4902,7 +5235,7 @@ mod tests {
             "everything offered"
         );
         assert_eq!(
-            app_panel_subject(&music, true, true, None),
+            app_panel_subject(&music, ALL_SLOTS, None),
             PanelSubject::App {
                 playback: false,
                 output: true,
@@ -4912,7 +5245,7 @@ mod tests {
             "no player: no play button; no equalizer here"
         );
         assert_eq!(
-            app_panel_subject(&playing(music.clone()), false, false, None),
+            app_panel_subject(&playing(music.clone()), NO_SLOTS, None),
             PanelSubject::App {
                 playback: false,
                 output: false,
@@ -4924,7 +5257,7 @@ mod tests {
         let mut locked = playing(music.clone());
         locked.controllable = false;
         assert_eq!(
-            app_panel_subject(&locked, true, true, None),
+            app_panel_subject(&locked, ALL_SLOTS, None),
             PanelSubject::App {
                 playback: true,
                 output: false,
@@ -5038,9 +5371,7 @@ mod tests {
         let island = 436.0;
         let window = tokens::WINDOW_WIDTH - tokens::WINDOW_SIDEBAR - 2.0 * tokens::WINDOW_PADDING;
         let wide = 1200.0;
-        // The top line and the gaps around the lines: one gap above the panel, one per line.
         let frame = |lines: f32| tokens::GAP + tokens::DIVIDER + lines * PANEL_GAP;
-        // The switch's line, the chip lines and the sliders.
         let eq = |chip_lines: f32| {
             (1.0 + chip_lines) * (BALANCE_ROW_HEIGHT + ROW_PART_GAP) + EQ_SLIDERS_HEIGHT
         };
@@ -5077,8 +5408,6 @@ mod tests {
                 }
             }
         }
-        // The chip lines follow the width up to the content's cap: the island 3 and 3, the main
-        // window 3 and 2, a wide window 2 and 2 (app and master).
         let full_app = [
             Title,
             fixed(true, true),
@@ -5147,7 +5476,6 @@ mod tests {
             + BALANCE_ROW_HEIGHT;
         let eq =
             |lines: f32| (1.0 + lines) * (BALANCE_ROW_HEIGHT + ROW_PART_GAP) + EQ_SLIDERS_HEIGHT;
-        // (width, the app's chip lines, the speakers' chip lines)
         for (width, app_lines, speakers_lines) in [
             (436.0, 3.0, 3.0),
             (548.0, 3.0, 3.0),
@@ -5241,7 +5569,6 @@ mod tests {
     fn the_band_sliders_serve_the_selected_strip_in_strips_and_the_open_row_in_rows() {
         let app_eq = ExtraRow::App("music".into(), AppExtra::Equalizer);
         let app_balance = ExtraRow::App("music".into(), AppExtra::Balance);
-        // Rows: the open extra row, whatever the strips selected.
         assert_eq!(
             eq_target(false, Some("chat"), Some(&app_eq)),
             Some(EqTarget::App("music".into()))
@@ -5252,7 +5579,6 @@ mod tests {
         );
         assert_eq!(eq_target(false, Some("chat"), Some(&app_balance)), None);
         assert_eq!(eq_target(false, Some(SPEAKERS_STRIP), None), None);
-        // Strips: the selected strip; an extra row left open by the rows changes nothing.
         for open in [
             None,
             Some(&app_eq),
@@ -5323,7 +5649,6 @@ mod tests {
 
     #[test]
     fn the_panel_target_moves_as_little_as_it_can() {
-        // A view 200 high over a page that scrolls up to 500.
         assert_eq!(
             panel_scroll_target(0.0, 300.0, 100.0, 200.0, 500.0),
             200.0,
@@ -5415,7 +5740,6 @@ mod tests {
             let shown = EqShown::of_master(setting);
             EqMode::ALL.map(|mode| shown.reset_enabled(mode))
         };
-        // By mode: sliders, points.
         assert_eq!(enabled(setting(points(&[(500.0, 3.0)]))), [false, true]);
         assert_eq!(enabled(setting(points(&[(500.0, 0.0)]))), [false, true]);
         assert_eq!(enabled(setting(points(&[]))), [false, false]);
@@ -5536,7 +5860,6 @@ mod tests {
                 .into_iter()
                 .chain(saved.iter().map(String::as_str))
                 .collect();
-            // "Save preset" and "Reset"; "Edit presets" has nothing to edit without a preset.
             let others = if count == 0 { 2 } else { 3 };
             for mode in EqMode::ALL {
                 let ids = |shown: EqShown| -> Vec<String> {
@@ -5591,7 +5914,6 @@ mod tests {
             assert_eq!(chip.label(&presets), name);
             assert_eq!(chip.name_tooltip(&presets).as_deref(), Some(name));
             assert_eq!(chip.description(), None, "its name is not read twice");
-            // An app that follows a master with this preset says so too.
             let mut follower = app("A", Some("a"));
             follower.equalizer = choice;
             assert_eq!(follower.equalizer_own, None);

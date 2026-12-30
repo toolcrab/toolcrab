@@ -22,7 +22,7 @@ use super::server::{
 use super::source::{PulseAudioSource, lock};
 use super::tap::Hub;
 use crate::linux::restart::Backoff;
-use crate::{AudioSource, Support};
+use crate::{AudioSource, ControlState, Support, VolumesBack};
 
 /// How long one request may take; a stuck server must not stall the watcher.
 const CALL_TIMEOUT: Duration = Duration::from_secs(3);
@@ -167,7 +167,6 @@ impl<C> Link<C> {
             }
             let conn = connect()?;
             retried = true;
-            // Another call may have connected meanwhile; then that connection is used.
             lock(&self.control).get_or_insert(conn);
         }
     }
@@ -274,8 +273,8 @@ impl Server for NativeServer {
         })
     }
 
+    /// Decision record: `docs/adr/0008-linux-audio-streams.md`.
     fn record(&self, what: Recorded) -> Result<Recording> {
-        // Monitors go by name, which pipewire-pulse maps to the sink's monitor explicitly.
         let (source, direct) = match what {
             Recorded::Stream(index) => {
                 let monitor = self
@@ -323,8 +322,8 @@ impl Server for NativeServer {
 
 const DEFAULT_SINK: &str = "@DEFAULT_SINK@";
 
-/// A meter's record stream on `source`: mono s16le at `meter::RATE` in fragments of
-/// `meter::LATENCY_MSEC`, only the sink input `direct` when given, named as a level meter.
+/// A meter's record stream on `source`: mono s16le at [`meter::RATE`] in fragments of
+/// [`meter::LATENCY_MSEC`], only the sink input `direct` when given, named as a level meter.
 fn record_params(source: pulse_native::Source, direct: Option<u32>) -> RecordParams {
     let spec = SampleSpec {
         format: SampleFormat::S16Le,
@@ -395,7 +394,6 @@ fn native_source(state: Option<PathBuf>) -> PulseAudioSource {
     )
 }
 
-/// Where the changed streams are listed.
 fn changed_streams_file() -> Option<PathBuf> {
     crate::app_dirs()
         .ok()
@@ -417,22 +415,23 @@ pub(crate) fn source() -> Box<dyn AudioSource> {
     Box::new(source)
 }
 
-/// Gives back what an earlier run left changed though no source is made (the module is off),
-/// on a thread of its own; nothing when no list was left or a source has the file.
-pub(crate) fn give_back_at_start() {
-    let Some(file) = changed_streams_file().filter(|file| file.exists()) else {
-        return;
-    };
-    if SOURCE_MADE.load(Ordering::SeqCst) {
-        return;
+/// Whether changed streams are listed.
+pub(crate) fn volumes_left() -> bool {
+    changed_streams_file().is_some_and(|file| file.exists())
+}
+
+/// Gives back what an earlier run left changed though no source is made (the module is off);
+/// nothing when no list was left or a source has the file. Blocking.
+pub(crate) fn give_back_at_start() -> Result<VolumesBack> {
+    let taken = || SOURCE_MADE.load(Ordering::SeqCst);
+    if !volumes_left() || taken() {
+        return Ok(VolumesBack::NothingLeft);
     }
     let hub = Hub::new(
         Arc::new(NativeServer::default()),
-        Box::new(ChangedStreamsFile(Some(file))),
+        Box::new(ChangedStreamsFile(changed_streams_file())),
     );
-    let _ = std::thread::Builder::new()
-        .name("toolcrab-audio-restore".into())
-        .spawn(move || hub.recover_unless(|| SOURCE_MADE.load(Ordering::SeqCst)));
+    hub.recover_all(taken, std::thread::sleep)
 }
 
 /// Whether the audio feature can work: the sound server finishes a handshake in time.
@@ -453,11 +452,11 @@ fn answers_within(budget: Duration, probe: impl FnOnce() -> bool + Send + 'stati
     spawned.is_ok() && answer.recv_timeout(budget).unwrap_or(false)
 }
 
-pub(crate) fn output_mute() -> Option<bool> {
+pub(crate) fn output_mute() -> ControlState<bool> {
     native_source(None).output_mute()
 }
 
-pub(crate) fn input_mute() -> Option<bool> {
+pub(crate) fn input_mute() -> ControlState<bool> {
     native_source(None).input_mute()
 }
 

@@ -135,9 +135,9 @@ struct Row {
     created: i64,
     size: u64,
     parent: u32,
-    /// Where its name ends in `Block::names`; it starts where the one before ends.
+    /// Where its name ends in [`Block::names`]; it starts where the one before ends.
     name_end: u32,
-    /// As `name_end`, in `Block::folded`. A row without a text there folds to its name.
+    /// As `name_end`, in [`Block::folded`]. A row without a text there folds to its name.
     folded_end: u32,
     kind: FileKind,
     is_package: bool,
@@ -151,7 +151,7 @@ struct Folder {
     name: Box<OsStr>,
 }
 
-/// `Row::modified` and `Row::created` of a date the system does not tell.
+/// [`Row::modified`] and [`Row::created`] of a date the system does not tell.
 const NO_DATE: i64 = i64::MIN;
 
 impl RootFiles {
@@ -173,7 +173,7 @@ impl RootFiles {
         self.cut
     }
 
-    /// The entry with this number; the numbers go from 0 to `len()`.
+    /// The entry with this number; the numbers go from 0 up to, but without, [`RootFiles::len`].
     pub fn entry(&self, number: usize) -> Option<Entry<'_>> {
         let block = self.blocks.get(number / BLOCK)?;
         let place = number % BLOCK;
@@ -307,7 +307,7 @@ pub struct Found {
 
 impl Found {
     /// `metadata` is that of the item itself from its folder's listing, `rule` the answer of
-    /// `SkipRules::rule` for it.
+    /// [`skip::SkipRules::rule`] for it.
     pub fn new(path: PathBuf, metadata: &Metadata, rule: Option<SkipRule>) -> Self {
         let is_package = rule.is_some_and(SkipRule::is_package);
         Self {
@@ -337,7 +337,7 @@ fn seconds(time: SystemTime) -> i64 {
     }
 }
 
-/// Collects one part while its walk runs. The entries go straight to their final place.
+/// Collects one part while its walk runs.
 pub struct RootFilesBuilder {
     part: RootFiles,
     /// The numbers of the known folders by path.
@@ -670,7 +670,6 @@ mod tests {
     fn a_real_tree_gives_paths_that_open() {
         let dir = TempDir::new("files-real-tree");
         std::fs::create_dir_all(dir.join("a/Notes.rtfd")).unwrap();
-        // A decomposed `й`: the index must not compose it.
         let file = dir.join("a/и\u{306}.txt");
         std::fs::write(&file, "12345").unwrap();
 

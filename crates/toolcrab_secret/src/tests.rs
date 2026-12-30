@@ -1,14 +1,12 @@
 use super::*;
 
-// Token-shaped values are built from parts at run time, so no literal in this file looks like
-// a real provider's token to a secret scanner. None of them carries a valid checksum.
-
 const ALNUM: &str = "Fake0Fake1Fake2Fake3Fake4Fake5Fake6Fake7Fake8Fake9";
 
 fn tail(len: usize) -> String {
     ALNUM.chars().cycle().take(len).collect()
 }
 
+/// Decision record: `docs/adr/0069-secret-scanner-safe-fixtures.md`.
 fn token(prefix: &[&str], len: usize) -> String {
     format!("{}{}", prefix.concat(), tail(len))
 }
@@ -163,6 +161,7 @@ fn github_tokens_positive_bare_prefix_and_near_misses() {
     );
 }
 
+/// Decision record: `docs/adr/0067-secret-detection-accepted-mistakes.md`.
 #[test]
 fn sk_api_keys_need_a_tail_of_20() {
     assert_token(&token(&["sk", "-"], 48), TokenKind::ApiKey);
@@ -170,7 +169,6 @@ fn sk_api_keys_need_a_tail_of_20() {
     assert_token(&format!("sk-proj-{}", tail(40)), TokenKind::ApiKey);
     assert_token(&format!("sk-ant-api03-{}", tail(60)), TokenKind::ApiKey);
     assert_no(&["sk-", "sk-learn"]);
-    // Any 20 word characters count, so a long kebab name is a known false positive.
     assert_token("sk-this-is-a-long-kebab-name", TokenKind::ApiKey);
     assert_ne!(
         classify(&token(&["sk", "-"], 19)),
@@ -213,7 +211,7 @@ fn slack_tokens_by_each_letter() {
         Verdict::Likely(Reason::KnownToken(TokenKind::Slack)),
         "not a Slack letter"
     );
-    assert_token("xoxb-abcdefghijklmnop", TokenKind::Slack);
+    assert_token(&token(&["xo", "xb-"], 16), TokenKind::Slack);
     assert_ne!(
         classify("xoxb-abcdefghi"),
         Verdict::Likely(Reason::KnownToken(TokenKind::Slack)),
@@ -299,21 +297,20 @@ fn tokens_win_over_the_length_limit() {
 #[test]
 fn generated_passwords_of_several_styles_are_likely() {
     assert_entropy(&[
-        "q9WmZr4T7xKp",                     // 12, letters + digits
-        "wX3$kL9@pQ7!",                     // 12, with symbols
-        "vQ8nRt2LmX4pK7sB",                 // 16, letters + digits
-        "h7K#p2Qx9Lm!4Wv8",                 // 16, with symbols
-        "h7Kp2Qx9Lm4Wv8Rt3Ny6",             // 20
-        "T6&rq!Vz2#mWx8@Lb4^n",             // 20, with symbols
-        "Gm4pXz8Qr2Lw6Nt9Bv3Hk7Jd5Fs1Yc0a", // 32
-        "e8#Qk2!vB7$mZ4^pW9&tL3*rN6@xC1%h", // 32, with symbols
-        "zP4wL8nK",                         // 8
+        "q9WmZr4T7xKp",
+        "wX3$kL9@pQ7!",
+        "vQ8nRt2LmX4pK7sB",
+        "h7K#p2Qx9Lm!4Wv8",
+        "h7Kp2Qx9Lm4Wv8Rt3Ny6",
+        "T6&rq!Vz2#mWx8@Lb4^n",
+        "Gm4pXz8Qr2Lw6Nt9Bv3Hk7Jd5Fs1Yc0a",
+        "e8#Qk2!vB7$mZ4^pW9&tL3*rN6@xC1%h",
+        "zP4wL8nK",
     ]);
 }
 
 #[test]
 fn one_password_style_groups_are_likely() {
-    // `xxxxxx-xxxxxx-xxxxxx` with digits and both cases: what 1Password generates by default.
     assert_entropy(&[
         "fUwq3k-Xbzr7d-mPq2Tn",
         "k7Ghzr-fUbqe2-wonzyX",
@@ -321,21 +318,21 @@ fn one_password_style_groups_are_likely() {
     ]);
 }
 
+/// Decision record: `docs/adr/0067-secret-detection-accepted-mistakes.md`.
 #[test]
 fn recovery_codes_are_likely() {
     assert_entropy(&["a1b2-c3d4-e5f6", "8f3k-2m9x-q7w4", "k3p9-x2m7"]);
-    // Without the dashes it mixes two classes in fewer than 16 characters: a known miss.
     assert_eq!(classify("x7q2m9k4p1"), Verdict::No);
 }
 
 #[test]
 fn hashes_ids_and_numbers_are_no() {
     assert_no(&[
-        "da39a3ee",                                                         // short commit
-        "da39a3ee5e6b4b0d3255bfef95601890afd80709",                         // SHA-1
-        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", // SHA-256
-        "0x52908400098527886E0F7030069857D2E4169EE7",                       // 0x address
-        "550e8400-e29b-41d4-a716-446655440000",                             // UUID
+        "da39a3ee",
+        "da39a3ee5e6b4b0d3255bfef95601890afd80709",
+        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+        "0x52908400098527886E0F7030069857D2E4169EE7",
+        "550e8400-e29b-41d4-a716-446655440000",
         "550E8400-E29B-41D4-A716-446655440000",
         "#a1b2c3d4",
         "1.20.300",
@@ -416,9 +413,9 @@ fn identifiers_made_of_words_are_no_thanks_to_zxcvbn() {
     ]);
 }
 
+/// Decision record: `docs/adr/0067-secret-detection-accepted-mistakes.md`.
 #[test]
 fn human_and_weak_passwords_are_no() {
-    // Known misses: zxcvbn finds them easy to guess, or they mix too few classes.
     assert_no(&[
         "Password1!",
         "P@ssw0rd",
@@ -428,11 +425,12 @@ fn human_and_weak_passwords_are_no() {
         "qwertyuiopasdfgh",
         "abcdefgh12345678",
         "Ghzrtnkw3",
-        "aBcDeFgHiJkLmNoP", // random letters only: read as one word
+        "aBcDeFgHiJkLmNoP",
         "abcdef-ghijkl-mnopqr",
     ]);
 }
 
+/// Decision record: `docs/adr/0067-secret-detection-accepted-mistakes.md`.
 #[test]
 fn unicode_text() {
     assert_no(&[
@@ -443,14 +441,13 @@ fn unicode_text() {
         "Привет, мир! 👋",
         "日本語テキスト12",
     ]);
-    // zxcvbn knows no CJK words, so this mix reads as random; the year in the other is seen.
     assert!(likely("密码Ab12!x9q"));
     assert_eq!(classify("Пароль2024!"), Verdict::No);
 }
 
+/// Decision record: `docs/adr/0067-secret-detection-accepted-mistakes.md`.
 #[test]
 fn accepted_false_positives() {
-    // Dense code without spaces mixes every class and holds no dictionary word.
     for input in ["foo(bar1,baz2)", "my_func(x1)", "arm64-v8a"] {
         assert!(likely(input), "{input}");
     }
@@ -462,7 +459,6 @@ fn the_class_rule_at_its_boundaries() {
     assert_eq!(classes("abcDEF12"), 3);
     assert_eq!(classes("aB3!"), 4);
     assert_eq!(classes("Ж1!"), 3);
-    // Two classes: only from 16 characters on.
     assert_eq!(
         classify("q9wmzr4t7xkp3vn"),
         Verdict::No,
@@ -470,9 +466,6 @@ fn the_class_rule_at_its_boundaries() {
     );
     assert!(likely("q9wmzr4t7xkp3vnb"), "16 chars, 2 classes");
 }
-
-// The cases of the filter that used to drop such copies before they were stored; each one it
-// caught is now Likely.
 
 fn assert_likely(inputs: &[&str]) {
     for input in inputs {
@@ -501,12 +494,13 @@ fn old_filter_ordinary_text_is_no() {
 
 #[test]
 fn old_filter_private_keys() {
-    for pem in [
-        "-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBg\n-----END PRIVATE KEY-----",
-        "-----BEGIN RSA PRIVATE KEY-----\nabc\n-----END RSA PRIVATE KEY-----",
-        "-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXk\n",
+    for (label, body, end) in [
+        ("PRIVATE KEY", "MIIEvQIBADANBg", "-----END PRIVATE KEY-----"),
+        ("RSA PRIVATE KEY", "abc", "-----END RSA PRIVATE KEY-----"),
+        ("OPENSSH PRIVATE KEY", "b3BlbnNzaC1rZXk", ""),
     ] {
-        assert_reason(pem, Reason::PrivateKey);
+        let pem = format!("-----BEGIN {label}-----\n{body}\n{end}");
+        assert_reason(&pem, Reason::PrivateKey);
     }
 }
 
@@ -514,9 +508,9 @@ fn old_filter_private_keys() {
 fn old_filter_sk_tokens_alone_and_in_a_sentence() {
     assert_token(&token(&["sk", "-"], 32), TokenKind::ApiKey);
     assert_token(&format!("sk-proj-{}_xyz", tail(16)), TokenKind::ApiKey);
-    assert_token("sk-abcdefghijklmnopqrst", TokenKind::ApiKey);
+    assert_token(&token(&["sk", "-"], 20), TokenKind::ApiKey);
     assert_reason(
-        "export KEY sk-abcdefghijklmnopqrst",
+        &format!("export KEY {}", token(&["sk", "-"], 20)),
         Reason::EmbeddedToken(TokenKind::ApiKey),
     );
     assert_no(&[
@@ -549,7 +543,7 @@ fn old_filter_github_aws_slack_and_jwt() {
     assert_no(&["xoxb-", "xoxb-123"]);
     assert_token(&format!("eyJhbGci.eyJzdWIi.{}", tail(40)), TokenKind::Jwt);
     assert_reason(
-        "Authorization: Bearer eyJhbGci.eyJzdWIi.c2lnbmF0",
+        &format!("Authorization: Bearer eyJhbGci.eyJzdWIi.{}", tail(8)),
         Reason::EmbeddedToken(TokenKind::Jwt),
     );
     assert_no(&[
@@ -653,17 +647,14 @@ fn a_retina_mark_before_an_extension_is_no_symbol() {
         assert_steady(text, Verdict::No);
     }
     for text in [
-        // Another symbol.
         "assets/v3/images/header#logo@2x.png",
         "assets/v3@4/images/header-logo@2x.png",
         "assets/v3/images/header-logo@2x.png?v=3",
-        // No scale.
         "assets/v3/images/header-logo@x.png",
         "assets/v3/images/header-logo@.2x.png",
         "assets/v3/images/header-logo@a2x.png",
         "assets/v3/images/header-logo@2ax.png",
         "assets/v3/images/header-logo@2.png",
-        // No extension of 3 to 5 characters.
         "assets/v3/images/header-logo@2x",
         "assets/v3/images/header-logo@2x.",
         "assets/v3/images/header-logo@2x.pn",
@@ -721,9 +712,7 @@ fn old_filter_accepted_false_positives_and_misses() {
         "use the --password flag",
         "-----BEGIN CERTIFICATE-----\nMIIDdzCCAl+gAwIBAgIE3x9Q\n-----END CERTIFICATE-----",
     ]);
-    // A Windows path is a path now, also inside text: the old filter caught it.
     assert_no(&["C:\\Users\\me\\Projects2\\toolcrab"]);
-    // A random key without symbols was missed; zxcvbn finds it now.
     assert_reason("aB3dE5gH7jK9mN1pQ3sT5vW7yZ9", Reason::HighEntropy);
     assert_no(&["summer2024", "please use hunter2 as the password"]);
 }
@@ -775,7 +764,6 @@ fn a_known_token_in_a_link_is_an_embedded_token() {
         &format!("call https://api.example.com/v1?k={sk} later"),
         Reason::EmbeddedToken(TokenKind::ApiKey),
     );
-    // As the last word of its line a credential key wins first, as for any `key: value` line.
     assert_reason(
         &format!("https://api.example.com/v1?token={github}"),
         Reason::CredentialAssignment,
@@ -839,7 +827,6 @@ fn an_empty_or_placeholder_password_in_a_link_is_no() {
         "see https://example.com/login?password=<password>&next=/ in the docs",
         "https://example.com/login?password=<password>",
     ]);
-    // Placeholder shapes at their edges are values.
     assert_reason("postgres://u:xx@h/db", Reason::CredentialAssignment);
     assert_reason("postgres://u:<>@h/db", Reason::CredentialAssignment);
     assert_reason("postgres://u:$lower@h/db", Reason::CredentialAssignment);
@@ -885,15 +872,13 @@ fn credential_keys_end_the_query_key() {
     }
 }
 
+/// Decision record: `docs/adr/0067-secret-detection-accepted-mistakes.md`.
 #[test]
 fn link_accepted_false_positives_and_misses() {
-    // A long kebab name after `sk-` reads as a key, in a link as anywhere else.
     assert_reason(
         "https://pypi.org/project/sk-this-is-a-long-kebab-name/",
         Reason::EmbeddedToken(TokenKind::ApiKey),
     );
-    // Missed: a webhook path is no known token shape, and an unencoded `/` or `#` in a password
-    // ends the userinfo before the `@`.
     assert_no(&[
         "https://hooks.example.com/services/T0FAKE000/B0FAKE000/FakeFakeFakeFakeFake1234",
         "postgres://app:pa/ss@db/prod",
@@ -978,6 +963,7 @@ fn a_plain_name_in_brackets_stays_a_placeholder() {
     ]);
 }
 
+/// Decision record: `docs/adr/0067-secret-detection-accepted-mistakes.md`.
 #[test]
 fn a_placeholder_inside_a_one_line_mapping_stays_a_placeholder() {
     assert_no(&[
@@ -987,18 +973,16 @@ fn a_placeholder_inside_a_one_line_mapping_stays_a_placeholder() {
         "[password: ${DB_PASS}]",
         "password: ${{secrets.DB_PASSWORD}}",
         "token: ${{github.token}}",
-        // Only stray closers, or one more than the value opens.
         "password=}",
         "password=\"}",
         "password={{a}}}",
         "password={name}",
     ]);
     for input in [
-        r#"{"api_key": "sk-live-9f8a7b6c5d4e3f2a1b0c"}"#,
+        &format!(r#"{{"api_key": "{}"}}"#, token(&["sk", "-live-"], 20)),
         r#"{"password": "hunter2secret"}"#,
         "password=${VAR:default}",
         "password=<b>x</b>",
-        // A colon inside `${…}` is a default or a scheme, so it is no plain name; accepted.
         "password=${env:DB_PASSWORD}",
         "password={}",
         "password=${}}",
@@ -1046,7 +1030,6 @@ fn a_placeholder_is_no_password_wherever_it_ends() {
         }
     }
     for text in [
-        // Nothing but punctuation in a link.
         "see (https://example.com/?token=) now",
         "see https://example.com/?token={} now",
         "see https://example.com/?token=... now",
@@ -1059,16 +1042,13 @@ fn a_placeholder_is_no_password_wherever_it_ends() {
 #[test]
 fn a_value_that_only_resembles_a_placeholder_is_a_password() {
     for value in [
-        // Never closed.
         "${abc123XYZ",
         "<abc",
         "%ABC",
-        // The marks stand inside.
         "hun$ter2",
         "hun{ter2}",
         "hun<ter>",
         "100%sure",
-        // More than a name.
         "$hunter2",
         "$HUNTER!",
         "${PW:-hunter}",
@@ -1097,13 +1077,11 @@ fn a_value_that_only_resembles_a_placeholder_is_a_password() {
 fn a_variable_ends_where_its_name_ends() {
     for text in [
         "password=$ABC",
-        // The end of a sentence or of a bracket.
         "password=$ABC.",
         "password: $SUMMER)",
         "jdbc:sqlserver://h:1433;user=sa;password=$ABC",
         "jdbc:sqlserver://h:1433;user=sa;password=$ABC;encrypt=no",
         "jdbc:sqlserver://h:1433;user=sa;password=",
-        // In a query `#` starts the fragment.
         "https://example.com/?token=$ABC#9x",
         "https://example.com/?token=#abc9",
     ] {
@@ -1113,7 +1091,6 @@ fn a_variable_ends_where_its_name_ends() {
         "password=$ABC#9x",
         "password=$ABC.x",
         "password=$ABC!",
-        // Only `;` ends a value of a connection string.
         "jdbc:sqlserver://h:1433;user=sa;password=$ABC#9x",
         "jdbc:sqlserver://h:1433;user=sa;password=$ABC&9x",
         "jdbc:sqlserver://h:1433;user=sa;password=#abc9",
@@ -1134,11 +1111,9 @@ fn only_the_brackets_a_value_opens_stay_at_its_end() {
         ("<a>>", "<a>"),
         ("{<a>}>}", "{<a>}"),
         ("{<a}>", "{<a}>"),
-        // Another mark ends the run, and a bracket closed inside is used up.
         ("{a)}", "{a"),
         ("{a}b}", "{a}b"),
         ("<a>b>", "<a>b"),
-        // Only the value after the last `=` opens brackets.
         ("{x=a}", "{x=a"),
         ("x={a}}", "x={a}"),
         ("[a]", "[a"),
@@ -1159,7 +1134,6 @@ fn only_the_brackets_a_value_does_not_open_are_dropped() {
         ("a}]}", "a"),
         ("{a}]}", "{a}"),
         ("a\"}'\"]", "a"),
-        // Quotes go only together with a bracket.
         ("a\"", "a\""),
         ("{a}\"", "{a}\""),
         ("a}b", "a}b"),
@@ -1209,15 +1183,12 @@ fn a_bare_variable_needs_a_letter() {
     assert_no(&["password=$_TOKEN", "password=$DB_PASS2"]);
 }
 
-// Each exempt shape against random text that comes close to it: a password must not pass for an
-// address, a path, a colour or a file name.
-
 #[test]
 fn a_password_around_an_at_sign_is_no_mail_address() {
     assert_no(&["Xk9mP2vL5q@example.com", "Xk9.mP2_vL5q@Mail.example.org"]);
     assert_entropy(&[
-        "Xk9#mP2vL5qR7tZ4wN8bQcH3xG6@x.org", // `#` is no part of a mail name
-        "Xk9mP2vL5q@Qn8",                    // no domain after the `@`
+        "Xk9#mP2vL5qR7tZ4wN8bQcH3xG6@x.org",
+        "Xk9mP2vL5q@Qn8",
         "Xk9mP2vL5q@Qn8.wR3",
     ]);
 }
@@ -1249,20 +1220,13 @@ fn long_numbers_are_no_but_digits_with_password_symbols_are_likely() {
 #[test]
 fn hex_with_colons_is_no_but_a_password_with_colons_is_likely() {
     assert_no(&["9fB3:e7C1:42Ad::8E", "2A07:9fB3::e7C1"]);
-    assert_entropy(&[
-        "Xk9:mP2:vL5q",   // two colons, not hex
-        "9fB3:e7C142Ad6", // hex, one colon
-    ]);
+    assert_entropy(&["Xk9:mP2:vL5q", "9fB3:e7C142Ad6"]);
 }
 
 #[test]
 fn a_colour_has_3_4_6_or_8_hex_digits() {
     assert_no(&["#7Ec94bA2", "#9fB3e7C1", "#7Ec94b", "#7Ec9", "#7Ec"]);
-    assert_entropy(&[
-        "#7Ec94b2",   // 7 digits
-        "#7Ec94bA2f", // 9 digits
-        "#aB9k2Qx7",  // 8 characters, not hex
-    ]);
+    assert_entropy(&["#7Ec94b2", "#7Ec94bA2f", "#aB9k2Qx7"]);
 }
 
 #[test]
@@ -1274,11 +1238,11 @@ fn a_password_with_a_dot_is_no_file_name() {
         "Xk9mP2vL5qR7.h2k9w",
     ]);
     assert_entropy(&[
-        "Xk9mP2vL5q.Mp4",      // both cases in the extension
-        "Xk9mP2vL5q.7z",       // the extension starts with a digit
-        "Xk9mP2vL5qR7.h2k9w4", // 6 characters after the dot
+        "Xk9mP2vL5q.Mp4",
+        "Xk9mP2vL5q.7z",
+        "Xk9mP2vL5qR7.h2k9w4",
         "Xk9mP2v.L5qRt8Zw",
-        "Xk9#mP2vL5q.mp4", // `#` in the stem
+        "Xk9#mP2vL5q.mp4",
         "Xk9#mP2v.L5q",
         ".Xk9mP2vL5q",
     ]);
@@ -1292,7 +1256,7 @@ fn a_password_with_a_dot_is_no_domain() {
         "Xk9mP2vL5q-R7tZ4wN8bQcH3xG6.online",
     ]);
     assert_entropy(&[
-        "Xk9mP2vL5qR7tZ4wN8bQcH3xG6.onLine", // both cases in the top label
+        "Xk9mP2vL5qR7tZ4wN8bQcH3xG6.onLine",
         "Xk9#mP2vL5qR7tZ4wN8bQcH3xG6.online",
         "-Xk9mP2vL5qR7tZ4wN8bQcH3xG6.online",
         "Xk9mP2vL5qR7tZ4wN8bQcH3xG6-.online",
@@ -1301,12 +1265,11 @@ fn a_password_with_a_dot_is_no_domain() {
     ]);
 }
 
-// One text, one verdict. A copy that is judged twice must not be hidden once and shown once.
-
 /// Ordinary names of 10 to 64 characters, on both sides of `PIECE_CHARS` and of the 20 or so
 /// characters where zxcvbn's guess count saturates.
+///
+/// Decision record: `docs/adr/0068-secret-detection-rules.md`.
 const ORDINARY_NAMES: &[&str] = &[
-    // Branches.
     "feat/cart-2",
     "fix/cart-page-v2",
     "bugfix/cart-drawer-v2",
@@ -1318,7 +1281,6 @@ const ORDINARY_NAMES: &[&str] = &[
     "feature/checkout-page-2024-redesign",
     "dependabot/npm_and_yarn/lodash-4.17.21",
     "feature/PROJ-1234_add-new-payment-method",
-    // Releases and builds.
     "v1.2.3-x86_64",
     "release/2.14.0-rc.1",
     "win32-x64-msvc-14.38",
@@ -1330,7 +1292,6 @@ const ORDINARY_NAMES: &[&str] = &[
     "toolcrab_1.4.2_windows_x64_setup",
     "toolcrab-0.2.0-beta.3-x86_64-linux-gnu",
     "release-2024-11-15-build-77-macos-arm64",
-    // Paths with a version.
     "src/v2/db2.rs",
     "src/ui/v2/api/db2.rs",
     "packages/ui-v2/src/button.tsx",
@@ -1339,7 +1300,6 @@ const ORDINARY_NAMES: &[&str] = &[
     "templates/product.alternate-2.json",
     "crates/toolcrab_secret/src/lib2.rs",
     "node_modules/react-dom/18.2.0/index.js",
-    // Images with a size.
     "logo-512x512@2x-v3",
     "thumb-300x300-q80",
     "hero-banner-1920x1080",
@@ -1349,7 +1309,6 @@ const ORDINARY_NAMES: &[&str] = &[
     "assets/v3/images/header-logo-2x.png",
     "my-shop-theme-v2-homepage-banner-1920x1080",
     "my-shop-theme-v2-homepage-banner-for-black-friday-2024-1920x1080",
-    // Identifiers with a year or a number.
     "report_2024",
     "utf8_to_utf16_v2",
     "sha256_checksum_2024",
@@ -1380,7 +1339,6 @@ const RANDOM_TEXTS: &[&str] = &[
     "VuJ%5KuKsWcjE9aF$!!r&DSmoRwDzRw1DG8W=h7*",
     "xtmE1VYQVpPkI0W2a8r4RiJeGHHVNpV61CXO6uKmkaxM39XENciQkvPrB9mPhoB7",
     "Lz9DBI3t#?D%oJobqT0s^aTx0&LrHjAm3MsPmDZEu@oemJ13%8mKU3YXusMm8bsc",
-    // One joiner inside.
     "KY6X5-43CO4cqeQlMs6z",
     "x4hKXLqhPwV_uWqRZPKT",
     "wQv9jQJp9i3jUoA-A73KgBqzdt4",
@@ -1393,18 +1351,16 @@ const RANDOM_TEXTS: &[&str] = &[
     "s1abSqeUDS1l_mP5SfoMYibkMXbCYfLSKKxQYLcm",
     "haUOWeKab2zuWx91hxk1AbgOpBadqvLX2YuUIjf7lBmX2mnryXs-3yQpzKCwVMyH",
     "F6ziw8qDY9QLlrkkzPMhGNPNS9_ve8QWICvP4jDhUOLyfPuf4FYNNBCjxfAtJs54",
-    // Base64 and base64url of 15, 20, 30 and 48 random bytes.
     "Fus3EfYNn0tPC5i/YwGX",
     "Fus3EfYNn0tPC5i_YwGX",
     "npxI9GfZIsrEodqEfylJhSqLyyo=",
     "Z5QMCg71LLrZMSoRrbuENcaagO9ONWxCLjtpUTpa",
     "rzGVkMeZ6ZvdF/i7UDCJ8H8KZjQGTzIpJOBT5CbyzQqP7APKo8wyQUPPpRo0G1Sl",
     "rzGVkMeZ6ZvdF_i7UDCJ8H8KZjQGTzIpJOBT5CbyzQqP7APKo8wyQUPPpRo0G1Sl",
-    // A random stem before a word.
     "Xk9mP2vL5qR7tZ4wN8bQ-.online",
 ];
 
-/// `assert_steady` for every text; the texts are shared by threads.
+/// `assert_steady` for every text.
 fn assert_always(texts: &[&str], verdict: Verdict) {
     std::thread::scope(|scope| {
         for share in texts.chunks(texts.len().div_ceil(8)) {
@@ -1427,16 +1383,15 @@ fn a_random_text_is_likely_in_every_call() {
     assert_always(RANDOM_TEXTS, Verdict::Likely(Reason::HighEntropy));
 }
 
+/// Decision record: `docs/adr/0067-secret-detection-accepted-mistakes.md`.
 #[test]
 fn a_text_of_13_characters_is_cut_at_its_joiners() {
-    // Whole, a short name with three technical parts is an accepted false positive.
     assert_entropy(&["src/v2/db.rs"]);
     assert_no(&["src/v2/db2.rs"]);
 }
 
 #[test]
 fn a_cut_text_needs_10_random_characters() {
-    // The random part has 9 characters in the first text and 10 in the second.
     assert_no(&["v2-1.0-Xk9mP2vL5"]);
     assert_entropy(&["v2-1.0-Xk9mP2vL5q"]);
 }
@@ -1444,7 +1399,6 @@ fn a_cut_text_needs_10_random_characters() {
 #[test]
 fn a_random_password_of_12_to_17_characters_may_have_joiners() {
     assert_entropy(&[
-        // 0, 1, 2 and 3 joiners in 12, 13, 16 and 17 characters.
         "q9WmZr4T7#Kp",
         "q9WmZ-r4T7#K",
         "q9W-mZr4_T7#",
@@ -1461,10 +1415,8 @@ fn a_random_password_of_12_to_17_characters_may_have_joiners() {
         "q9WmZ-r4T7#KpLv8N",
         "q9W-mZr4_T7#KpLv8",
         "q9W-mZ_r4.T7#KpLv",
-        // Generated.
         "e;.-.xNEK3Fxr",
         "En!*_4Ln8l-nA",
-        // No symbol but the joiners.
         "_yW/CFKZj-k_H",
         "Flz_Rp8-xOp_o",
         "PV_F-mxB_0Cl-RvJ",
@@ -1486,21 +1438,18 @@ fn a_name_with_joiners_and_a_capital_or_a_plus_inside_is_no() {
         "ash-0.38.0+1.3.281",
         "libstdc++.so.6",
         "UTC+11.30.png",
-        // Small letters and digits between the joiners are no random characters.
         "RelNotes/1.7.6.1.adoc",
     ]);
 }
 
 #[test]
 fn a_text_unlike_a_name_needs_more_than_three_quarters_random_characters() {
-    // Beside `theme`: 15 of 20 characters, then 16 of 21.
     assert_no(&["q9W-mZrB_T7_Lk-theme"]);
     assert_entropy(&["q9W-mZrB_T7x_Lk-theme"]);
 }
 
 #[test]
 fn few_random_passwords_with_two_joiners_are_missed() {
-    // xorshift64 with a fixed seed.
     let mut state = 0x9E37_79B9_7F4A_7C15_u64;
     let mut below = |limit: u64| {
         state ^= state << 13;
@@ -1523,23 +1472,19 @@ fn few_random_passwords_with_two_joiners_are_missed() {
 
 #[test]
 fn a_cut_text_needs_three_quarters_random_characters() {
-    // 12 random characters beside words of 4 and of 5.
     assert_entropy(&["q9WmZr4T7xKp-shop"]);
     assert_no(&["q9WmZr4T7xKp-theme"]);
 }
 
 #[test]
 fn parts_of_one_or_two_characters_do_not_count() {
-    // 12 random characters stay enough beside many short parts; short parts alone never are.
     assert_entropy(&["v2-11-a-q9WmZr4T7xKp-x-7z"]);
     assert_no(&["k3-X9-p2-M7-w4-Q8", "k3_X9.p2/M7-w4_Q8.r5/T6"]);
-    // Three characters count: these are five random parts.
     assert_entropy(&["k3X-9pM-7wQ-8rT-6vZ", "K3X-9PM-7WQ-8RT-6VZ"]);
 }
 
 #[test]
 fn a_short_group_of_digits_is_no_date_but_a_long_one_is() {
-    // Each group reads as day, month and year.
     assert_entropy(&["8317-2946-5520-a!", "11126-21126-31126-a!"]);
     assert_no(&["181126-191126-ab"]);
 }
@@ -1552,9 +1497,9 @@ fn a_random_uuid_is_no_but_one_wrong_group_makes_it_a_random_text() {
         "see 3f9c7b2e-8d4a-4e6b-9a1c-b7d25e8f0c3a",
     ]);
     assert_entropy(&[
-        "3f9c7b2e-8d4a-4e6b-9a1c-b7d25e8f0c3", // 11 digits in the last group
-        "3f9c7b2e-8d4a-4e6b-9a1c-b7d25e8f0c3a-7d9e", // six groups
-        "3f9c7b2e-8d4a-4e6b-9a1c-b7d25e8f0k3a", // `k` is not hex
+        "3f9c7b2e-8d4a-4e6b-9a1c-b7d25e8f0c3",
+        "3f9c7b2e-8d4a-4e6b-9a1c-b7d25e8f0c3a-7d9e",
+        "3f9c7b2e-8d4a-4e6b-9a1c-b7d25e8f0k3a",
     ]);
 }
 
@@ -1722,7 +1667,6 @@ fn a_tab_a_walrus_or_an_arrow_separates_a_key_from_its_value() {
 #[test]
 fn a_credential_is_found_when_more_follows_it_on_the_line() {
     for text in [
-        // `key=value` and `--flag=value` without spaces: whatever follows.
         "tool --password=hunter2 --verbose",
         "tool --token=abc123 --verbose",
         "tool --API-KEY=abc123 build",
@@ -1740,7 +1684,6 @@ fn a_credential_is_found_when_more_follows_it_on_the_line() {
         "password={\"k\":\"v\",\"n\":1} host=db",
         "password=${PW:-hunter} host=db",
         "password=none1 host=db",
-        // A quoted value, with or without spaces.
         "password = \"two words\"",
         "password = 'two words';",
         "password := \"two words\"",
@@ -1754,7 +1697,6 @@ fn a_credential_is_found_when_more_follows_it_on_the_line() {
         "{ \"password\": \"hunter2\" }",
         "curl -d '{\"password\": \"hunter2\"}' -o out.json",
         "'password' => 'hunter2', 'host' => 'db'",
-        // A word with spaces before it: a comment or another pair must follow.
         "password = hunter2 # local",
         "password = hunter2 #local",
         "password = hunter2 // local",
@@ -1772,12 +1714,10 @@ fn a_credential_is_found_when_more_follows_it_on_the_line() {
 #[test]
 fn a_line_that_only_looks_like_a_credential_with_more_after_it_is_no() {
     for text in [
-        // Other keys.
         "tool --passwordless=1 --verbose",
         "tool --token-file=/etc/x --verbose",
         "export PATH=/usr/bin # no secret",
         "mytoken=abc host=db",
-        // No value.
         "tool --password= --verbose --dry-run",
         "password= host=db user=bob",
         "password=\"\" host=db",
@@ -1786,7 +1726,6 @@ fn a_line_that_only_looks_like_a_credential_with_more_after_it_is_no() {
         "Server=db;Password=;Database=my shop",
         "GET /login?token=&page=1 HTTP/1.1",
         "password=... and so on",
-        // Placeholders, expressions and constants.
         "tool --password=<password> --verbose",
         "tool --password=\"$DB_PASS\" --verbose",
         "tool --token={{ token }} --verbose",
@@ -1805,14 +1744,12 @@ fn a_line_that_only_looks_like_a_credential_with_more_after_it_is_no() {
         "def connect(host, password=None, port=1):",
         "f(token=true) # on",
         "\"token\": null, \"x\": 1",
-        // Comparisons, functions and types.
         "if password == \"two words\"",
         "if (password==secret) return 1",
         "tokens.map(token=>call(token, 1))",
         "fn f(token: &str, name: &str) -> bool {",
         "token = \"Bearer\" + token",
         "password = \"hunter2\" == x",
-        // Prose.
         "my password is hunter2 and I like it",
         "password = click the link",
         "password = = hunter2",
@@ -1861,7 +1798,6 @@ const CREDENTIAL_NAMES: &[&str] = &[
     "myToken",
     "spring.datasource.password",
     "éToken",
-    // No border before the word: only the longest words count then.
     "PGPASSWORD",
     "DBPassword",
     "dbpassword",
@@ -1871,17 +1807,14 @@ const CREDENTIAL_NAMES: &[&str] = &[
     "vncpasswd",
     "sshpassphrase",
     "casinopassword",
-    // `key` and its kind in one word.
     "secretkey",
     "SECRETKEY",
     "privatekey",
     "accesskey",
-    // A digit is a border.
     "oauth2Token",
     "oauth2token",
     "s3secret",
     "v2ApiKey",
-    // A number at the end.
     "API_KEY_2",
     "TOKEN_1",
     "token-10",
@@ -1889,7 +1822,6 @@ const CREDENTIAL_NAMES: &[&str] = &[
     "password2",
     "secretKey2",
     "PGPASSWORD_2",
-    // More kinds of keys.
     "encryption_key",
     "ENCRYPTION_KEY",
     "encryptionKey",
@@ -1911,7 +1843,6 @@ const OTHER_NAMES: &[&str] = &[
     "mytoken_2",
     "2",
     "_2",
-    // More than one number, or no number.
     "token_2_3",
     "token__2",
     "token_2a",
@@ -1977,7 +1908,6 @@ fn a_key_is_judged_by_its_last_words() {
         "api key: abc",
         "deploy ALL=(ALL) NOPASSWD: ALL",
         "%admin ALL=(ALL) NOPASSWD:ALL",
-        // The key's own name, with its number.
         "token1 = token1",
     ] {
         assert_steady(text, Verdict::No);
@@ -1999,10 +1929,8 @@ fn a_flag_is_judged_by_its_last_words() {
         "tool --client-secret",
         "tool -token abc",
         "tool -- token abc",
-        // The credential word is the value of the flag.
         "curl --header=token abc",
         "tool --type=password abc",
-        // "Never ask for a password".
         "psql --no-password mydb",
         "psql --NO-PASSWORD mydb",
     ] {
@@ -2048,7 +1976,6 @@ fn a_slack_app_token_starts_with_a_digit() {
         "",
         "1-A0FAKE-",
         "1-A0FAKE/0123",
-        // Names, not tokens: the version number comes first in a token.
         "gtk3-module-common",
         "symbolic-icons",
     ] {
@@ -2076,7 +2003,6 @@ fn a_stripe_like_word_in_a_sentence_is_no() {
 #[test]
 fn an_empty_value_does_not_take_the_next_word() {
     for text in [
-        // The next pair on the line.
         "password= host=db",
         "password= host=db;",
         "password=\tdb.host=x",
@@ -2084,31 +2010,25 @@ fn an_empty_value_does_not_take_the_next_word() {
         "password:= host=db",
         "password= host=\"db\"",
         "password= host=db # local",
-        // A space ends the argument of a flag.
         "tool --password= --verbose",
         "tool --password= build",
         "tool --db-password= hunter2 # local",
-        // A space ends a link.
         "see https://example.com/?token= now",
         "see https://example.com/?a=1&token= now",
     ] {
         assert_steady(text, Verdict::No);
     }
     for text in [
-        // Config files drop the space before a value.
         "password= hunter2",
         "password=\thunter2",
         "password= hunter2 # local",
         "password= hunter2 // local",
         "password= hunter2, host=db",
         "- password= hunter2",
-        // No pair: a key in quotes has none after it, and base64 ends in `=`.
         "password= \"a=b\"",
         "password= aGVsbG8=",
         "password= aGVsbG9vbw==",
-        // Quoted, so not empty, wherever it stands.
         "tool --password= \"hunter2\"",
-        // A space before the separator is there on purpose.
         "password = hunter2",
         "password: hunter2",
         "password = host=db",
@@ -2128,7 +2048,6 @@ fn a_flag_or_link_goes_on_over_several_keys_to_a_space_or_quote() {
         "--token:null,a,token:null,token= hunter2",
         "https://h/?token=<a>&token= now",
         "https://h/?token=<a>&token=<b>&token= now",
-        // The link starts after the first key.
         "token:null,https://h/?token= now",
     ] {
         assert_steady(text, Verdict::No);
@@ -2140,9 +2059,7 @@ fn a_flag_or_link_goes_on_over_several_keys_to_a_space_or_quote() {
         "--token:null,'a,token= hunter2",
         "https://h/?token=<a> token= hunter2",
         "https://h/?token=<a>&b=\"token= hunter2",
-        // `--` inside an argument starts no flag.
         "token:null,--token= hunter2",
-        // Nor is `:/` a link.
         "token:null,h:/token= hunter2",
     ] {
         assert_steady(text, Verdict::Likely(Reason::CredentialAssignment));
@@ -2199,19 +2116,17 @@ fn a_link_with_many_values_ends_each_at_its_semicolon_in_linear_time() {
         )
     };
     let password = Verdict::Likely(Reason::CredentialAssignment);
-    // `#` and `&` belong to a value after `;`, and the placeholders before it are no password.
     for end in ["password=#abc9;encrypt=no", "password=$ABC&9x;encrypt=no"] {
         assert_linear(&link("password=$ABC;", end), password);
         assert_linear(&link("user=sa;", end), password);
     }
     assert_linear(&link("password=$ABC;", "encrypt=no"), Verdict::No);
-    // Nothing ends these values, and the link is not the last word.
     assert_linear(&link("token:a:", " x"), Verdict::No);
 }
 
+/// Decision record: `docs/adr/0067-secret-detection-accepted-mistakes.md`.
 #[test]
 fn a_password_that_looks_like_a_pair_after_an_empty_value_is_missed() {
-    // By shape `hunter=2` is as good a pair as `port=5432`; hiding every such line is worse.
     for text in [
         "password= hunter=2",
         "password= port=5432",
@@ -2221,22 +2136,18 @@ fn a_password_that_looks_like_a_pair_after_an_empty_value_is_missed() {
         assert_steady(text, Verdict::No);
     }
     for text in [
-        // Random, but nothing after the `=` that a setting could not hold.
         "password= pool_size=20",
         "password= charset=utf8mb4",
         "password= env=prod01, x=1",
         "password= X9BSA=z1l5",
         "password= host=\"db1.prod7\"",
-        // A symbol in an address.
         "password= addr=10.0.0.5:80",
         "password= user=bob@shop.com;",
-        // A symbol, but too short to be judged: 7 characters.
         "password= X9B=z}1",
     ] {
         assert_steady(text, Verdict::No);
     }
     for text in [
-        // The same with 8 characters, and longer ones.
         "password= X9B=z}1^",
         "password= X9BSA=z}1^l5",
         "password= X9BSA=z}1^l5, host=db",
@@ -2245,12 +2156,10 @@ fn a_password_that_looks_like_a_pair_after_an_empty_value_is_missed() {
         assert_steady(text, Verdict::Likely(Reason::CredentialAssignment));
     }
     for text in [
-        // Only a space right after the `=` of the key leaves the value empty.
         "password=hunter=2",
         "password = hunter=2",
         "password: hunter=2",
         "password= \"hunter=2\"",
-        // No name stands before the inner `=`.
         "password= hunt&er=2",
         "password= =hunter2",
         "password= hunter==2",
@@ -2262,7 +2171,6 @@ fn a_password_that_looks_like_a_pair_after_an_empty_value_is_missed() {
 #[test]
 fn a_value_that_is_code_is_no_password() {
     for text in [
-        // Constants.
         "showPassword: false",
         "show_password=false",
         "rememberPassword: true",
@@ -2274,7 +2182,6 @@ fn a_value_that_is_code_is_no_password() {
         "def f(token=None):",
         "f(ready, token=true,x=1)",
         "tool --show-password=false",
-        // Types.
         "accessToken: string;",
         "password: string; // the password",
         "password: String,",
@@ -2288,12 +2195,10 @@ fn a_value_that_is_code_is_no_password() {
         "pub token: Option<String>,",
         "token: Option<&str>,",
         "token: Optional[str]",
-        // The name of the key itself.
         "this.accessToken = accessToken;",
         "f(token=token, x=1)",
         "f(x=1, token=token)",
         "api_key = api_key",
-        // Calls.
         "const accessToken = getToken();",
         "token := getToken()",
         "token = getToken()",
@@ -2301,7 +2206,6 @@ fn a_value_that_is_code_is_no_password() {
         "token=get(user1(2), 3) # on",
         "let token = String::new();",
         "let token = env::var(\"TOKEN\").unwrap();",
-        // Members.
         "self.token = config.token",
         "f(x=1, token=config.token)",
         "f(g(token=getToken()))",
@@ -2314,25 +2218,20 @@ fn a_value_that_is_code_is_no_password() {
 #[test]
 fn a_call_or_a_member_is_code_only_with_a_sign_of_code() {
     for text in [
-        // The value starts at an object that only code has.
         "token: this.token",
         "password = config.get(...)",
         "password = config.get(key)",
         "password=os.environ.get(\"X\")",
         "password: settings.DB_PASS,",
-        // It ends in the name of the key.
         "password: req.body.password,",
         "accessToken: data.accessToken",
-        // A path, a quoted argument or a list of them.
         "token = Uuid::from(raw)",
         "password = System.getenv(\"DB\")",
         "password = Input('Enter it: ')",
         "password = Hash(raw, 10)",
-        // Nothing between the brackets of a name of several words.
         "token = get_token()",
         "token = uuid.hex()",
         "password = password.trim()",
-        // The key is declared, or a member of the object itself.
         "let token = data.value;",
         "let mut token = data.value;",
         "export const token = Data.Value;",
@@ -2343,7 +2242,6 @@ fn a_call_or_a_member_is_code_only_with_a_sign_of_code() {
         assert_steady(text, Verdict::No);
     }
     for text in [
-        // Prose.
         "Password: Welcome.Home",
         "Login: bob\nPassword: Sunny.Day",
         "Password: Иван.Петров",
@@ -2351,38 +2249,30 @@ fn a_call_or_a_member_is_code_only_with_a_sign_of_code() {
         "password: aBcDe(9x!2)",
         "password: _B(\\Bl9$a&_5ZN)>",
         "token: AbCdEfGhIjKl.MnOpQrStUvWx",
-        // Lines of an env file.
         "DB_PASSWORD=foo_bar.baz",
         "client_secret=abc_DEF.ghi_JKL",
         "password=correct.horse",
         "password=hunter(two)",
-        // A connection string.
         "User ID=sa;Password=abc.def;Database=x",
         "User ID=sa;Password=abc(def);Database=x",
-        // No such object, or not at the start.
         "password=thisone.token",
         "password=Config.home",
         "password=my.config",
         "password=config(1)",
-        // The name of the key is not the last word, or the first is a capital.
         "password=password.home",
         "password=my.passwords",
         "Password: My.Password",
-        // Brackets with one plain argument, an open quote, no space or a phrase.
         "password=getLucky(7)",
         "password=ab('cd)",
         "password=ab(c,d)",
         "password=sunshine(all lower, one word)",
-        // Nothing between the brackets of one word, or after a capital.
         "password=welcome()",
         "password=WelcomeHome()",
-        // Neither declared nor a member of the object itself.
         "spring.datasource.password=foo.bar",
         "outlet password = foo.bar",
         "myself.password = foo.bar",
         "let.password = foo.bar",
         "let the password = foo.bar",
-        // A sign of code, but neither a call nor a member.
         "this.password=hunter",
         "this.password=ab:cd.ef",
         "this.password=.a.b",
@@ -2431,7 +2321,6 @@ fn a_value_that_only_resembles_code_is_a_password() {
         "password=Tr0ub4dor&3",
         "accessToken: \"eyJhbGciOi\"",
         "token = abc123def456",
-        // More than the bare word.
         "password=true1234",
         "password: None1",
         "password=true!",
@@ -2440,15 +2329,12 @@ fn a_value_that_only_resembles_code_is_a_password() {
         "password=strings",
         "password=password1",
         "password=trueabc=1",
-        // A literal in quotes.
         "password=\"true\"",
         "password: \"string\"",
         "password: \"password\"",
-        // Another name, or the same in other letters.
         "POSTGRES_PASSWORD=password",
         "password=Password",
         "api-key=key",
-        // Neither calls nor members.
         "password=hunter2(two)",
         "password=P(ass)word",
         "password=(abc)",
@@ -2462,7 +2348,6 @@ fn a_value_that_only_resembles_code_is_a_password() {
         "password=ab:cd.ef",
         "password=hunter",
         "password=correct.horse.battery.staple",
-        // A flag takes text, not code.
         "tool --password=correct.horse",
         "tool --token=token",
         "tool --password=string",
@@ -2481,9 +2366,7 @@ fn a_quoted_sentence_is_no_password() {
         "'secret' => 'This is a secret message'",
         "password = 'Enter your password'; // label",
         "\"password\": \"Введите ваш пароль\"",
-        // One small word after the capital is enough.
         "\"api_key\": \"Your API Key is INVALID\"",
-        // A mark at the end makes a sentence without a capital, or with many.
         "\"password\": \"enter your password...\"",
         "\"password\": \"enter your password…\"",
         "\"password\": \"enter your password:\"",
@@ -2502,18 +2385,15 @@ fn quoted_words_that_may_be_a_passphrase_are_a_password() {
         "\"password\": \"Correct Horse Battery Staple\"",
         "\"password\": \"CORRECT HORSE BATTERY\"",
         "\"password\": \"correct Horse battery\"",
-        // Fewer than three words.
         "password: \"two words\"",
         "password: \"Two words.\"",
         "password: \"Two  words\"",
         "\"password\": \"Hunter.\"",
-        // A digit or a symbol inside.
         "\"password\": \"Tr0ub4dor &3 x\"",
         "\"password\": \"hunter2 is here\"",
         "\"password\": \"Hunter2 is here.\"",
         "\"password\": \"My dog, is cute\"",
         "\"password\": \"My dog is cute!x\"",
-        // A flag takes a password, not a label.
         "tool --password=\"My dog is cute\"",
     ] {
         assert_steady(text, Verdict::Likely(Reason::CredentialAssignment));
@@ -2528,7 +2408,6 @@ fn a_comment_after_the_separator_is_no_value() {
         "password = //\tlater",
         "password: # todo",
         "'password' => # local",
-        // Several words after `#` are no value either.
         "password= #local only",
         "token= // later",
         "password= # local",
@@ -2537,17 +2416,13 @@ fn a_comment_after_the_separator_is_no_value() {
         assert_steady(text, Verdict::No);
     }
     for text in [
-        // Without a space before it, `#` belongs to the value.
         "password=#hunter2",
         "password=#local",
         "password:#local",
         "password=//local",
-        // A value stands before the comment.
         "password= hunter2 #local",
-        // Quoted.
         "password: \"#local\"",
         "password = '//local'",
-        // `#` with a word right behind it may start a password.
         "Password: #Sunshine",
         "Password: #Winter!",
         "password = #hunter",
@@ -2561,7 +2436,6 @@ fn a_comment_after_the_separator_is_no_value() {
         "password: #loc@l",
         "password: //server/share",
         "password= /local",
-        // `;` starts no comment here.
         "password= ;none",
     ] {
         assert_steady(text, Verdict::Likely(Reason::CredentialAssignment));

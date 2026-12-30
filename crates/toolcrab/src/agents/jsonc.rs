@@ -25,7 +25,8 @@ pub(super) struct Value {
 pub(super) enum Kind {
     Object(Vec<Member>),
     Array(Vec<Value>),
-    /// A string, escapes decoded.
+    /// A string, escapes decoded, a lone surrogate as U+FFFD: to compare, never to write back
+    /// ([`source`] gives the text as written).
     String(String),
     /// A number, `true`, `false` or `null`.
     Other,
@@ -34,8 +35,8 @@ pub(super) enum Kind {
 /// One `"key": value` of an object.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct Member {
-    /// The key, escapes decoded.
-    key: String,
+    /// The key, decoded as in [`Kind::String`].
+    pub(super) key: String,
     /// The key's span, quotes included.
     key_span: Range<usize>,
     pub(super) value: Value,
@@ -110,6 +111,14 @@ pub(super) fn line_column(text: &str, offset: usize) -> (usize, usize) {
 pub(super) fn members(value: &Value) -> &[Member] {
     match &value.kind {
         Kind::Object(members) => members,
+        _ => &[],
+    }
+}
+
+/// The items of `value`; none when it is not an array.
+pub(super) fn items(value: &Value) -> &[Value] {
+    match &value.kind {
+        Kind::Array(items) => items,
         _ => &[],
     }
 }
@@ -253,50 +262,91 @@ pub(super) fn replace(
 
 /// Removes member `index` of `object` with its comma and, when it has its own line, that line.
 /// Comments outside the member are kept. An object left with only whitespace inside becomes `{}`.
+///
+/// Decision record: `docs/adr/0066-reading-agent-programs-and-configs.md`.
 pub(super) fn remove(text: &str, object: &Value, index: usize) -> Vec<Splice> {
-    let members = members(object);
-    let member = &members[index];
-    let key = member.key_span.start;
-    let own = own_line(text, key);
-    let end = member.value.span.end;
-    // The line break goes too, unless code after the cut would join a line ending in `//`.
+    let slots: Vec<Slot> = members(object)
+        .iter()
+        .map(|member| Slot {
+            range: member.key_span.start..member.value.span.end,
+            comma: member.comma,
+        })
+        .collect();
+    take_out(text, object, &slots, index)
+}
+
+/// [`remove`] for item `index` of `array`; one left with only whitespace inside becomes `[]`.
+pub(super) fn remove_item(text: &str, array: &Value, index: usize) -> Vec<Splice> {
+    let slots: Vec<Slot> = items(array)
+        .iter()
+        .map(|item| Slot {
+            range: item.span.clone(),
+            comma: comma_after(text, item.span.end),
+        })
+        .collect();
+    take_out(text, array, &slots, index)
+}
+
+/// The byte of the comma after the value that ends at `pos`, when there is one.
+fn comma_after(text: &str, pos: usize) -> Option<usize> {
+    let mut parser = Parser {
+        text,
+        bytes: text.as_bytes(),
+        pos,
+        depth: 0,
+    };
+    parser.trivia().ok()?;
+    (parser.peek() == Some(b',')).then_some(parser.pos)
+}
+
+/// A member or an item of a container: its bytes and the comma after it.
+struct Slot {
+    range: Range<usize>,
+    comma: Option<usize>,
+}
+
+/// Removes slot `index` of `slots`, all that `container` holds, as [`remove`] tells.
+fn take_out(text: &str, container: &Value, slots: &[Slot], index: usize) -> Vec<Splice> {
+    let slot = &slots[index];
+    let (first, end) = (slot.range.start, slot.range.end);
+    let own = own_line(text, first);
     let own_start = |after: usize| {
         if code_follows(text, after) {
-            line_start(text, key)
+            line_start(text, first)
         } else {
-            break_before(text, key)
+            break_before(text, first)
         }
     };
-    let cuts = match member.comma {
+    let cuts = match slot.comma {
         Some(comma) => {
-            let (mut start, mut stop) = (key, comma + 1);
+            let (mut start, mut stop) = (first, comma + 1);
             if own && !code_follows(text, stop) {
-                start = break_before(text, key);
+                start = break_before(text, first);
             } else if own || index == 0 {
                 stop = text.len() - text[stop..].trim_start_matches([' ', '\t']).len();
             } else {
-                start = text[..key].trim_end_matches([' ', '\t']).len();
+                start = text[..first].trim_end_matches([' ', '\t']).len();
             }
             join(text, start..end, comma..stop)
         }
         None if index == 0 => {
-            std::iter::once(if own { own_start(end) } else { key }..end).collect()
+            std::iter::once(if own { own_start(end) } else { first }..end).collect()
         }
         None => {
-            let comma = members[index - 1]
+            let comma = slots[index - 1]
                 .comma
-                .expect("a member before another has a comma");
-            if own && text[comma + 1..break_before(text, key)].is_empty() {
+                .expect("a slot before another has a comma");
+            if own && text[comma + 1..break_before(text, first)].is_empty() {
                 std::iter::once(comma..end).collect()
             } else if own {
                 vec![comma..comma + 1, own_start(end)..end]
             } else {
-                join(text, comma..comma + 1, key..end)
+                join(text, comma..comma + 1, first..end)
             }
         }
     };
-    let inner = object.span.start + 1..object.span.end - 1;
-    if members.len() == 1 {
+    let inner = container.span.start + 1..container.span.end - 1;
+    if slots.len() == 1 {
         let mut left = text[inner.clone()].to_string();
         for cut in cuts.iter().rev() {
             left.replace_range(cut.start - inner.start..cut.end - inner.start, "");
@@ -324,12 +374,12 @@ impl Parser<'_> {
         self.bytes.get(self.pos).copied()
     }
 
+    /// Decision record: `docs/adr/0066-reading-agent-programs-and-configs.md`.
     fn trivia(&mut self) -> Result<(), SyntaxError> {
         loop {
             match self.peek() {
                 Some(b' ' | b'\t' | b'\n' | b'\r') => self.pos += 1,
                 Some(b'/') => match self.bytes.get(self.pos + 1) {
-                    // Agents' parsers end a line comment at a lone CR too.
                     Some(b'/') => {
                         self.pos = self.text[self.pos..]
                             .find(['\n', '\r'])
@@ -460,6 +510,7 @@ impl Parser<'_> {
         }
     }
 
+    /// Decision record: `docs/adr/0066-reading-agent-programs-and-configs.md`.
     fn escape(&mut self) -> Result<char, SyntaxError> {
         let simple = match self.peek() {
             Some(b'"') => '"',
@@ -472,21 +523,18 @@ impl Parser<'_> {
             Some(b't') => '\t',
             Some(b'u') => {
                 self.pos += 1;
-                let high = self.hex4()?;
-                let code = if (0xD800..0xDC00).contains(&high) {
-                    if !self.text[self.pos..].starts_with("\\u") {
-                        return Err(self.error());
-                    }
+                let unit = self.hex4()?;
+                let after = self.pos;
+                if (0xD800..0xDC00).contains(&unit) && self.text[after..].starts_with("\\u") {
                     self.pos += 2;
                     let low = self.hex4()?;
-                    if !(0xDC00..0xE000).contains(&low) {
-                        return Err(self.error());
+                    if (0xDC00..0xE000).contains(&low) {
+                        let code = 0x10000 + ((unit - 0xD800) << 10) + (low - 0xDC00);
+                        return Ok(char::from_u32(code).expect("a surrogate pair is a character"));
                     }
-                    0x10000 + ((high - 0xD800) << 10) + (low - 0xDC00)
-                } else {
-                    high
-                };
-                return char::from_u32(code).ok_or_else(|| self.error());
+                    self.pos = after;
+                }
+                return Ok(char::from_u32(unit).unwrap_or(char::REPLACEMENT_CHARACTER));
             }
             _ => return Err(self.error()),
         };
@@ -911,6 +959,38 @@ mod tests {
         );
     }
 
+    /// `text`, an array, without its item `index`.
+    fn drop_item(text: &str, index: usize) -> String {
+        let root = parse(text).unwrap();
+        let after = splice(text, &remove_item(text, &root, index));
+        parse(&after).unwrap_or_else(|e| panic!("{e:?} in {after:?}"));
+        after
+    }
+
+    #[test]
+    fn removes_first_middle_last_and_only_item_and_keeps_the_other_bytes() {
+        let lines = "[\n  1,\n  {\"a\":   2},\n  [3]\n]";
+        assert_eq!(drop_item(lines, 0), "[\n  {\"a\":   2},\n  [3]\n]");
+        assert_eq!(drop_item(lines, 1), "[\n  1,\n  [3]\n]");
+        assert_eq!(drop_item(lines, 2), "[\n  1,\n  {\"a\":   2}\n]");
+        assert_eq!(drop_item("[1, 2, 3]", 0), "[2, 3]");
+        assert_eq!(drop_item("[1, 2, 3]", 1), "[1, 3]");
+        assert_eq!(drop_item("[1, 2, 3]", 2), "[1, 2]");
+        for only in ["[1]", "[ 1 ]", "[\n  1\n]", "[1,]"] {
+            assert_eq!(drop_item(only, 0), "[]", "{only:?}");
+        }
+        assert_eq!(
+            drop_item("[\r\n\t1, // one\r\n\t2, // two\r\n]", 1),
+            "[\r\n\t1, // one // two\r\n]"
+        );
+        assert_eq!(
+            drop_item("[1 /* , */, 2]", 0),
+            "[ /* , */2]",
+            "a comma in a comment is not the item's"
+        );
+        assert_eq!(drop_item("[1, 2 /* no comma */]", 1), "[1 /* no comma */]");
+    }
+
     #[test]
     fn one_line_files_stay_on_one_line() {
         assert_eq!(
@@ -958,6 +1038,36 @@ mod tests {
             quote("C:\\Program Files\\t\"x\""),
             r#""C:\\Program Files\\t\"x\"""#
         );
+    }
+
+    #[test]
+    fn a_lone_surrogate_escape_is_read_and_stays_as_written() {
+        for (escaped, decoded) in [
+            (r"hi \ud83d", "hi \u{FFFD}"),
+            (r"\ude00 hi", "\u{FFFD} hi"),
+            (r"\ud83d\u0041", "\u{FFFD}A"),
+            (r"\ud83d\n", "\u{FFFD}\n"),
+            (r"\ud83dx", "\u{FFFD}x"),
+            (r"\ud83d\ud83d\ude00", "\u{FFFD}😀"),
+            (r"\ud83d\ude00\ude00", "😀\u{FFFD}"),
+            (r"\ude00\ud83d", "\u{FFFD}\u{FFFD}"),
+            (r"\uD800", "\u{FFFD}"),
+            (r"\uDBFF", "\u{FFFD}"),
+            (r"\uDC00", "\u{FFFD}"),
+            (r"\uDFFF", "\u{FFFD}"),
+            (r"\uD7FF\uE000", "\u{D7FF}\u{E000}"),
+            (r"\uD800\uDC00\uDBFF\uDFFF", "\u{10000}\u{10FFFF}"),
+        ] {
+            let text = format!("{{\n  \"a\": \"{escaped}\",\n  \"{escaped}\": 1\n}}\n");
+            let root = parse(&text).unwrap_or_else(|e| panic!("{e:?} in {text:?}"));
+            assert_eq!(
+                field(&root, "a").map(|value| &value.kind),
+                Some(&Kind::String(decoded.into())),
+                "{escaped}"
+            );
+            assert_eq!(members(&root)[1].key, decoded, "{escaped}");
+            round_trip(&text, &[]);
+        }
     }
 
     #[test]
@@ -1024,7 +1134,12 @@ mod tests {
             "{ /* open }",
             "{\"a\": \"line\nbreak\"}",
             "{\"a\": \"\\x\"}",
-            "{\"a\": \"\\ud800\"}",
+            "{\"a\": \"\\uZZZZ\"}",
+            "{\"a\": \"\\ud8\"}",
+            "{\"a\": \"\\ud83d\\uZZZZ\"}",
+            "{\"a\": \"\\ud83d\\ud8\"}",
+            "{\"a\": \"\\ud83d\\x\"}",
+            "{\"a\": \"\\ud83d",
             "{\"a\": -}",
             "{a: 1}",
             "/ {}",

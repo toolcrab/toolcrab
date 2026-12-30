@@ -1,13 +1,13 @@
 //! Where the app keeps its files. On macOS every kind is `~/Library/Application Support/toolcrab`,
-//! as always; the XDG mapping (`xdg_dirs`) and the Windows mapping (`windows_dirs`) are pure
-//! path logic, ready for those backends and tested everywhere.
+//! as always; the XDG mapping ([`xdg_dirs`]) and the Windows mapping ([`windows_dirs`]) are pure
+//! path logic.
 //!
 //! | Kind | Holds |
 //! | --- | --- |
 //! | `config` | `config.toml` and the copy of a config that failed to load |
-//! | `data` | what the user would miss: the clipboard history (`clipboard/`), the colour history (`color/`) |
-//! | `state` | what the app remembers between runs: app volumes (`audio/`), timers (`timer/`), the paste permission (`paste/`) |
-//! | `cache` | what can be made again: the updater's downloads (`updates/`) |
+//! | `data` | what the user would miss, such as the clipboard history (`clipboard/`) |
+//! | `state` | what the app remembers between runs, such as timers (`timer/`) |
+//! | `cache` | what can be made again, such as the updater's downloads (`updates/`) |
 //! | `runtime` | files that live only while the app runs: the IPC socket; `None` where IPC is no file (Windows: a named pipe) |
 
 use std::path::{Path, PathBuf};
@@ -150,7 +150,7 @@ mod tests {
         assert_eq!(dirs.all(), [dir.as_path()], "made owner-only once");
     }
 
-    // XDG and Linux paths are Unix paths: `/…` is absolute and `/`-joined only there.
+    /// Decision record: `docs/adr/0019-unix-only-path-tests.md`.
     #[cfg(unix)]
     #[test]
     fn xdg_uses_the_set_folders_each_with_its_own_app_folder() {
@@ -185,7 +185,7 @@ mod tests {
         );
     }
 
-    // XDG and Linux paths are Unix paths: `/…` is absolute and `/`-joined only there.
+    /// Decision record: `docs/adr/0019-unix-only-path-tests.md`.
     #[cfg(unix)]
     #[test]
     fn xdg_falls_back_to_the_home_defaults_and_ignores_relative_or_empty_values() {

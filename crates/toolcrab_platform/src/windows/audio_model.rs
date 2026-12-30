@@ -1,14 +1,14 @@
 //! The plain parts of Windows sound: the icon of an endpoint's form factor, the balance of an
-//! endpoint's channel volumes, the snapshot built from device and session records, and when a
-//! burst of change notifications is pushed, whether choosing the default device works
-//! (`PolicyCheck`, `choice_verdict`) and whether sending an app to another device works
-//! (`AppPolicyCheck`, `route_outcome`), and which failures point at those interfaces
-//! (`interface_fault`). Plain Rust, so it builds and is tested on every OS;
-//! `audio` reads the records through the Core Audio APIs.
+//! endpoint's channel volumes, the snapshot built from device and session records, and when a burst
+//! of change notifications is pushed, whether choosing the default device works ([`PolicyCheck`],
+//! [`choice_verdict`]) and whether sending an app to another device works ([`AppPolicyCheck`],
+//! [`route_outcome`]), and which failures point at those interfaces ([`interface_fault`]). Plain
+//! Rust, so it builds and is tested on every OS.
 
 use std::collections::BTreeMap;
 use std::time::Instant;
 
+use crate::audio::{ControlState, DefaultDevice, TapError};
 use crate::{AudioProcess, AudioSnapshot, MAX_MERGE, MERGE_WINDOW, OutputDevice, Pid, Transport};
 
 /// `EndpointFormFactor` numbers (`PKEY_AudioEndpoint_FormFactor`).
@@ -112,10 +112,10 @@ pub struct DeviceRecord {
     pub name: Option<String>,
     pub form_factor: Option<u32>,
     pub is_default: bool,
-    /// The master volume scalar, read for the default endpoint only.
-    pub volume: Option<f32>,
-    /// The mute, read for the default endpoint only.
-    pub muted: Option<bool>,
+    /// The master volume scalar, read for the default endpoint only (else absent).
+    pub volume: ControlState<f32>,
+    /// The mute, read for the default endpoint only (else absent).
+    pub muted: ControlState<bool>,
 }
 
 impl DeviceRecord {
@@ -128,24 +128,56 @@ impl DeviceRecord {
     }
 }
 
+/// A default device that is not in the list, so its controls were not read.
+const NOT_LISTED: TapError = TapError::Failed {
+    step: "read the controls of the default device",
+    status: 0,
+};
+
+/// The state of a control of the default device of one side, `read` from its record. Without a
+/// record it is absent only when there is no default device; a failed lookup of the device keeps
+/// its error.
+fn control_of<T: Clone>(
+    default: &DefaultDevice,
+    read: Option<&ControlState<T>>,
+) -> ControlState<T> {
+    match (read, default) {
+        (Some(state), _) => state.clone(),
+        (None, DefaultDevice::Missing) => ControlState::Absent,
+        (None, DefaultDevice::Failed(error)) => ControlState::Failed(error.clone()),
+        (None, DefaultDevice::Present(_)) => ControlState::Failed(NOT_LISTED),
+    }
+}
+
 /// The snapshot of the render endpoints `outputs`, the capture endpoints `inputs` and the
-/// `processes`; the first endpoint marked default is the default of its side.
+/// `processes`, each side with what the lookup of its default device gave; the volume and the mute
+/// of a side are those of the first endpoint marked default.
 pub fn snapshot(
-    outputs: &[DeviceRecord],
-    inputs: &[DeviceRecord],
+    (outputs, default_output): (&[DeviceRecord], DefaultDevice),
+    (inputs, default_input): (&[DeviceRecord], DefaultDevice),
     processes: Vec<AudioProcess>,
 ) -> AudioSnapshot {
     let output = outputs.iter().find(|device| device.is_default);
     let input = inputs.iter().find(|device| device.is_default);
+    let muted = |default: &DefaultDevice, device: Option<&DeviceRecord>| {
+        control_of(default, device.map(|device| &device.muted))
+    };
+    let volume = |default: &DefaultDevice, device: Option<&DeviceRecord>| {
+        let state = control_of(default, device.map(|device| &device.volume));
+        match state {
+            ControlState::Present(volume) => ControlState::Present(crate::clamp_volume(volume)),
+            state => state,
+        }
+    };
     AudioSnapshot {
         processes,
-        default_output: output.map(|device| device.id.clone()),
-        output_muted: output.and_then(|device| device.muted),
-        input_muted: input.and_then(|device| device.muted),
-        output_volume: output.and_then(|device| device.volume.map(crate::clamp_volume)),
+        output_muted: muted(&default_output, output),
+        input_muted: muted(&default_input, input),
+        output_volume: volume(&default_output, output),
+        input_volume: volume(&default_input, input),
+        default_output,
         outputs: outputs.iter().map(DeviceRecord::device).collect(),
-        default_input: input.map(|device| device.id.clone()),
-        input_volume: input.and_then(|device| device.volume.map(crate::clamp_volume)),
+        default_input,
         inputs: inputs.iter().map(DeviceRecord::device).collect(),
     }
 }
@@ -183,8 +215,8 @@ pub fn processes(
         .collect()
 }
 
-/// When a burst of change notifications that began at `first` and last had one at `last` is
-/// pushed: a quiet `MERGE_WINDOW` after the last, at most `MAX_MERGE` after the first.
+/// When a burst of change notifications that began at `first` and last had one at `last` is pushed:
+/// a quiet [`MERGE_WINDOW`] after the last, at most [`MAX_MERGE`] after the first.
 pub fn burst_deadline(first: Instant, last: Instant) -> Instant {
     (last + MERGE_WINDOW).min(first + MAX_MERGE)
 }
@@ -249,11 +281,11 @@ pub enum ChoiceVerdict {
     Broken,
 }
 
-/// The verdict on one choice of the default device: each role's call answered `results`
-/// (HRESULTs), the default reads back `now_default` per role; `waited_out` once the read-back
-/// had a clearly sufficient time, and whether the device `asked` for is `still_active` then.
-/// Only interface-level evidence breaks it: an `interface_fault`, or every call succeeded and the
-/// default never followed while the device stayed active.
+/// The verdict on one choice of the default device: each role's call answered `results` (HRESULTs),
+/// the default reads back `now_default` per role; `waited_out` once the read-back had a clearly
+/// sufficient time, and whether the device `asked` for is `still_active` then. Only interface-level
+/// evidence breaks it: an [`interface_fault`], or every call succeeded and the default never
+/// followed while the device stayed active.
 pub fn choice_verdict(
     results: &[i32],
     asked: &str,
@@ -352,7 +384,7 @@ pub enum RouteOutcome {
     /// No live process took it, each for a reason of its own (one the audio service does not
     /// know or refuses): this app stays where it plays, the others can still be sent.
     Refused,
-    /// The interface itself failed (`interface_fault`), or a call succeeded and the device did
+    /// The interface itself failed ([`interface_fault`]), or a call succeeded and the device did
     /// not read back as asked: the per-app device buttons are withdrawn for the rest of the run.
     Broken,
 }
@@ -527,7 +559,6 @@ mod tests {
             transport(Some(DIGITAL_AUDIO_DISPLAY_DEVICE)),
             Transport::Display
         );
-        // Remote network device, line level, microphone, digital passthrough, S/PDIF, unknown.
         for other in [0, 2, 4, 7, 8, 10, 11, u32::MAX] {
             assert_eq!(transport(Some(other)), Transport::Other, "{other}");
         }
@@ -650,7 +681,6 @@ mod tests {
             "{right:?}"
         );
         assert!(close(balance(&right).unwrap(), 0.75));
-        // A side made silent comes back at the louder side's mean level.
         let back = with_balance(&left, 0.5).unwrap();
         assert!(
             all_close(&back, &[0.8, 0.7, 0.5, 0.3, 0.6, 0.7]),
@@ -664,26 +694,94 @@ mod tests {
             name: Some(format!("{id} name")),
             form_factor: Some(SPEAKERS),
             is_default,
-            volume: is_default.then_some(0.4),
-            muted: is_default.then_some(false),
+            volume: is_default.then_some(0.4).into(),
+            muted: is_default.then_some(false).into(),
         }
+    }
+
+    fn failed(status: i32) -> TapError {
+        TapError::Failed {
+            step: "ask the device",
+            status,
+        }
+    }
+
+    fn present(id: &str) -> DefaultDevice {
+        DefaultDevice::Present(id.into())
     }
 
     #[test]
     fn no_devices_give_an_empty_snapshot() {
-        assert_eq!(snapshot(&[], &[], Vec::new()), AudioSnapshot::default());
+        let none = || (&[][..], DefaultDevice::Missing);
+        assert_eq!(
+            snapshot(none(), none(), Vec::new()),
+            AudioSnapshot::default()
+        );
+    }
+
+    #[test]
+    fn a_failed_lookup_of_a_default_device_keeps_the_rest_of_the_snapshot() {
+        let snapshot = snapshot(
+            (&[device("a", false)], DefaultDevice::Failed(failed(-1))),
+            (&[device("mic", true)], present("mic")),
+            Vec::new(),
+        );
+        assert_eq!(snapshot.default_output, DefaultDevice::Failed(failed(-1)));
+        assert_eq!(snapshot.output_volume, ControlState::Failed(failed(-1)));
+        assert_eq!(snapshot.output_muted, ControlState::Failed(failed(-1)));
+        assert_eq!(snapshot.outputs.len(), 1);
+        assert_eq!(snapshot.default_input, present("mic"));
+        assert_eq!(snapshot.input_volume, ControlState::Present(0.4));
+    }
+
+    #[test]
+    fn a_failed_lookup_of_a_control_keeps_its_error_and_the_other_controls() {
+        let mut out = device("out", true);
+        out.muted = ControlState::Failed(failed(5));
+        let mut mic = device("mic", true);
+        mic.volume = ControlState::Failed(failed(6));
+        mic.muted = ControlState::Absent;
+        let snapshot = snapshot(
+            (&[out], present("out")),
+            (&[mic], present("mic")),
+            Vec::new(),
+        );
+        assert_eq!(snapshot.default_output, present("out"));
+        assert_eq!(snapshot.output_muted, ControlState::Failed(failed(5)));
+        assert_eq!(snapshot.output_volume, ControlState::Present(0.4));
+        assert_eq!(snapshot.input_volume, ControlState::Failed(failed(6)));
+        assert_eq!(snapshot.input_muted, ControlState::Absent);
+    }
+
+    #[test]
+    fn the_controls_of_a_default_device_that_is_not_listed_are_not_known() {
+        let snapshot = snapshot(
+            (&[device("a", false)], present("gone")),
+            (&[], present("mic")),
+            Vec::new(),
+        );
+        for muted in [snapshot.output_muted, snapshot.input_muted] {
+            assert_eq!(muted, ControlState::Failed(NOT_LISTED));
+        }
+        for level in [snapshot.output_volume, snapshot.input_volume] {
+            assert_eq!(level, ControlState::Failed(NOT_LISTED));
+        }
     }
 
     #[test]
     fn one_default_device_on_each_side_fills_both_sides() {
         let mut mic = device("mic", true);
         mic.form_factor = Some(4);
-        mic.muted = Some(true);
-        mic.volume = Some(1.5);
-        let snapshot = snapshot(&[device("out", true)], &[mic], Vec::new());
-        assert_eq!(snapshot.default_output.as_deref(), Some("out"));
-        assert_eq!(snapshot.output_volume, Some(0.4));
-        assert_eq!(snapshot.output_muted, Some(false));
+        mic.muted = ControlState::Present(true);
+        mic.volume = ControlState::Present(1.5);
+        let snapshot = snapshot(
+            (&[device("out", true)], present("out")),
+            (&[mic], present("mic")),
+            Vec::new(),
+        );
+        assert_eq!(snapshot.default_output, present("out"));
+        assert_eq!(snapshot.output_volume, ControlState::Present(0.4));
+        assert_eq!(snapshot.output_muted, ControlState::Present(false));
         assert_eq!(
             snapshot.outputs,
             vec![OutputDevice {
@@ -692,20 +790,27 @@ mod tests {
                 transport: Transport::BuiltInSpeakers,
             }]
         );
-        assert_eq!(snapshot.default_input.as_deref(), Some("mic"));
-        assert_eq!(snapshot.input_volume, Some(1.0), "clamped to a scalar");
-        assert_eq!(snapshot.input_muted, Some(true));
+        assert_eq!(snapshot.default_input, present("mic"));
+        assert_eq!(snapshot.input_volume, ControlState::Present(1.0), "clamped");
+        assert_eq!(snapshot.input_muted, ControlState::Present(true));
         assert_eq!(snapshot.inputs[0].transport, Transport::Other);
     }
 
     #[test]
     fn devices_without_a_default_are_listed_but_none_is_the_default() {
-        let snapshot = snapshot(&[device("a", false), device("b", false)], &[], Vec::new());
+        let snapshot = snapshot(
+            (
+                &[device("a", false), device("b", false)],
+                DefaultDevice::Missing,
+            ),
+            (&[], DefaultDevice::Missing),
+            Vec::new(),
+        );
         assert_eq!(snapshot.outputs.len(), 2);
-        assert_eq!(snapshot.default_output, None);
-        assert_eq!(snapshot.output_volume, None);
-        assert_eq!(snapshot.output_muted, None);
-        assert_eq!(snapshot.default_input, None);
+        assert_eq!(snapshot.default_output, DefaultDevice::Missing);
+        assert_eq!(snapshot.output_volume, ControlState::Absent);
+        assert_eq!(snapshot.output_muted, ControlState::Absent);
+        assert_eq!(snapshot.default_input, DefaultDevice::Missing);
         assert!(snapshot.inputs.is_empty());
     }
 
@@ -714,14 +819,17 @@ mod tests {
         let mut nameless = device("b", true);
         nameless.name = None;
         nameless.form_factor = None;
-        nameless.volume = None;
+        nameless.volume = ControlState::Absent;
         let snapshot = snapshot(
-            &[device("a", false), nameless, device("c", true)],
-            &[],
+            (
+                &[device("a", false), nameless, device("c", true)],
+                present("b"),
+            ),
+            (&[], DefaultDevice::Missing),
             Vec::new(),
         );
-        assert_eq!(snapshot.default_output.as_deref(), Some("b"));
-        assert_eq!(snapshot.output_volume, None, "no volume control");
+        assert_eq!(snapshot.default_output, present("b"));
+        assert_eq!(snapshot.output_volume, ControlState::Absent);
         assert_eq!(snapshot.outputs[1].name, "b");
         assert_eq!(snapshot.outputs[1].transport, Transport::Other);
         let order: Vec<&str> = snapshot.outputs.iter().map(|d| d.uid.as_str()).collect();

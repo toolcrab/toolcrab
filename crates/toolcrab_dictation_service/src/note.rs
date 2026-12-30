@@ -1,9 +1,9 @@
-//! The panel's line after a quiet stop (`DictationHandle::stop_quietly`): that the recording is
-//! kept in the list, or that nothing was heard, for `[dictation] saved_note_seconds`.
+//! The panel's line after a quiet stop ([`crate::DictationHandle::stop_quietly`]): that the
+//! recording is kept in the list, or that nothing was heard, for `[dictation] saved_note_seconds`.
 
 use super::{Controller, State};
 
-/// What the panel says about the dictation stopped quietly (`Snapshot::saved_note`).
+/// What the panel says about the dictation stopped quietly ([`crate::Snapshot::saved_note`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SavedNote {
     /// The dictation stopped.
@@ -16,7 +16,7 @@ pub enum NoteState {
     /// Its words are still being decoded: whether it is kept is not known yet.
     Saving,
     /// It is kept in the list, or waits there for the speech model; shown until `until_ms`
-    /// (`Clock::now_ms`).
+    /// ([`crate::Clock::now_ms`]).
     Saved { until_ms: u64 },
     /// No words were heard, so it was deleted; shown until `until_ms`.
     NothingHeard { until_ms: u64 },
@@ -35,7 +35,7 @@ impl NoteState {
 impl Controller {
     /// The note for `id` just stopped quietly: saved at once when it stays in the list for now
     /// (`kept`: a continuation, or one waiting for the speech model, which may still turn out
-    /// empty: `note_decoded`), else saving. None with `saved_note_seconds = 0`.
+    /// empty: [`Self::note_decoded`]), else saving. None with `saved_note_seconds = 0`.
     pub(super) fn note_stopped(&mut self, id: &str, kept: bool) {
         let ms = self.settings.saved_note_ms();
         self.saved_note = (ms > 0).then(|| SavedNote {

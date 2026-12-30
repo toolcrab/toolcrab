@@ -1,12 +1,13 @@
 //! "Move Toolcrab to Applications?": at the start, a release copy of the macOS app that runs
 //! outside `/Applications` and `~/Applications` (Downloads, a disk image, a translocated copy)
 //! offers once to move itself there. "Not now" is kept in `[update] move_declined` for that
-//! copy. What to do is decided by pure functions over probed facts (`offers`, `plan`); the
-//! move copies the bundle with `ditto`, checks the copy like an update, starts it and quits.
+//! copy. While an app is stranded in an Applications folder ([`bundle::stranded_at`]), the About page
+//! offers the same move, whatever the answer was ([`repair`]). What to do is decided by pure
+//! functions over probed facts ([`offers`], [`plan`], [`repairs`]).
 
 use std::path::{Path, PathBuf};
 
-use gpui::{App, PromptLevel};
+use gpui::{App, Global, PromptLevel, Task};
 use serde::Deserialize;
 use serde_json::json;
 use toolcrab_core::setting::{Kind, SettingSpec};
@@ -23,8 +24,6 @@ const DECLINED: &str = "move_declined";
 const SYSTEM_APPLICATIONS: &str = "/Applications";
 /// A copy waits under this name in the target folder until it is checked.
 const COPY_NAME: &str = ".toolcrab-update-move";
-/// The replaced app waits under this name until it is removed.
-const OLD_NAME: &str = ".toolcrab-update-old";
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
@@ -52,6 +51,8 @@ pub fn setting() -> SettingSpec {
 pub enum AtTarget {
     /// No `Toolcrab.app`.
     Absent,
+    /// No `Toolcrab.app`, but the installed one is beside its place ([`bundle::stranded_at`]).
+    Stranded,
     /// A Toolcrab (our bundle id), whatever its signature; `running`: a process runs it.
     Ours { running: bool },
     /// Another app named `Toolcrab.app`, or a bundle whose `Info.plist` cannot be read.
@@ -102,13 +103,26 @@ pub enum Plan {
     Hidden,
 }
 
-/// The place is in `/Applications` or `~/Applications` (or a folder inside them).
-pub fn in_applications(place: &Path, home: &Path) -> bool {
-    place.starts_with(SYSTEM_APPLICATIONS) || place.starts_with(home.join("Applications"))
+/// `/Applications` and, when the home folder is known, `~/Applications`.
+pub fn applications_folders() -> Vec<PathBuf> {
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let user = home.map(|home| user_applications(&home));
+    std::iter::once(SYSTEM_APPLICATIONS.into())
+        .chain(user)
+        .collect()
 }
 
-/// Whether the start asks: a release copy (`reach` not `Off`) outside Applications whose key
-/// (`declined_key`) was not answered "Not now".
+fn user_applications(home: &Path) -> PathBuf {
+    home.join("Applications")
+}
+
+/// The place is in `/Applications` or `~/Applications` (or a folder inside them).
+pub fn in_applications(place: &Path, home: &Path) -> bool {
+    place.starts_with(SYSTEM_APPLICATIONS) || place.starts_with(user_applications(home))
+}
+
+/// Whether the start asks: a release copy (`reach` not [`Reach::Off`]) outside Applications whose
+/// key ([`declined_key`]) was not answered "Not now".
 pub fn offers(reach: Reach, facts: &Facts, declined: &str) -> bool {
     let outside = facts
         .place
@@ -123,20 +137,25 @@ pub fn declined_key(facts: &Facts) -> String {
     path.display().to_string()
 }
 
-/// What moving the copy described by `facts` does.
+/// What moving the copy described by `facts` does. It goes to the first folder the user can write,
+/// but before that to one whose app is stranded, which repairs it.
+///
+/// Decision record: `docs/adr/0119-stranded-app-never-deleted.md`.
 pub fn plan(facts: &Facts) -> Plan {
     let Some(place) = &facts.place else {
         return Plan::Hidden;
     };
-    let (folder, at) = if facts.system.writable {
-        (PathBuf::from(SYSTEM_APPLICATIONS), facts.system.app)
-    } else if facts.user.writable {
-        (facts.home.join("Applications"), facts.user.app)
-    } else {
+    let writable = [
+        (PathBuf::from(SYSTEM_APPLICATIONS), facts.system),
+        (user_applications(&facts.home), facts.user),
+    ]
+    .into_iter()
+    .filter(|(_, at)| at.writable);
+    let Some((folder, at)) = writable.min_by_key(|(_, at)| at.app != AtTarget::Stranded) else {
         return Plan::NoFolder;
     };
     let trash = !facts.read_only && place.starts_with(&facts.home);
-    match at {
+    match at.app {
         AtTarget::Foreign => Plan::Foreign { folder },
         AtTarget::Ours { running: true } => Plan::Running { folder },
         AtTarget::Ours { running: false } => Plan::Move {
@@ -144,12 +163,26 @@ pub fn plan(facts: &Facts) -> Plan {
             replace: true,
             trash,
         },
-        AtTarget::Absent => Plan::Move {
+        AtTarget::Absent | AtTarget::Stranded => Plan::Move {
             folder,
             replace: false,
             trash,
         },
     }
+}
+
+/// Whether [`plan`] puts this copy at the empty place of the app stranded in `folder`. The answer
+/// "Not now" does not count.
+///
+/// Decision record: `docs/adr/0119-stranded-app-never-deleted.md`.
+pub fn repairs(facts: &Facts, folder: &Path) -> bool {
+    let at = if folder == Path::new(SYSTEM_APPLICATIONS) {
+        facts.system
+    } else {
+        facts.user
+    };
+    at.app == AtTarget::Stranded
+        && matches!(plan(facts), Plan::Move { folder: to, .. } if to == folder)
 }
 
 /// Why a move stopped; this copy keeps running and nothing it had is lost.
@@ -161,8 +194,11 @@ pub enum MoveError {
     Unverified,
     /// Our app in the folder started running meanwhile.
     Running,
-    /// The copy could not take the place of the app in the folder; that one was kept.
+    /// The copy could not be put in place; an app that was in the folder is as it was.
     Replace,
+    /// The copy could not be put in place, and the app that was in the folder is still not at its
+    /// place: it is in the same folder under a hidden name ([`bundle::stranded_at`]).
+    Stranded,
     /// The copy is in place but could not be started.
     Start,
 }
@@ -175,11 +211,16 @@ pub struct World<'a> {
     /// Starts the bundle as an app.
     pub start: &'a dyn Fn(&Path) -> Result<(), String>,
     pub trash: &'a dyn Fn(&Path) -> Result<(), String>,
+    /// Renames the first path to the second, on the same volume.
+    pub rename: &'a dyn Fn(&Path, &Path) -> std::io::Result<()>,
 }
 
 /// Copies the running bundle `from` into `folder`, checks the copy (bundle id, `version`, our
 /// signature, Gatekeeper), puts it in place (replacing our app there when `replace`), starts
-/// it, then trashes `place` when `trash`. The installed app path on success.
+/// it, then trashes `place` when `trash`. The installed app path on success. A stranded
+/// app ([`bundle::stranded_at`]) is never removed here.
+///
+/// Decision record: `docs/adr/0119-stranded-app-never-deleted.md`.
 pub fn carry_out(
     world: &World,
     from: &Path,
@@ -200,26 +241,28 @@ pub fn carry_out(
         return Err(MoveError::Unverified);
     }
     let target = folder.join(APP_NAME);
-    let placed = if replace {
-        if (world.running_at)(&target) {
-            let _ = std::fs::remove_dir_all(&copy);
-            return Err(MoveError::Running);
-        }
-        let old = folder.join(OLD_NAME);
-        let _ = std::fs::remove_dir_all(&old);
-        let swapped = bundle::swap(&copy, &target, &old, &mut |a, b| std::fs::rename(a, b));
-        if swapped.is_ok() {
-            let _ = std::fs::remove_dir_all(&old);
-        }
-        swapped
+    let at_place = std::fs::symlink_metadata(&target).is_ok();
+    if replace && at_place && (world.running_at)(&target) {
+        let _ = std::fs::remove_dir_all(&copy);
+        return Err(MoveError::Running);
+    }
+    let placed = if (replace && at_place) || bundle::stranded_at(&target).is_some() {
+        bundle::put_in_place(&copy, &target, &mut |a, b| (world.rename)(a, b))
     } else {
-        std::fs::rename(&copy, &target).map_err(|_| SwapError::Aside)
+        (world.rename)(&copy, &target).map_err(|error| {
+            log::warn!("move: cannot move the copy in: {error}");
+            SwapError::Aside
+        })
     };
+    if placed.is_ok() && at_place {
+        bundle::clear_leftover(&target);
+    }
     if let Err(error) = placed {
         log::warn!("move: cannot put the copy in place: {error:?}");
-        if error != SwapError::Stranded {
-            let _ = std::fs::remove_dir_all(&copy);
+        if error == SwapError::Stranded {
+            return Err(MoveError::Stranded);
         }
+        let _ = std::fs::remove_dir_all(&copy);
         return Err(MoveError::Replace);
     }
     if let Err(error) = (world.start)(&target) {
@@ -233,7 +276,7 @@ pub fn carry_out(
 }
 
 /// At the start: asks once when this copy runs outside Applications. The facts are probed off
-/// the main thread (`codesign` runs for an app already in Applications).
+/// the main thread.
 pub fn offer_at_start(cx: &mut App) {
     if !cfg!(target_os = "macos") {
         return;
@@ -253,6 +296,45 @@ pub fn offer_at_start(cx: &mut App) {
     .detach();
 }
 
+/// [`repairs`] for `folder` as the disk is now, probed off the main thread.
+pub fn can_repair(folder: PathBuf, cx: &App) -> Task<bool> {
+    cx.background_executor()
+        .spawn(async move { probe().is_some_and(|facts| repairs(&facts, &folder)) })
+}
+
+/// Moves this copy to the empty place of the app stranded in `folder`, as "Move to Applications"
+/// at the start does. The facts are probed again; when the move no longer fits them, nothing is
+/// moved.
+pub fn repair(folder: PathBuf, cx: &mut App) {
+    let probe = cx.background_executor().spawn(async move { probe() });
+    cx.spawn(async move |cx| {
+        let facts = probe.await;
+        cx.update(|cx| match facts {
+            Some(facts) if repairs(&facts, &folder) => start_move(facts, cx),
+            _ if bundle::stranded_at(&folder.join(APP_NAME)).is_some() => {
+                failed(MoveError::Copy, &folder, cx);
+            }
+            _ => cx.refresh_windows(),
+        });
+    })
+    .detach();
+}
+
+/// A move is running.
+struct Moving;
+
+impl Global for Moving {}
+
+/// Whether a move is running; another one does not start meanwhile.
+pub fn moving(cx: &App) -> bool {
+    cx.has_global::<Moving>()
+}
+
+#[cfg(test)]
+pub fn set_moving_for_test(cx: &mut App) {
+    cx.set_global(Moving);
+}
+
 fn probe() -> Option<Facts> {
     let running = toolcrab_platform::running_bundle()?;
     let home = PathBuf::from(std::env::var_os("HOME")?);
@@ -261,7 +343,7 @@ fn probe() -> Option<Facts> {
         .as_deref()
         .is_some_and(toolcrab_platform::read_only_volume);
     let system = folder(Path::new(SYSTEM_APPLICATIONS));
-    let user = folder(&home.join("Applications"));
+    let user = folder(&user_applications(&home));
     Some(Facts {
         place,
         running: running.path,
@@ -286,10 +368,12 @@ fn folder(dir: &Path) -> Folder {
         .then(|| bundle::bundle_id(&RealTools, &app))
         .flatten();
     let running = || toolcrab_platform::bundle_running_at(BUNDLE_ID, &app);
-    Folder {
-        writable,
-        app: at_target(exists, id.as_deref(), running),
-    }
+    let at = if bundle::stranded_at(&app).is_some() {
+        AtTarget::Stranded
+    } else {
+        at_target(exists, id.as_deref(), running)
+    };
+    Folder { writable, app: at }
 }
 
 /// What a `Toolcrab.app` at the target is: ours by its bundle id alone, so an older ad-hoc
@@ -307,7 +391,7 @@ pub fn at_target(
     }
 }
 
-/// Shows the question; "Move" carries out `plan`, "Not now" is remembered.
+/// Shows the question; "Move" carries out [`plan`], "Not now" is remembered.
 fn ask(facts: Facts, cx: &mut App) {
     let title = t!("move_app.title");
     let (move_label, not_now) = (t!("move_app.move"), t!("move_app.not_now"));
@@ -334,6 +418,9 @@ fn remember_declined(facts: &Facts, cx: &mut App) {
 }
 
 fn start_move(facts: Facts, cx: &mut App) {
+    if moving(cx) {
+        return;
+    }
     let (folder, replace, trash) = match plan(&facts) {
         Plan::Move {
             folder,
@@ -347,12 +434,15 @@ fn start_move(facts: Facts, cx: &mut App) {
     };
     let version = Version::parse(env!("CARGO_PKG_VERSION")).expect("the package version");
     let from = facts.running.clone();
+    cx.set_global(Moving);
+    cx.refresh_windows();
     let work = cx.background_executor().spawn(async move {
         let world = World {
             tools: &RealTools,
             running_at: &|app| toolcrab_platform::bundle_running_at(BUNDLE_ID, app),
             start: &start_app,
             trash: &|path| toolcrab_platform::move_to_trash(path).map_err(|e| format!("{e:#}")),
+            rename: &|from, to| std::fs::rename(from, to),
         };
         let result = carry_out(&world, &from, &place, &version, (&folder, replace, trash));
         (result, folder)
@@ -364,7 +454,11 @@ fn start_move(facts: Facts, cx: &mut App) {
                 log::info!("move: moved to {}", target.display());
                 cx.quit();
             }
-            Err(error) => failed(error, &folder, cx),
+            Err(error) => {
+                cx.remove_global::<Moving>();
+                cx.refresh_windows();
+                failed(error, &folder, cx);
+            }
         });
     })
     .detach();
@@ -399,14 +493,25 @@ fn explain(plan: &Plan, cx: &mut App) {
     }
 }
 
-fn failed(error: MoveError, folder: &Path, cx: &mut App) {
+/// The sentence for a move into `folder` that stopped with `error`.
+pub fn error_text(error: MoveError, folder: &Path) -> String {
+    let target = folder.join(APP_NAME);
     let folder = folder.display().to_string();
-    let text = match error {
+    match error {
         MoveError::Copy | MoveError::Replace => t!("move_app.copy_failed", folder = folder),
+        MoveError::Stranded => {
+            let hidden = bundle::stranded_at(&target).unwrap_or_else(|| bundle::hidden(&target));
+            let name = hidden.file_name().unwrap_or_default().to_string_lossy();
+            t!("move_app.stranded", folder = folder, name = name)
+        }
         MoveError::Unverified => t!("move_app.unverified"),
         MoveError::Running => t!("move_app.running", folder = folder),
         MoveError::Start => t!("move_app.start_failed", folder = folder),
-    };
+    }
+}
+
+fn failed(error: MoveError, folder: &Path, cx: &mut App) {
+    let text = error_text(error, folder);
     crate::main_window::show_error(&t!("move_app.not_moved"), &text, cx);
 }
 

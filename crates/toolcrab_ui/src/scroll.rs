@@ -3,6 +3,10 @@
 //! Every inner vertical scroll area of the app goes through [`ChainScroll::overflow_y_chained`],
 //! so the wheel over it moves it while it can move, and the area around it after that.
 //! [`hand_off_wheel`] does the same for any other area that implements [`WheelArea`].
+//!
+//! Such an area also brings a [`crate::failure_line::failure_line`] into view that appears in it
+//! while it is on screen. An area that does not hand the wheel on does so through
+//! [`ChainScroll::overflow_y_revealing`], and a gpui list through [`RevealingRows`].
 
 use gpui::{
     AnyElement, App, Bounds, DispatchPhase, Div, Element, ElementId, GlobalElementId, Hitbox,
@@ -11,10 +15,29 @@ use gpui::{
     StatefulInteractiveElement, StyleRefinement, Styled, Window, div, point, px,
 };
 use gpui_component::scroll::ScrollableElement;
-use std::mem;
+use std::{cell::Cell, mem, rc::Rc};
 
 /// Left over at an end, less than this is too little to see: the wheel goes on.
 const EDGE: f32 = 0.5;
+
+/// The component's space between a popover's edge and its content.
+pub const POPOVER_PADDING: f32 = 12.0;
+/// The least space the component keeps between a popover and the window's edge.
+pub const POPOVER_MARGIN: f32 = 8.0;
+
+/// The most height the content of a popover takes, so that the whole popover fits in `window`
+/// with the component's margin; 0 when there is no room. Content that is higher has to scroll.
+pub fn popover_room(window: &Window) -> f32 {
+    room_in(
+        window.viewport_size().height.as_f32(),
+        window.client_inset().unwrap_or_default().as_f32(),
+    )
+}
+
+/// [`popover_room`] in a window `height` tall whose own frame takes `frame` on each side.
+fn room_in(height: f32, frame: f32) -> f32 {
+    (height - 2.0 * (frame + POPOVER_MARGIN + POPOVER_PADDING)).max(0.0)
+}
 
 /// Whether an area scrolled to `offset` (0 at the top, down to `-max_offset` at the bottom, as
 /// gpui counts it) moves for a wheel `delta` (positive scrolls up, as gpui gives it, natural
@@ -97,6 +120,239 @@ pub fn hand_off_wheel(area: impl WheelArea, hitbox: HitboxId, window: &mut Windo
     });
 }
 
+/// How far content at `asked` moves so that an area at `seen` shows it: as little as possible, and
+/// to its top when it is higher than the area.
+fn reveal_by(asked: Bounds<Pixels>, seen: Bounds<Pixels>) -> Pixels {
+    if asked.top() < seen.top() || asked.size.height > seen.size.height {
+        seen.top() - asked.top()
+    } else {
+        (seen.bottom() - asked.bottom()).min(px(0.))
+    }
+}
+
+thread_local! {
+    /// What asked to be shown in the innermost area whose content is being prepainted; `None`
+    /// outside every such area.
+    static ASKED: Cell<Option<Option<Bounds<Pixels>>>> = const { Cell::new(None) };
+}
+
+/// Asks the innermost [`ChainedScroll`] or [`RevealingRow`] around to show `bounds`; nothing
+/// happens without one, or when it was not drawn in the frame before. The first of several
+/// requests counts. Call it in `prepaint`.
+pub(crate) fn ask_to_reveal(bounds: Bounds<Pixels>) {
+    ASKED.set(ASKED.get().map(|asked| asked.or(Some(bounds))));
+}
+
+/// The mark of an area or a row that was drawn.
+struct Drawn;
+
+/// Whether what has the id `id` was drawn in the frame before; marks it as drawn in this one.
+fn was_drawn(id: &GlobalElementId, window: &mut Window) -> bool {
+    window.with_element_state(id, |before: Option<Drawn>, _| (before.is_some(), Drawn))
+}
+
+/// What asked to be shown while some content was prepainted.
+struct Requests {
+    /// Asked of gpui before that content.
+    earlier: Option<Bounds<Pixels>>,
+    /// Asked with [`ask_to_reveal`] in it.
+    line: Option<Bounds<Pixels>>,
+    /// Asked of gpui in it.
+    inside: Option<Bounds<Pixels>>,
+}
+
+impl Requests {
+    /// Prepaints some content with `prepaint`; no request in it reaches what is around.
+    fn catch(window: &mut Window, prepaint: impl FnOnce(&mut Window)) -> Self {
+        let earlier = window.take_autoscroll();
+        let around = ASKED.replace(Some(None));
+        prepaint(window);
+        Self {
+            earlier,
+            line: ASKED.replace(around).flatten(),
+            inside: window.take_autoscroll(),
+        }
+    }
+
+    /// Asks the areas around, a gpui list too, for `shown`, the part of the line that the content
+    /// will show; without it, passes on what the content asked of gpui.
+    fn pass_on(self, shown: Option<Bounds<Pixels>>, window: &mut Window) {
+        if let Some(shown) = shown {
+            ask_to_reveal(shown);
+        }
+        self.pass_to_gpui(shown.or(self.inside), window);
+    }
+
+    /// Asks gpui for `asked`, unless something before the content asked first.
+    fn pass_to_gpui(&self, asked: Option<Bounds<Pixels>>, window: &mut Window) {
+        if let Some(asked) = self.earlier.or(asked) {
+            window.request_autoscroll(asked);
+        }
+    }
+}
+
+/// The part of `line` that an area at `seen` shows once its content has moved by `by`.
+fn part_shown(mut line: Bounds<Pixels>, by: Pixels, seen: Bounds<Pixels>) -> Bounds<Pixels> {
+    line.origin.y += by;
+    line.intersect(&seen)
+}
+
+/// Prepaints the content of `area`, which has the id `id`, with `prepaint`. When something in it
+/// asked to be shown and the area was drawn in the frame before, scrolls the area to it from the
+/// next frame on, and asks the areas around, a gpui list too, for the part that this one will
+/// show.
+///
+/// Decision record: `docs/adr/0140-failures-say-why-in-the-apps-language.md`.
+fn reveal_asked(
+    area: &ScrollHandle,
+    id: Option<&GlobalElementId>,
+    window: &mut Window,
+    prepaint: impl FnOnce(&mut Window),
+) {
+    let on_screen = id.is_some_and(|id| was_drawn(id, window));
+    let requests = Requests::catch(window, prepaint);
+    let shown = requests.line.filter(|_| on_screen).map(|line| {
+        let seen = area.bounds();
+        let before = area.scroll_y();
+        let after = (before + reveal_by(line, seen)).clamp(-area.max_scroll_y(), px(0.));
+        if after != before {
+            area.set_scroll_y(after);
+            window.request_animation_frame();
+        }
+        part_shown(line, after - before, seen)
+    });
+    requests.pass_on(shown, window);
+}
+
+/// The rows of one gpui list, as built for one frame: the list scrolls to a
+/// [`crate::failure_line::failure_line`] that appears in a row which was drawn in the frame
+/// before, or whose text changes there. A line drawn first together with its row moves nothing.
+/// Of several new lines in the rows the first one is shown, and of a line higher than the list its
+/// top. Make one for each list when the view is rendered, and put every row through
+/// [`Self::row`]. [`crate::rows::Rows`] and [`crate::settings_page::PageSpec`] do so themselves.
+///
+/// Decision record: `docs/adr/0140-failures-say-why-in-the-apps-language.md`.
+#[derive(Clone, Default)]
+pub struct RevealingRows {
+    /// The first line that asked, where it was before the list scrolled.
+    asked: Rc<Cell<Option<Bounds<Pixels>>>>,
+    /// The height of the list; `None`: what its rows are clipped to.
+    height: Rc<Cell<Option<Pixels>>>,
+}
+
+impl RevealingRows {
+    /// `row` as a row of the list, laid out as without it. `id` tells the row from the others
+    /// under the same parent and stays with it when it changes its place. A failure line in it
+    /// asks no area around the list.
+    pub fn row(&self, id: impl Into<ElementId>, row: impl IntoElement) -> RevealingRow {
+        RevealingRow {
+            id: id.into(),
+            rows: self.clone(),
+            child: row.into_any_element(),
+        }
+    }
+
+    /// Prepaints `list`, which draws these rows, with `prepaint`, then asks the areas around it
+    /// for the part of the line that the list shows. Whether a line asked.
+    pub(crate) fn prepaint_list(
+        &self,
+        list: &ListState,
+        window: &mut Window,
+        prepaint: impl FnOnce(&mut Window),
+    ) -> bool {
+        self.height.set(Some(list.viewport_bounds().size.height));
+        let requests = Requests::catch(window, prepaint);
+        let seen = list.viewport_bounds();
+        let shown = (self.asked.take()).map(|line| part_shown(line, reveal_by(line, seen), seen));
+        requests.pass_on(shown, window);
+        shown.is_some()
+    }
+
+    /// Prepaints the row `id` with `prepaint`, and asks the list for the line that asked in it.
+    fn prepaint_row(&self, id: ElementId, window: &mut Window, prepaint: impl FnOnce(&mut Window)) {
+        let on_screen = window.with_global_id(id, was_drawn);
+        let requests = Requests::catch(window, prepaint);
+        let asked = match requests.line.filter(|_| on_screen) {
+            None => requests.inside,
+            Some(_) if self.asked.get().is_some() => None,
+            Some(mut line) => {
+                self.asked.set(Some(line));
+                let height = self.height.get();
+                let height = height.unwrap_or_else(|| window.content_mask().bounds.size.height);
+                line.size.height = line.size.height.min(height);
+                Some(line)
+            }
+        };
+        requests.pass_to_gpui(asked, window);
+    }
+}
+
+/// A row of a gpui list; see [`RevealingRows::row`].
+pub struct RevealingRow {
+    id: ElementId,
+    rows: RevealingRows,
+    child: AnyElement,
+}
+
+impl IntoElement for RevealingRow {
+    type Element = Self;
+
+    fn into_element(self) -> Self {
+        self
+    }
+}
+
+impl Element for RevealingRow {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, ()) {
+        (self.child.request_layout(window, cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let child = &mut self.child;
+        self.rows.prepaint_row(self.id.clone(), window, |window| {
+            child.prepaint(window, cx);
+        });
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        _: &mut (),
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.child.paint(window, cx);
+    }
+}
+
 /// Moves the area's size and its place among its siblings out of `style`, for the frame around it.
 fn take_box(style: &mut StyleRefinement) -> StyleRefinement {
     StyleRefinement {
@@ -112,33 +368,50 @@ fn take_box(style: &mut StyleRefinement) -> StyleRefinement {
     }
 }
 
-/// `overflow_y_chained` for the stateful div a vertical scroll area is made of.
+/// [`ChainScroll::overflow_y_chained`] for the stateful div a vertical scroll area is made of.
 pub trait ChainScroll {
     /// As `overflow_y_scroll`, but at its top or bottom the wheel scrolls the area around it.
     /// Keep text inputs out of it: one that scrolls takes the wheel before this area sees it.
     fn overflow_y_chained(self) -> ChainedScroll;
+
+    /// As `overflow_y_scroll`, but it brings into view a failure line that appears in it, as
+    /// [`Self::overflow_y_chained`] does too. It takes the wheel as `overflow_y_scroll` does, so
+    /// text inputs may be in it. An area that shows several pages in turn needs an id for each:
+    /// else the lines of a page just opened count as new.
+    fn overflow_y_revealing(self) -> ChainedScroll;
 }
 
 impl ChainScroll for Stateful<Div> {
-    fn overflow_y_chained(mut self) -> ChainedScroll {
-        ChainedScroll {
-            id: self.interactivity().element_id.clone(),
-            content: Some(self),
-            handle: None,
-            scrollbar: false,
-        }
+    fn overflow_y_chained(self) -> ChainedScroll {
+        ChainedScroll::new(self, true)
+    }
+
+    fn overflow_y_revealing(self) -> ChainedScroll {
+        ChainedScroll::new(self, false)
     }
 }
 
-/// A vertical scroll area that lets the wheel go on at its ends; see [`ChainScroll`].
+/// A vertical scroll area that brings a new failure line into view and may let the wheel go on at
+/// its ends; see [`ChainScroll`].
 pub struct ChainedScroll {
     id: Option<ElementId>,
     content: Option<Stateful<Div>>,
     handle: Option<ScrollHandle>,
     scrollbar: bool,
+    hands_off_wheel: bool,
 }
 
 impl ChainedScroll {
+    fn new(mut content: Stateful<Div>, hands_off_wheel: bool) -> Self {
+        Self {
+            id: content.interactivity().element_id.clone(),
+            content: Some(content),
+            handle: None,
+            scrollbar: false,
+            hands_off_wheel,
+        }
+    }
+
     /// Scroll through `handle`, for a view that reads or sets the position itself.
     pub fn track_scroll(mut self, handle: &ScrollHandle) -> Self {
         self.handle = Some(handle.clone());
@@ -197,6 +470,7 @@ impl Element for ChainedScroll {
         None
     }
 
+    /// Decision record: `docs/adr/0057-gpui-and-toolkit-workarounds.md`.
     fn request_layout(
         &mut self,
         id: Option<&GlobalElementId>,
@@ -217,11 +491,11 @@ impl Element for ChainedScroll {
             .take()
             .expect("an element is laid out once")
             .overflow_y_scroll()
-            .restrict_scroll_to_axis()
             .track_scroll(&handle);
+        if self.hands_off_wheel {
+            content = content.restrict_scroll_to_axis();
+        }
         let mut child = if self.scrollbar {
-            // Drawn inside the scrolling div, the bar would scroll with the rows and count as
-            // content, so a short padded list would scroll by its padding.
             let mut frame = div();
             *frame.style() = take_box(content.style());
             frame
@@ -239,7 +513,7 @@ impl Element for ChainedScroll {
 
     fn prepaint(
         &mut self,
-        _: Option<&GlobalElementId>,
+        id: Option<&GlobalElementId>,
         _: Option<&InspectorElementId>,
         bounds: Bounds<Pixels>,
         layout: &mut Layout,
@@ -247,7 +521,9 @@ impl Element for ChainedScroll {
         cx: &mut App,
     ) -> Hitbox {
         let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
-        layout.child.prepaint(window, cx);
+        reveal_asked(&layout.handle, id, window, |window| {
+            layout.child.prepaint(window, cx);
+        });
         hitbox
     }
 
@@ -262,18 +538,22 @@ impl Element for ChainedScroll {
         cx: &mut App,
     ) {
         layout.child.paint(window, cx);
-        hand_off_wheel(layout.handle.clone(), hitbox.id, window);
+        if self.hands_off_wheel {
+            hand_off_wheel(layout.handle.clone(), hitbox.id, window);
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::clicks::TriggerOnFirstClick as _;
     use gpui::{
         Context, Entity, Modifiers, Render, ScrollDelta, TestAppContext, VisualTestContext, canvas,
         div, point, prelude::FluentBuilder as _,
     };
-    use std::{cell::Cell, rc::Rc};
+    use gpui_component::{button::Button, popover::Popover};
+    use std::rc::Rc;
 
     #[test]
     fn at_the_top_only_a_downward_wheel_is_taken() {
@@ -291,7 +571,6 @@ mod tests {
     fn in_the_middle_both_directions_are_taken() {
         assert!(takes_wheel(-50.0, 100.0, 10.0));
         assert!(takes_wheel(-50.0, 100.0, -10.0));
-        // A delta larger than the room left still moves the area the rest of the way.
         assert!(takes_wheel(-50.0, 100.0, 500.0));
         assert!(takes_wheel(-50.0, 100.0, -500.0));
     }
@@ -473,7 +752,6 @@ mod tests {
     fn at_the_inner_top_an_upward_wheel_scrolls_the_page(cx: &mut TestAppContext) {
         for component in [false, true] {
             let (view, cx) = nested(cx, component);
-            // Over the page's top part: the page moves until the inner area is under (100, 20).
             while positions(cx, &view).1 > -60.0 {
                 wheel(cx, 20.0, -1.0);
             }
@@ -487,7 +765,6 @@ mod tests {
 
     #[gpui::test]
     fn a_short_padded_list_with_a_scrollbar_passes_the_first_wheel_on(cx: &mut TestAppContext) {
-        // 30 px of rows and 8 px of padding fit in 50 px.
         let (view, cx) = with_list(cx, false, Some(30.0));
         let max = cx.update(|_, cx| view.read(cx).inner.max_offset().y.as_f32());
         assert_eq!(max, 0.0);
@@ -529,6 +806,76 @@ mod tests {
         wheel(cx, 90.0, -1.0);
         assert!(positions(cx, &view).0 < 0.0);
         assert_eq!(cx.debug_bounds("scrollbar-overlay"), Some(before));
+    }
+
+    #[test]
+    fn the_room_in_a_popover_is_the_window_less_its_frame_margins_and_paddings() {
+        for (height, frame, room) in [
+            (220.0, 0.0, 180.0),
+            (220.0, 12.0, 156.0),
+            (41.0, 0.0, 1.0),
+            (40.0, 0.0, 0.0),
+            (39.0, 0.0, 0.0),
+            (41.0, 1.0, 0.0),
+            (0.0, 0.0, 0.0),
+        ] {
+            assert_eq!(room_in(height, frame), room, "{height}, {frame}");
+        }
+    }
+
+    /// An open popover at the bottom of the window, whose content of `rows` takes at most
+    /// [`popover_room`].
+    struct Listed {
+        rows: f32,
+    }
+
+    impl Render for Listed {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let rows = self.rows;
+            let popover = Popover::new("popover")
+                .anchor(gpui::Anchor::TopLeft)
+                .trigger_on_first_click(Button::new("trigger").label("Open"))
+                .open(true)
+                .content(move |_, window, _| {
+                    div()
+                        .id("list")
+                        .debug_selector(|| "list".into())
+                        .w(px(100.))
+                        .max_h(px(popover_room(window)))
+                        .overflow_y_scroll()
+                        .child(div().flex_none().h(px(rows)))
+                });
+            div().size_full().flex().items_end().child(popover)
+        }
+    }
+
+    #[gpui::test]
+    fn a_popover_s_list_is_cut_only_past_its_room_and_the_component_keeps_its_margin(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(gpui_component::init);
+        let height = 220.0;
+        let room = 180.0;
+        for (rows, drawn) in [
+            (30.0, 30.0),
+            (room - 1.0, room - 1.0),
+            (room, room),
+            (room + 1.0, room),
+            (900.0, room),
+        ] {
+            let (_, cx) = cx.add_window_view(|_, _| Listed { rows });
+            cx.simulate_resize(gpui::size(px(400.), px(height)));
+            draw(cx);
+            draw(cx);
+            let list = cx.debug_bounds("list").expect("the list");
+            assert_eq!(list.size.height.as_f32(), drawn, "{rows}");
+            let below = height - list.bottom().as_f32() - POPOVER_PADDING;
+            assert_eq!(below, POPOVER_MARGIN, "{rows}: {list:?}");
+            let left = list.left().as_f32() - POPOVER_PADDING;
+            assert_eq!(left, POPOVER_MARGIN, "{rows}: {list:?}");
+            let above = list.top().as_f32() - POPOVER_PADDING;
+            assert!(above >= POPOVER_MARGIN, "{rows}: {list:?}");
+        }
     }
 
     #[gpui::test]

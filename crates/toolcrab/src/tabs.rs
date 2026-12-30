@@ -15,7 +15,7 @@ use crate::settings;
 pub(crate) const SECTION: &str = "general";
 pub(crate) const KEY: &str = "tab_order";
 
-/// `[general] tab_order` for the settings registry; read whenever tabs are drawn or built.
+/// `[general] tab_order` for the settings registry.
 pub fn setting() -> SettingSpec {
     SettingSpec::new(
         SECTION,
@@ -52,13 +52,12 @@ pub fn order(cx: &App) -> Vec<&'static str> {
     order_in(settings::get(cx))
 }
 
-/// `order` with `settings`.
+/// [`order`] with `settings`.
 pub(crate) fn order_in(settings: &Settings) -> Vec<&'static str> {
     ordered(configured(settings).as_deref(), &section_ids())
 }
 
-/// The ids of `order` whose feature `is_running`, in that order: the popover's tabs and the
-/// main window's tools.
+/// The ids of `order` whose feature `is_running`, in that order.
 pub fn running(order: &[&'static str], is_running: impl Fn(&str) -> bool) -> Vec<&'static str> {
     order.iter().copied().filter(|id| is_running(id)).collect()
 }

@@ -1,5 +1,5 @@
-//! Reads the general `NSPasteboard`. Called from a background thread: objc2 does not mark
-//! `NSPasteboard`, `NSPasteboardItem` or `NSBitmapImageRep` as main-thread-only.
+//! Reads and writes the general `NSPasteboard`. Called from a background thread: objc2 does not
+//! mark `NSPasteboard`, `NSPasteboardItem` or `NSBitmapImageRep` as main-thread-only.
 
 use std::path::PathBuf;
 
@@ -18,11 +18,12 @@ use crate::{Pasteboard, PasteboardContent, PasteboardRead, PasteboardSnapshot, R
 
 /// Stateless handle: every call asks for the general pasteboard again, so no Objective-C
 /// object is kept between threads.
+///
+/// Decision record: `docs/adr/0004-background-thread-setup.md`.
 pub(crate) struct MacPasteboard;
 
 impl Pasteboard for MacPasteboard {
     fn change_count(&self) -> i64 {
-        // A thread without its own pool would leak the autoreleased objects AppKit creates.
         autoreleasepool(|_| NSPasteboard::generalPasteboard().changeCount() as i64)
     }
 
@@ -31,7 +32,6 @@ impl Pasteboard for MacPasteboard {
     }
 
     fn is_empty(&self) -> bool {
-        // `types` is nil only on an error, which tells nothing.
         autoreleasepool(|_| {
             NSPasteboard::generalPasteboard()
                 .types()
@@ -124,6 +124,8 @@ fn write_snapshot_general(snapshot: &PasteboardSnapshot, concealed: bool) -> Res
 }
 
 /// The change count the write left: the one of its clear, which its own sets keep.
+///
+/// Decision record: `docs/adr/0005-clipboard-formats.md`.
 fn write_general(content: &PasteboardContent, rich: &RichText, concealed: bool) -> Result<i64> {
     let pasteboard = NSPasteboard::generalPasteboard();
     let count = pasteboard.clearContents() as i64;
@@ -157,7 +159,6 @@ fn write_general(content: &PasteboardContent, rich: &RichText, concealed: bool) 
         }
     };
     if concealed {
-        // The spec leaves the marker's data open; empty data is what its examples write.
         written &= pasteboard.setData_forType(Some(&NSData::new()), &NSString::from_str(CONCEALED));
     }
     if !written {
@@ -166,12 +167,12 @@ fn write_general(content: &PasteboardContent, rich: &RichText, concealed: bool) 
     Ok(count)
 }
 
+/// Decision record: `docs/adr/0005-clipboard-formats.md`.
 fn read_general() -> Result<PasteboardRead> {
     let pasteboard = NSPasteboard::generalPasteboard();
     let Some(types) = pasteboard.types() else {
         return Ok(PasteboardRead::Empty);
     };
-    // Every type of every item: a file URL may sit on any item, the icon on another.
     let mut all: Vec<String> = types.iter().map(|kind| kind.to_string()).collect();
     if let Some(items) = pasteboard.pasteboardItems() {
         for item in items.iter() {

@@ -18,13 +18,14 @@ pub const VERSION: u32 = 1;
 /// Longest accepted request line, in bytes without the newline (1 MiB).
 pub const MAX_REQUEST_BYTES: usize = 1024 * 1024;
 
-/// Error codes added by the IPC layer, next to the command codes of `toolcrab_core::ErrorCode`.
+/// Error codes added by the IPC layer, next to the command codes of
+/// [`toolcrab_core::ErrorCode`].
 pub mod codes {
     /// The line is not a valid request object.
     pub const BAD_REQUEST: &str = "bad_request";
     /// The request speaks another protocol version.
     pub const VERSION_MISMATCH: &str = "version_mismatch";
-    /// The line is longer than `MAX_REQUEST_BYTES`.
+    /// The line is longer than [`super::MAX_REQUEST_BYTES`].
     pub const REQUEST_TOO_LARGE: &str = "request_too_large";
 }
 
@@ -34,11 +35,11 @@ pub struct Request {
     pub command: String,
     #[serde(default = "empty_object")]
     pub args: Value,
-    /// Who sends it; `toolcrab mcp` sets `Caller::Mcp`. Believed only from toolcrab's own program,
-    /// see `Caller`.
+    /// Who sends it; `toolcrab mcp` sets [`Caller::Mcp`]. Believed only from toolcrab's own
+    /// program, see [`Caller`].
     #[serde(default)]
     pub caller: Caller,
-    /// The label of the agent an MCP session serves; cut to `AgentLabel`'s form on arrival.
+    /// The label of the agent an MCP session serves; cut to [`AgentLabel`]'s form on arrival.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<String>,
 }
@@ -100,6 +101,8 @@ impl Response {
 }
 
 /// Turns one request line into a response, calling `handler` for a valid request.
+///
+/// Decision record: `docs/adr/0059-ipc-request-lines.md`.
 pub fn answer(
     line: &[u8],
     handler: &dyn Fn(Command, CallerId) -> Result<Value, CommandError>,
@@ -113,8 +116,6 @@ pub fn answer(
     let Some(object) = value.as_object() else {
         return Response::failure(codes::BAD_REQUEST, "the request must be a JSON object");
     };
-    // The version is checked before anything else, so a client of another version gets this
-    // clear message instead of a confusing one about some field.
     match object.get("version").and_then(Value::as_u64) {
         Some(version) if version == u64::from(VERSION) => {}
         Some(version) => {

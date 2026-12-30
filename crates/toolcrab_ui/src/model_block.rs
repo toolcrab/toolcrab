@@ -1,24 +1,31 @@
 //! The model block of a Settings page: the state row of a model downloaded as a set of files
-//! (`toolcrab_fetch::set`), with the progress of a download, a mark, the text and the button
-//! that fits (Download, Cancel, Try again), or a button that removes the files once they are
-//! there. It knows no feature: the caller gives the state, the size, the commands' names and
-//! what a click does.
+//! ([`toolcrab_fetch::set`]), with the progress of a download, a mark, the text and the button that
+//! fits (Download, Cancel, Try again), or a button that removes the files once they are there. It
+//! knows no feature: the caller gives the state, the size, the commands' names and what a click
+//! does.
 
 use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder;
-use gpui::{App, Div, InteractiveElement, ParentElement, SharedString, StatefulInteractiveElement};
-use gpui::{Styled, div};
+use gpui::{App, Div, InteractiveElement, ParentElement, SharedString};
+use gpui::{Styled, div, px};
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::progress::Progress;
-use gpui_component::tooltip::Tooltip;
-use gpui_component::{Disableable, Icon, Sizable};
+use gpui_component::{Disableable, Icon, Sizable, h_flex};
+use toolcrab_core::fault::Cause;
 use toolcrab_engine_kit::Keep;
 use toolcrab_fetch::set::{DownloadFailure, FailureCause, ModelState};
 
 use crate::attention::{self, Tone};
-use crate::i18n::{bytes, percent};
+use crate::clicks::OnFirstClick;
+use crate::failure_line::failure_line;
+use crate::fault;
+use crate::i18n::{bytes, percent, text_in};
 use crate::{Lucide, icon_button, key, t};
+
+/// The widest a failure stands with its button: a settings row gives its control the width it asks
+/// for, and the row's label needs the rest.
+const FAILURE_MAX_WIDTH: f32 = 240.0;
 
 /// What the state row of a model shows.
 #[derive(Debug, Clone, PartialEq)]
@@ -30,15 +37,18 @@ pub struct ModelView {
     pub button: Option<(String, &'static str)>,
     /// Set while the model cannot be used: the row is marked and its button made primary.
     pub alert: Option<Tone>,
-    /// The text may be cut short with an ellipsis (a failure's reason has no length limit);
-    /// else it keeps its whole width on one line and the row's label gives way.
+    /// The text may be cut short with an ellipsis; else it keeps its whole width on one line and
+    /// the row's label gives way. A failure ([`Tone::Error`]) wraps whatever this says.
     pub shortens: bool,
-    /// A failure's error as written (English, technical), shown in the text's tooltip.
+    /// A second line of the text's tooltip; [`model_view`] gives none.
     pub detail: Option<String>,
 }
 
 /// The row of a model of `size` bytes in `state`, whose buttons dispatch `download` (also to try
 /// again) and `cancel`. Progress past the total counts as the total; of a total of 0, as none.
+/// A failed download says its cause ([`failure_reason`]) without [`DownloadFailure::detail`].
+///
+/// Decision record: `docs/adr/0130-dictation-refusal-reaches-its-reader.md`.
 pub fn model_view(
     state: &ModelState,
     size: u64,
@@ -85,8 +95,8 @@ pub fn model_view(
             fraction: None,
             button: button(key!("settings.model.retry"), download),
             alert: Some(Tone::Error),
-            shortens: true,
-            detail: Some(why.detail.clone()),
+            shortens: false,
+            detail: None,
         },
     }
 }
@@ -100,21 +110,48 @@ pub(crate) fn share(done: u64, total: u64) -> f64 {
     }
 }
 
-/// Why a model download failed, in the user's language, for the `%{reason}` of
-/// `settings.model.failed`; `failure.detail` is the raw text to show beside it.
+/// Why a model download failed and what to do, in the user's language, for the `%{reason}` of
+/// `settings.model.failed`. It holds nothing of `failure.detail`, which is English.
+///
+/// Decision record: `docs/adr/0130-dictation-refusal-reaches-its-reader.md`.
 pub fn failure_reason(failure: &DownloadFailure) -> String {
-    match failure.cause {
-        FailureCause::Network => t!("settings.model.failure.network"),
-        FailureCause::Server(status) => t!("settings.model.failure.server", status = status),
-        FailureCause::DiskFull => t!("settings.model.failure.disk_full"),
-        FailureCause::Disk => t!("settings.model.failure.disk"),
-        FailureCause::Corrupt => t!("settings.model.failure.corrupt"),
-        FailureCause::Unexpected => t!("settings.model.failure.unexpected"),
+    reason_in(&crate::i18n::locale(), failure.cause)
+}
+
+/// The line of a model whose files could not be deleted for `cause`: why and what to do, in the
+/// user's language.
+///
+/// Decision record: `docs/adr/0130-dictation-refusal-reaches-its-reader.md`.
+pub fn delete_failed(cause: FailureCause) -> String {
+    delete_failed_in(&crate::i18n::locale(), cause)
+}
+
+fn delete_failed_in(locale: &str, cause: FailureCause) -> String {
+    let reason = reason_in(locale, cause);
+    text_in(
+        locale,
+        key!("settings.model.delete_failed"),
+        &[("reason", &reason)],
+    )
+}
+
+fn reason_in(locale: &str, cause: FailureCause) -> String {
+    let text = |key, args: &[(&str, &dyn std::fmt::Display)]| text_in(locale, key, args);
+    match cause {
+        FailureCause::Network => text(key!("settings.model.failure.network"), &[]),
+        FailureCause::Server(status) => text(
+            key!("settings.model.failure.server"),
+            &[("status", &status)],
+        ),
+        FailureCause::DiskFull => fault::reason_in(locale, Cause::DiskFull),
+        FailureCause::Disk => text(key!("settings.model.failure.disk"), &[]),
+        FailureCause::Corrupt => text(key!("settings.model.failure.corrupt"), &[]),
+        FailureCause::Unexpected => fault::reason_in(locale, Cause::Other),
     }
 }
 
-/// The choices of a "keep the model in memory" dropdown: each `Keep`'s word
-/// (`Keep::as_config`) with its label, in `Keep::ALL` order.
+/// The choices of a "keep the model in memory" dropdown: each [`Keep`]'s word ([`Keep::as_config`])
+/// with its label, in [`Keep::ALL`] order.
 pub fn keep_options() -> Vec<(SharedString, SharedString)> {
     Keep::ALL
         .into_iter()
@@ -133,7 +170,7 @@ pub fn keep_options() -> Vec<(SharedString, SharedString)> {
 }
 
 /// Runs a click of the row's button with the command it names (the removal goes through
-/// `OnRemove`).
+/// [`OnRemove`]).
 pub type OnButton = Rc<dyn Fn(&'static str, &mut App)>;
 /// The removal of a model's files.
 pub type OnRemove = Rc<dyn Fn(&mut App)>;
@@ -147,7 +184,8 @@ pub struct Remove {
 /// Fills `row` with `view`: the progress, a mark, the text and the button, which calls
 /// `on_button` with its command and is disabled unless the service `runs`. With no button for
 /// the state (the model is there), `remove` gives the trash button in its place. The element ids
-/// start with `id` and end with `slot`, which keeps several rows apart.
+/// start with `id` and end with `slot`, which keeps several rows apart. A failure
+/// ([`Tone::Error`]) is whole: the row grows with it, so it must not have a fixed height.
 pub fn state_row(
     row: Div,
     mut view: ModelView,
@@ -167,35 +205,71 @@ pub fn state_row(
         );
     }
     let alerted = view.alert.is_some();
-    let button = view.button.take();
-    row = mark_and_text(row, view, button.is_none(), &part, cx);
-    if let Some((label, command)) = button {
+    let command = view.button.take();
+    let ready = command.is_none();
+    let button = if let Some((label, command)) = command {
         let button = Button::new(part("action"))
+            .debug_selector(|| "model-action".into())
             .label(label)
             .small()
             .flex_none()
             .disabled(!runs);
         let button = if alerted { button.primary() } else { button };
-        row = row.child(button.on_click(move |_, _, cx| on_button(command, cx)));
-    } else if let Some(remove) = remove {
-        let on_click = remove.on_click;
-        row = row.child(
+        Some(button.on_first_click(move |_, _, cx| on_button(command, cx)))
+    } else {
+        remove.map(|remove| {
+            let on_click = remove.on_click;
             icon_button(part("remove"), Lucide::Trash, remove.tooltip)
+                .debug_selector(|| "model-remove".into())
                 .flex_none()
                 .disabled(!runs)
-                .on_click(move |_, _, cx| on_click(cx)),
-        );
+                .on_first_click(move |_, _, cx| on_click(cx))
+        })
+    };
+    if view.alert == Some(Tone::Error) {
+        return row.child(failed(view, button, id, &part, cx));
     }
-    row
+    mark_and_text(row, view, ready, &part, cx).children(button)
 }
 
 /// Fills `row` with a line that has no button: the mark of `view.alert` (else the check mark)
-/// and `view.text`, with `view.detail` in its tooltip; its button and progress are not shown.
-/// The text's id is `id`-text with `slot`.
+/// and `view.text`, whole when it is a failure, with `view.detail` in its tooltip; its button and
+/// progress are not shown. The text's id is `id`-text with `slot`.
 pub fn status_line(row: Div, view: ModelView, (id, slot): (&'static str, usize), cx: &App) -> Div {
     let part = |name: &str| (SharedString::from(format!("{id}-{name}")), slot);
     let row = row.min_h_6().gap_2().items_center();
+    if view.alert == Some(Tone::Error) {
+        return row.child(failed(view, None, id, &part, cx));
+    }
     mark_and_text(row, view, true, &part, cx)
+}
+
+/// The sentence of a failed `view` whole, with `button` beside it, or under it when both do not
+/// fit in [`FAILURE_MAX_WIDTH`]; `view.detail` is in the sentence's tooltip.
+///
+/// Decision record: `docs/adr/0140-failures-say-why-in-the-apps-language.md`.
+fn failed(
+    view: ModelView,
+    button: Option<Button>,
+    id: &'static str,
+    part: &dyn Fn(&str) -> (SharedString, usize),
+    cx: &App,
+) -> Div {
+    let line = failure_line(id, Tone::Error, view.text, cx);
+    let sentence = div().id(part("text")).min_w_0().child(line);
+    let sentence = match view.detail.filter(|detail| !detail.trim().is_empty()) {
+        Some(detail) => crate::tooltip::tipped(sentence, detail),
+        None => sentence,
+    };
+    h_flex()
+        .min_w_0()
+        .max_w(px(FAILURE_MAX_WIDTH))
+        .flex_wrap()
+        .justify_end()
+        .gap_x_2()
+        .gap_y_1()
+        .child(sentence)
+        .children(button)
 }
 
 /// Adds to `row` the mark of `view.alert` (the check mark instead when `ready`) and
@@ -229,9 +303,7 @@ fn mark_and_text(
                 Some(detail) => format!("{text}\n{detail}"),
                 None => text.clone(),
             };
-            line.tooltip(move |window, cx| {
-                Tooltip::new(crate::tooltip::text(&full)).build(window, cx)
-            })
+            crate::tooltip::tipped(line, full)
         })
         .child(text);
     if let Some((icon, color)) = alert {
@@ -313,29 +385,24 @@ mod tests {
         assert_eq!(
             failed(FailureCause::Server(404), "HTTP status 404"),
             ModelView {
-                text: "Download failed: the server answered with error 404".into(),
+                text: "Download failed: the server answered with error 404. Try again later."
+                    .into(),
                 fraction: None,
                 button: button("Try again", DOWNLOAD),
                 alert: Some(Tone::Error),
-                shortens: true,
-                detail: Some("HTTP status 404".into()),
+                shortens: false,
+                detail: None,
             }
         );
         let full = failed(
             FailureCause::DiskFull,
             "disk error: No space left (os error 28)",
         );
-        assert_eq!(full.text, "Download failed: the disk is full");
         assert_eq!(
-            full.detail.as_deref(),
-            Some("disk error: No space left (os error 28)"),
-            "the raw text apart, for the tooltip"
+            full.text,
+            "Download failed: the disk is full. Free some space, then try again."
         );
-        assert_eq!(
-            failed(FailureCause::Unexpected, "").detail.as_deref(),
-            Some(""),
-            "an empty detail stays empty"
-        );
+        assert_eq!(full.detail, None, "the system's words are in the log");
     }
 
     #[test]
@@ -439,7 +506,7 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_download_says_its_cause_in_words_and_keeps_the_raw_text_apart() {
+    fn a_failed_download_says_its_cause_and_what_to_do_without_the_raw_text() {
         let reason = |cause| {
             failure_reason(&DownloadFailure {
                 cause,
@@ -448,26 +515,29 @@ mod tests {
         };
         assert_eq!(
             reason(FailureCause::Network),
-            "no internet connection, or it broke"
+            "no internet connection, or it broke. Check the connection, then try again."
         );
         for status in [404, 500, 503] {
             assert_eq!(
                 reason(FailureCause::Server(status)),
-                format!("the server answered with error {status}")
+                format!("the server answered with error {status}. Try again later.")
             );
         }
-        assert_eq!(reason(FailureCause::DiskFull), "the disk is full");
+        assert_eq!(
+            reason(FailureCause::DiskFull),
+            "the disk is full. Free some space, then try again."
+        );
         assert_eq!(
             reason(FailureCause::Disk),
-            "the models folder cannot be read or written"
+            "the models folder cannot be read or written. Check its permissions, then try again."
         );
         assert_eq!(
             reason(FailureCause::Corrupt),
-            "the downloaded file was damaged and was removed"
+            "the downloaded file was damaged and was removed. Try again."
         );
         assert_eq!(
             reason(FailureCause::Unexpected),
-            "something unexpected went wrong"
+            "something unexpected went wrong. Try again; the log says why."
         );
         let causes = [
             FailureCause::Network,
@@ -477,36 +547,209 @@ mod tests {
             FailureCause::Corrupt,
             FailureCause::Unexpected,
         ];
-        let texts: Vec<String> = causes.into_iter().map(reason).collect();
-        for (n, text) in texts.iter().enumerate() {
-            assert!(!text.contains("raw"), "the detail is not in {text}");
-            assert!(!texts[..n].contains(text), "{text} twice");
+        for language in crate::i18n::LANGUAGES {
+            let code = language.code;
+            let texts = causes.map(|cause| reason_in(code, cause));
+            for (n, text) in texts.iter().enumerate() {
+                assert!(!text.contains("%{") && !text.contains("settings."));
+                assert!(!texts[..n].contains(text), "{code}: {text} twice");
+                assert!(
+                    code == "en" || *text != reason(causes[n]),
+                    "{text} untranslated in {code}"
+                );
+            }
+            assert!(texts[1].contains("404"), "{code}: {}", texts[1]);
         }
-        for key in [
-            "network",
-            "server",
-            "disk_full",
-            "disk",
-            "corrupt",
-            "unexpected",
+    }
+
+    #[test]
+    fn a_failed_deletion_says_its_cause_and_what_to_do_in_each_language() {
+        assert_eq!(
+            delete_failed(FailureCause::DiskFull),
+            "Could not delete the files: the disk is full. Free some space, then try again."
+        );
+        for language in crate::i18n::LANGUAGES {
+            let code = language.code;
+            for cause in [FailureCause::Disk, FailureCause::DiskFull] {
+                let text = delete_failed_in(code, cause);
+                assert!(text.ends_with(&reason_in(code, cause)), "{code}: {text}");
+                assert!(!text.contains("%{") && !text.contains("settings."));
+                assert!(
+                    code == "en" || text != delete_failed(cause),
+                    "{text} untranslated in {code}"
+                );
+            }
+        }
+    }
+
+    /// A model row: its button downloads the model or cancels that, its trash removes it.
+    struct ModelRow(ModelState, Rc<std::cell::RefCell<Vec<&'static str>>>);
+
+    impl gpui::Render for ModelRow {
+        fn render(
+            &mut self,
+            _: &mut gpui::Window,
+            cx: &mut gpui::Context<Self>,
+        ) -> impl gpui::IntoElement {
+            let (this, removed) = (cx.entity(), cx.entity());
+            let on_button: OnButton = Rc::new(move |command, cx| {
+                this.update(cx, |row, cx| {
+                    row.0 = match command {
+                        DOWNLOAD => ModelState::Downloading { done: 0, total: MB },
+                        _ => ModelState::Missing,
+                    };
+                    row.1.borrow_mut().push(command);
+                    cx.notify();
+                });
+            });
+            let remove = Remove {
+                tooltip: "Remove".into(),
+                on_click: Rc::new(move |cx| {
+                    removed.update(cx, |row, cx| {
+                        row.0 = ModelState::Missing;
+                        row.1.borrow_mut().push("remove");
+                        cx.notify();
+                    });
+                }),
+            };
+            let (view, id) = (view(&self.0, MB), ("test-model", 0));
+            state_row(
+                gpui::div().flex(),
+                view,
+                true,
+                id,
+                on_button,
+                Some(remove),
+                cx,
+            )
+        }
+    }
+
+    /// A failed model of a settings page this wide, in a row as the pages draw it: the block is
+    /// the control of the row, the button is Try again (`true`) or the trash.
+    struct FailedRow(String, bool, f32);
+
+    impl gpui::Render for FailedRow {
+        fn render(
+            &mut self,
+            _: &mut gpui::Window,
+            _: &mut gpui::Context<Self>,
+        ) -> impl gpui::IntoElement {
+            use crate::settings_page::{Control, Group, PageSpec, Row, Text};
+            use gpui::IntoElement;
+            let (text, retry) = (self.0.clone(), self.1);
+            let page = PageSpec {
+                id: "test",
+                label_key: key!("settings.pages.read_aloud"),
+                icon: Lucide::AudioLines,
+                rank: 0,
+                groups: Rc::new(move |_, _| {
+                    let text = text.clone();
+                    let control = Control::custom("test_model", move |_, _, cx| {
+                        let mut failed = view(
+                            &ModelState::Failed(DownloadFailure {
+                                cause: FailureCause::Disk,
+                                detail: String::new(),
+                            }),
+                            MB,
+                        );
+                        failed.text = text.clone();
+                        if !retry {
+                            failed.button = None;
+                        }
+                        let remove = Remove {
+                            tooltip: "Remove".into(),
+                            on_click: Rc::new(|_| {}),
+                        };
+                        let on_button: OnButton = Rc::new(|_, _| {});
+                        let row = h_flex().justify_end();
+                        let id = ("test-model", 0);
+                        state_row(row, failed, true, id, on_button, Some(remove), cx)
+                            .debug_selector(|| "test-row".into())
+                            .into_any_element()
+                    });
+                    vec![Group::new().row(Row::new(Text::Plain("Model file".into()), control))]
+                }),
+            };
+            let layout = crate::settings_page::row_layout(px(self.2));
+            let page = page.render(
+                layout,
+                &toolcrab_core::Settings::default(),
+                &toolcrab_platform::Capabilities::ALL,
+            );
+            div().w(px(self.2 + 200.0)).h(px(600.0)).child(
+                gpui_component::setting::Settings::new("test-settings")
+                    .sidebar_width(px(200.0))
+                    .page(page),
+            )
+        }
+    }
+
+    #[gpui::test]
+    fn a_failed_model_is_drawn_whole_in_a_settings_row(cx: &mut gpui::TestAppContext) {
+        use crate::failure_line::{FAILURE_LINE_HEIGHT, failure_height};
+        cx.update(gpui_component::init);
+        let short = "Disk full.";
+        let long = delete_failed(FailureCause::Disk);
+        for (text, retry, width) in [
+            (short, true, 580.0),
+            (short, false, 440.0),
+            (long.as_str(), true, 580.0),
+            (long.as_str(), false, 580.0),
+            (long.as_str(), true, 440.0),
         ] {
-            let key = format!("settings.model.failure.{key}");
-            let english = crate::i18n::text_in("en", &key, &[("status", &404)]);
-            for language in crate::i18n::LANGUAGES {
-                let text = crate::i18n::text_in(language.code, &key, &[("status", &404)]);
-                assert!(
-                    !text.is_empty() && text != key,
-                    "{key} in {}",
-                    language.code
-                );
-                assert!(
-                    language.code == "en" || text != english,
-                    "{key} untranslated in {}",
-                    language.code
-                );
-                if key.ends_with("server") {
-                    assert!(text.contains("404"), "{key} in {}", language.code);
-                }
+            let row = FailedRow(text.into(), retry, width);
+            let (_, cx) = cx.add_window_view(|_, _| row);
+            cx.simulate_resize(gpui::size(px(width + 200.0), px(600.0)));
+            cx.run_until_parked();
+            let row = cx.debug_bounds("test-row").unwrap();
+            let line = cx.debug_bounds("test-model").unwrap();
+            let words = cx.debug_bounds("test-model-text").unwrap();
+            let name = ["model-remove", "model-action"][usize::from(retry)];
+            let button = cx.debug_bounds(name).unwrap();
+            let measured = cx.update(|_, cx| failure_height(text, line.size.width.into(), cx));
+            let at = format!("{text:?} at {width}, {name}: {row:?} {line:?} {button:?}");
+            assert_eq!(f32::from(line.size.height), measured, "{at}");
+            assert_eq!(words.size.height, line.size.height, "{at}");
+            assert!(line.size.width <= px(FAILURE_MAX_WIDTH), "{at}");
+            assert!(row.top() <= line.top(), "{at}");
+            assert!(row.bottom() >= line.bottom(), "{at}");
+            assert!(row.bottom() >= button.bottom(), "{at}");
+            assert!(button.right() <= px(width + 200.0), "{at}: inside the page");
+            assert_eq!(button.right(), row.right(), "{at}: at the edge");
+            let one_line = measured == FAILURE_LINE_HEIGHT;
+            assert_eq!(one_line, text == short, "{at}");
+            assert_eq!(button.top() >= line.bottom(), !one_line, "{at}");
+        }
+    }
+
+    #[gpui::test]
+    fn a_double_click_on_a_models_button_runs_one_command(cx: &mut gpui::TestAppContext) {
+        cx.update(gpui_component::init);
+        for (state, button, expected) in [
+            (ModelState::Missing, "model-action", DOWNLOAD),
+            (ModelState::Ready, "model-remove", "remove"),
+        ] {
+            let ran = Rc::default();
+            let row = ModelRow(state, Rc::clone(&ran));
+            let (_, cx) = cx.add_window_view(|_, _| row);
+            cx.run_until_parked();
+            let position = cx.debug_bounds(button).unwrap().center();
+            for click_count in [1, 2, 3] {
+                cx.simulate_event(gpui::MouseDownEvent {
+                    button: gpui::MouseButton::Left,
+                    position,
+                    click_count,
+                    ..Default::default()
+                });
+                cx.simulate_event(gpui::MouseUpEvent {
+                    button: gpui::MouseButton::Left,
+                    position,
+                    click_count,
+                    ..Default::default()
+                });
+                cx.run_until_parked();
+                assert_eq!(*ran.borrow(), [expected], "{button} {click_count}");
             }
         }
     }

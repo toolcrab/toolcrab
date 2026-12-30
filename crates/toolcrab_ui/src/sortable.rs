@@ -1,6 +1,5 @@
-//! Reorder by drag (and by ⌥⇧ + arrow keys) for tabs, quick-strip items, monitor cards and
-//! mixer rows. `reorder`, `move_by` and `merge_subset` are pure; `Sortable` attaches the drag,
-//! the drop zones and the keys to elements.
+//! Reorder by drag (and by ⌥⇧ + arrow keys). [`reorder`], [`move_by`] and [`merge_subset`] are
+//! pure; [`Sortable`] attaches the drag, the drop zones and the keys to elements.
 //!
 //! While any drag runs, every sortable item is covered by two drop zones (its halves). They
 //! take the hover, so the item under the pointer never sees the release as a click, and the
@@ -18,7 +17,6 @@ use gpui_component::{ActiveTheme, Icon};
 
 use crate::{Lucide, tokens};
 
-/// The grip icon's size.
 pub const GRIP_SIZE: f32 = 12.0;
 /// The tooltip of a draggable item: `tooltip` and how to reorder it.
 pub fn with_drag_hint(tooltip: &str) -> String {
@@ -85,7 +83,7 @@ pub fn merge_subset<T: PartialEq + Clone>(full: &[T], reordered: &[T]) -> Vec<T>
 
 /// The new full list after the shown items of `full` were replaced by `shown` (reordered, some
 /// left out, new ones added): the items `hidden` names stay where they were among the shown
-/// ones, as `merge_subset` keeps them; a shown item left out of `shown` goes; a new one takes
+/// ones, as [`merge_subset`] keeps them; a shown item left out of `shown` goes; a new one takes
 /// the place `shown` gives it. With nothing hidden in `full` this is `shown`.
 pub fn merge_shown<T: PartialEq + Clone>(
     full: &[T],
@@ -205,7 +203,8 @@ impl Sortable {
         self.item_styled(id, label, focus, element, |item| item, cx)
     }
 
-    /// Like `item`, with `style` applied to the item's wrapper (for example to let it grow).
+    /// Like [`Sortable::item`], with `style` applied to the item's wrapper (for example to let it
+    /// grow).
     pub fn item_styled(
         &self,
         id: impl Into<SharedString>,
@@ -229,8 +228,7 @@ impl Sortable {
         self.handle(&id, label, item).into_any_element()
     }
 
-    /// Makes `element` start a drag of item `id` (for an item whose handle is only a part,
-    /// such as a mixer row's icon and name).
+    /// Makes `element` start a drag of item `id` (for an item whose handle is only a part).
     pub fn handle<E: StatefulInteractiveElement>(
         &self,
         id: &SharedString,

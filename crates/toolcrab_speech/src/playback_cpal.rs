@@ -1,4 +1,4 @@
-//! The Output implementation over cpal: the default output device in its default config, each
+//! The [`Output`] implementation over cpal: the default output device in its default config, each
 //! mono sample written to all of its channels in the audio callback.
 
 use std::fmt;

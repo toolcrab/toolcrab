@@ -1,18 +1,19 @@
-//! `toolcrab mcp`: a minimal MCP server over stdin / stdout (JSON-RPC 2.0, one message per
-//! line) for desktop agents without a shell. By default ([`Mode::Compact`]) it offers three
-//! tools that list and run the commands; with `--full` ([`Mode::Full`]) one tool per feature
-//! command and per settings command. Either way each call runs through the same socket as the
-//! CLI, marked as coming from an agent (`Caller::Mcp`), so schemas, validation and errors match.
-//! `--agent <id>` names the agent the session serves; every request carries that label.
+//! `toolcrab mcp`: a minimal MCP server over stdin / stdout (JSON-RPC 2.0, one message per line)
+//! for desktop agents without a shell. By default ([`Mode::Compact`]) it offers four tools that
+//! list and run the commands; with `--full` ([`Mode::Full`]) one tool per command offered to
+//! agents, a feature's or the app's own ([`CommandSpec::offered_to_agents`]). Either way each call
+//! runs through the same socket as the CLI, marked as coming from an agent
+//! ([`toolcrab_core::Caller::Mcp`]), so schemas, validation and errors match. `--agent <id>` names
+//! the agent the session serves; every request carries that label.
 //!
 //! Choices:
 //! - Two protocol eras, chosen per request: one whose `params._meta` names
 //!   `io.modelcontextprotocol/protocolVersion` is served statelessly as MCP 2026-07-28
 //!   (`server/discover`, `tools/list`, `tools/call`, `prompts/list`, `prompts/get`); every other
-//!   one as the `initialize` handshake era ([`SUPPORTED_VERSIONS`]), which is unchanged.
+//!   one as the `initialize` handshake era ([`SUPPORTED_VERSIONS`]).
 //! - Legacy requests are served before `initialize` too (lenient: some clients probe
 //!   `tools/list`), as for the newest legacy protocol version.
-//! - Every `--full` tool carries `annotations` derived from its command's `Effect`, and a
+//! - Every `--full` tool carries `annotations` derived from its command's [`Effect`], and a
 //!   `title`; the compact tools carry fixed ones. Both only for the protocol versions that
 //!   know them (annotations since 2025-03-26, the tool's own `title` since 2025-06-18).
 //! - A successful tool result carries one JSON object twice, as text and as `structuredContent`:
@@ -87,10 +88,11 @@ pub enum Mode {
     Full,
 }
 
-/// The flag of `toolcrab mcp` whose value labels the session's agent (`agents::AgentId`'s ids).
+/// The flag of `toolcrab mcp` whose value labels the session's agent ([`crate::agents::AgentId`]'s
+/// ids).
 pub const AGENT_FLAG: &str = "--agent";
 
-/// The end `agent_error` gives an `invalid_args` answer; compact mode tells argument errors
+/// The end [`agent_error`] gives an `invalid_args` answer; compact mode tells argument errors
 /// apart by it.
 const CHECK_ARGS: &str = "Check the arguments against this tool's input schema and call it again.";
 
@@ -108,7 +110,7 @@ pub trait Backend {
     /// Where the clipboard stores its PNGs; `None` when the app data dir is unknown.
     fn images_dir(&self) -> Option<PathBuf>;
 
-    /// Waits between two asks of a pending command (see `poll`).
+    /// Waits between two asks of a pending command (see [`crate::poll`]).
     fn wait(&self, every: std::time::Duration) {
         std::thread::sleep(every);
     }
@@ -163,6 +165,8 @@ pub const BUG_HINT: &str = "If this looks like a Toolcrab bug, ask the user whet
 
 /// The text an agent gets for an error answer of the app (`code` as in the IPC protocol):
 /// the app's message, plus the next step where the message does not say it.
+///
+/// Decision record: `docs/adr/0051-agent-facing-commands.md`.
 pub fn agent_error(code: &str, message: &str) -> String {
     let message = message.trim_end_matches('.');
     match code {
@@ -171,7 +175,6 @@ pub fn agent_error(code: &str, message: &str) -> String {
             "{message}. The running Toolcrab app does not have this tool; it may be an older \
              version. Ask the user to update or restart Toolcrab."
         ),
-        // The message says whether the command ran, so a retry could do it twice.
         "unavailable" => format!(
             "{message}. If it keeps happening, ask the user to check the Toolcrab app.\n{BUG_HINT}"
         ),
@@ -220,7 +223,7 @@ pub fn run(args: &[String]) -> i32 {
 }
 
 /// The mode and agent label `toolcrab mcp`'s arguments ask for: `--full` and `--agent <id>`,
-/// each at most once, in any order. Any `<id>` is taken, cut to `AgentLabel`'s form (an id this
+/// each at most once, in any order. Any `<id>` is taken, cut to [`AgentLabel`]'s form (an id this
 /// build does not know may come from a newer app); `None` for any other argument, a repeated
 /// flag or a missing value.
 fn options(args: &[String]) -> Option<(Mode, Option<AgentLabel>)> {
@@ -239,16 +242,16 @@ fn options(args: &[String]) -> Option<(Mode, Option<AgentLabel>)> {
     Some((mode.unwrap_or(Mode::Compact), agent.flatten()))
 }
 
-/// Command specs of every feature and of the app (`settings_commands::app_specs`),
+/// Command specs of every feature and of the app ([`crate::settings_commands::app_specs`]),
 /// whether or not the app runs: tools are known up front, those of features this OS cannot run
 /// left out. A command that always needs a switch
 /// (`processes.stop`: `[processes] agent_stop`) is among them only while the switch is on in
-/// `settings` (`CommandSpec::offered_to_agents`); the app checks it again on each call.
+/// `settings` ([`CommandSpec::offered_to_agents`]); the app checks it again on each call.
 fn tool_specs(settings: &Settings) -> Vec<CommandSpec> {
     tool_specs_on(settings, &toolcrab_platform::capabilities())
 }
 
-/// `tool_specs` where the session offers `capabilities`: no command of a feature, and no
+/// [`tool_specs`] where the session offers `capabilities`: no command of a feature, and no
 /// command or argument word, that needs what it lacks.
 fn tool_specs_on(settings: &Settings, capabilities: &Capabilities) -> Vec<CommandSpec> {
     crate::all_features()
@@ -280,7 +283,7 @@ fn modules(settings: &Settings) -> Vec<(&'static str, &'static str, bool)> {
     modules_offered(settings, &toolcrab_platform::capabilities())
 }
 
-/// `modules` where the session offers `capabilities`.
+/// [`modules`] where the session offers `capabilities`.
 fn modules_offered(
     settings: &Settings,
     capabilities: &Capabilities,
@@ -322,6 +325,8 @@ const COPY_ON_SELECT: &str = " Clipboard history can also copy on select; only t
 /// (under 1500 characters), for the tools of `mode`. The first 512 characters stand alone: what the
 /// app does with the modules that are on (`modules`: id, name and on / off) and how to start.
 /// `capabilities` are this session's: a feature this OS lacks is not named.
+///
+/// Decision record: `docs/adr/0051-agent-facing-commands.md`.
 pub fn instructions(
     modules: &[(&str, &str, bool)],
     capabilities: &Capabilities,
@@ -333,7 +338,6 @@ pub fn instructions(
         .filter_map(|(id, _, _)| module_phrase(id))
         .collect();
     let clipboard_on = modules.iter().any(|(id, _, on)| *id == "clipboard" && *on);
-    // Not in "It covers": the first 512 characters have no room left.
     let copy_on_select = if clipboard_on
         && capabilities.offers(Some(toolcrab_platform::Capability::SelectionCopy))
     {
@@ -459,7 +463,6 @@ pub fn respond(line: &str, session: &mut Session, backend: &dyn Backend) -> Opti
     };
     let method = object.get("method").and_then(Value::as_str);
     let id = match object.get("id") {
-        // A notification never gets an answer, not even an error.
         None => return None,
         Some(id @ (Value::String(_) | Value::Number(_))) => id.clone(),
         Some(_) => {
@@ -471,7 +474,6 @@ pub fn respond(line: &str, session: &mut Session, backend: &dyn Backend) -> Opti
         }
     };
     if method.is_none() && (object.contains_key("result") || object.contains_key("error")) {
-        // A response from the client; this server sends no requests, so there is nothing to do.
         return None;
     }
     if object.get("jsonrpc").and_then(Value::as_str) != Some("2.0") {
@@ -709,7 +711,7 @@ fn title(command: &str) -> String {
     format!("{feature}: {}", action.replace('_', " "))
 }
 
-/// The MCP tool annotations of `spec`, from its `Effect`; open-world only when the spec says
+/// The MCP tool annotations of `spec`, from its [`Effect`]; open-world only when the spec says
 /// it may reach outside this Mac (`x-open-world`).
 pub fn annotations(spec: &CommandSpec) -> Value {
     effect_annotations(&title(&spec.name), spec.effect, spec.open_world())
@@ -731,7 +733,6 @@ fn effect_annotations(title: &str, effect: Effect, open_world: bool) -> Value {
 fn input_schema(spec: &CommandSpec) -> Value {
     let mut schema = spec.params.clone();
     if let Some(schema) = schema.as_object_mut() {
-        // Hints for the CLI, the annotations and the agent log; not for the agent.
         schema.remove("x-positional");
         schema.remove("x-open-world");
         schema.remove("x-private-flag");
@@ -769,6 +770,8 @@ fn tools(specs: &[CommandSpec], version: &str) -> Vec<Value> {
 }
 
 /// The tool list of [`Mode::Compact`] for protocol `version`.
+///
+/// Decision record: `docs/adr/0051-agent-facing-commands.md`.
 fn compact_tools(version: &str) -> Vec<Value> {
     let run_schema = |example: &str| {
         json!({
@@ -787,7 +790,6 @@ fn compact_tools(version: &str) -> Vec<Value> {
             "additionalProperties": false,
         })
     };
-    // The run tools are open-world: the Homebrew reads may download its index.
     vec![
         tool(
             LIST_COMMANDS,
@@ -841,8 +843,8 @@ fn compact_tools(version: &str) -> Vec<Value> {
 /// The most characters of a client's name or version in the log.
 const CLIENT_TEXT_MAX: usize = 40;
 
-/// `mcp: client claude-code 1.2.0 connected (protocol 2025-06-18)` from `initialize`'s
-/// `clientInfo`; a missing part reads `?`.
+/// `mcp: client claude-code 1.2.0 connected (protocol 2025-06-18)` from the client's `clientInfo`;
+/// a missing part reads `?`.
 fn client_line(info: &Value, version: &str) -> String {
     let part = |key: &str| {
         info[key]
@@ -862,7 +864,7 @@ fn client_line(info: &Value, version: &str) -> String {
     )
 }
 
-/// `call`, logged by `call_line`.
+/// [`call`], logged by [`call_line`].
 fn logged_call(
     params: &Value,
     specs: &[CommandSpec],
@@ -913,6 +915,8 @@ fn call_line(
 
 /// A `tools/call` of a tool of `mode`. `Err` is a protocol-level problem with the params
 /// (including an unknown tool); command failures come back as `Ok` results with `isError: true`.
+///
+/// Decision record: `docs/adr/0051-agent-facing-commands.md`.
 fn call(
     params: &Value,
     specs: &[CommandSpec],
@@ -929,7 +933,6 @@ fn call(
     };
     if mode == Mode::Compact {
         return match name {
-            // JSON without whitespace: the list is long and read by a model, not a person.
             LIST_COMMANDS => Ok(list_commands(&arguments, specs)
                 .map_or_else(tool_error, |list| tool_success(list, false))),
             RUN_READONLY | RUN_CHANGE | RUN_ACTION => {
@@ -2540,7 +2543,7 @@ mod tests {
         assert_eq!(text["text"], "ответ 🦀");
     }
 
-    /// Every tool in the newest protocol version.
+    /// Every tool as a session that agreed protocol `version` lists it.
     fn listed(version: &str) -> Vec<Value> {
         let specs = tool_specs(&stop_switch(true));
         let mut session = session(&specs);
@@ -2861,8 +2864,6 @@ mod tests {
                 "{text}"
             );
         }
-        // The app's timeout messages say whether the command ran; the suffix must not
-        // contradict "it may still complete" with a blind "try again".
         for message in [
             "toolcrab did not finish the command in time; it is still running and may complete, \
              so check its result before sending it again",
@@ -2994,7 +2995,6 @@ mod tests {
     fn the_tool_list_of_every_version_stays_byte_for_byte() {
         let newest = listed(SUPPORTED_VERSIONS[0]);
         crate::snapshot::check("mcp_tools.jsonl", &crate::snapshot::lines(&newest));
-        // An older version drops only the trailing keys it does not know yet.
         for version in &SUPPORTED_VERSIONS[1..] {
             let want: Vec<String> = newest
                 .iter()
@@ -3088,7 +3088,6 @@ mod tests {
                 assert_eq!(tool["inputSchema"]["type"], "object");
             }
             if annotated {
-                // (readOnly, destructive, idempotent, openWorld)
                 let hints = |at: usize| {
                     let a = &tools[at]["annotations"];
                     assert_eq!(a.as_object().unwrap().len(), 5, "{version} {at}");
@@ -3336,7 +3335,6 @@ mod tests {
 
     #[test]
     fn each_run_tool_takes_its_classes_and_a_refusal_names_the_right_tool() {
-        // (command as called, its name, class, the narrowest tool)
         let cases = [
             (
                 "clipboard.list",
@@ -3457,8 +3455,6 @@ mod tests {
 
     #[test]
     fn an_app_refusal_is_the_same_through_every_tool_that_sends_the_command() {
-        // The app guards (agent allowed, privacy switches, clipboard reads): the tool choice
-        // must not change what is sent nor what comes back.
         let refusal = agent_error(
             "failed",
             "Refused: agents may not change privacy settings. Ask the user to allow it in Settings",
@@ -4039,6 +4035,7 @@ mod tests {
         assert_eq!(error_of(paged), (json!(3), INVALID_PARAMS));
     }
 
+    /// Decision record: `docs/adr/0051-agent-facing-commands.md`.
     #[test]
     fn legacy_requests_answer_as_before_around_modern_ones() {
         let specs = specs();
@@ -4086,7 +4083,6 @@ mod tests {
             called.unwrap()["result"],
             json!({ "content": [{ "type": "text", "text": "{\n  \"result\": []\n}" }], "isError": false })
         );
-        // Without a claim, `server/discover` is a legacy request; modern clients fall back on it.
         let probe = request(json!(6), "server/discover", json!({}));
         assert_eq!(error_of(answer(probe)), (json!(6), METHOD_NOT_FOUND));
     }

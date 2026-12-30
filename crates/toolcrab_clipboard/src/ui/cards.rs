@@ -1,6 +1,6 @@
-//! The clipboard in the island: the search field over one horizontal row of cards (text,
-//! image or files on top, meta and actions at the bottom), and a large preview of an image
-//! card the pointer rests on. The popover keeps its list (`ClipboardSection`).
+//! The clipboard in the island: the search field over one horizontal row of cards (text, image or
+//! files on top, meta and actions at the bottom), and a large preview of an image or file card the
+//! pointer rests on. The popover keeps its list ([`super::ClipboardSection`]).
 
 use std::collections::{BTreeSet, HashMap};
 use std::ops::Range;
@@ -17,6 +17,7 @@ use gpui::{
 };
 use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::{ActiveTheme, Disableable, IconName, Sizable, h_flex, v_flex};
+use toolcrab_ui::clicks::{OnEachClick, OnFirstClick};
 use toolcrab_ui::{CloseSection, DebugLog, Lucide, Section, icon_button, t, tokens};
 
 use super::apps_logic::banner_height;
@@ -36,8 +37,9 @@ use super::selection::{self, Selection};
 use super::{
     Choice, ClipboardModel, CopyNth, CopySelected, CopySelectedPlain, DeleteSelected, Dismiss,
     Dispatch, SelectNext, SelectPrevious, TogglePinSelected, app_badge, banner_bar, choose,
-    command, delete_tooltip, entry_look, likely_buttons, likely_label, pin_tooltip,
-    placeholder_bar, privacy_button, reveal_button, rule_button, set_placeholder, unix_now,
+    command, delete_click, delete_tooltip, entry_look, likely_buttons, likely_label, pin_tooltip,
+    placeholder_bar, privacy_button, reveal_button, row_click, rule_button, set_placeholder,
+    unix_now,
 };
 use crate::service::formatting::{Span, Style, spans_from_html};
 use crate::service::{AppRule, Entry, EntryKind};
@@ -122,7 +124,7 @@ pub struct ClipboardCards {
     /// The search field's placeholder as last set, set again when the language changes.
     placeholder: String,
     query: String,
-    /// The model's indexes of the cards, left to right (`shown_cards`); made again when the
+    /// The model's indexes of the cards, left to right ([`shown_cards`]); made again when the
     /// entries or the query change.
     shown: Vec<usize>,
     selection: Selection,
@@ -136,7 +138,7 @@ pub struct ClipboardCards {
     card_under: Option<String>,
     /// Image files drawn by this view, dropped from GPUI's image cache when it goes.
     images: BTreeSet<PathBuf>,
-    /// File previews of this opening (in memory, at most `THUMBNAIL_CAP`), by file and time.
+    /// File previews of this opening (in memory, at most [`THUMBNAIL_CAP`]), by file and time.
     thumbnails: HashMap<ThumbnailKey, Thumbnail>,
     /// The preview key of each file entry seen (`None`: its first file is gone).
     keys: HashMap<String, Option<ThumbnailKey>>,
@@ -179,7 +181,6 @@ impl ClipboardCards {
                     cx.notify();
                 }
             }),
-            // The island closes: the decoded images of this opening are not needed any more.
             cx.on_release(|this: &mut Self, cx| {
                 for path in std::mem::take(&mut this.images) {
                     ImageSource::from(path).remove_asset(cx);
@@ -226,7 +227,7 @@ impl ClipboardCards {
         self.shown = shown_cards(&self.model.read(cx).entries, &self.query);
     }
 
-    /// The entries of the cards, left to right, borrowed from the model.
+    /// The entries of the cards, left to right.
     fn visible<'a>(&self, cx: &'a App) -> Vec<&'a Entry> {
         let entries = &self.model.read(cx).entries;
         self.shown
@@ -235,7 +236,6 @@ impl ClipboardCards {
             .collect()
     }
 
-    /// The entry of card `ix`.
     fn card<'a>(&self, ix: usize, cx: &'a App) -> Option<&'a Entry> {
         let index = *self.shown.get(ix)?;
         self.model.read(cx).entries.get(index)
@@ -266,7 +266,7 @@ impl ClipboardCards {
         self.thumbnails.get(key)
     }
 
-    /// Asks Quick Look (off the main thread) for the previews of the `built` cards' files not
+    /// Asks the OS (off the main thread) for the previews of the `built` cards' files not
     /// yet asked, and forgets those of entries no longer visible.
     fn request_thumbnails(&mut self, built: Range<usize>, cx: &mut Context<Self>) {
         let entries = &self.model.read(cx).entries;
@@ -291,7 +291,6 @@ impl ClipboardCards {
                 Some(None) => continue,
                 None => {
                     if self.reading_keys.insert(entry.id.clone()) {
-                        // The same look tells the Open button whether the file is there.
                         self.files.ask(&path, Instant::now());
                         reads.push((entry.id.clone(), path));
                     }
@@ -306,8 +305,6 @@ impl ClipboardCards {
         }
         let wanted: BTreeSet<&ThumbnailKey> = self.keys.values().flatten().collect();
         self.thumbnails.retain(|key, _| wanted.contains(key));
-        // A hung network mount must not freeze the app: the file is looked at off the main
-        // thread, once per entry and opening.
         for (id, path) in reads {
             let looked = path.clone();
             let found = super::file_look::look(path.clone());
@@ -393,7 +390,6 @@ impl ClipboardCards {
                     })
                     .await;
                 let _ = this.update(cx, |this, cx| {
-                    // Still wanted: the entry did not leave the view meanwhile.
                     if let Some(slot) = this.formatting.get_mut(&name) {
                         *slot = Some(Arc::new(spans));
                         cx.notify();
@@ -560,9 +556,8 @@ impl ClipboardCards {
         self.hover_card(card, cx);
     }
 
-    /// A wheel in whole lines steps by whole cards and is kept from the row's own scrolling
-    /// (a few pixels per line); one in pixels is left to GPUI, which turns a vertical wheel
-    /// sideways, and only redraws so the edge fades follow.
+    /// A wheel in whole lines steps by whole cards and is kept from the row's own scrolling (a few
+    /// pixels per line); one in pixels is left to GPUI, which turns a vertical wheel sideways.
     fn on_wheel(&mut self, event: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
         if let Some(debug) = &self.debug {
             debug(&scroll_line(&event.delta));
@@ -640,7 +635,7 @@ impl ClipboardCards {
     }
 
     /// After a scroll or a change of the cards, the card under a still pointer may be another:
-    /// the preview follows with its full delay (see `PreviewTimer::moved_under`).
+    /// the preview follows with its full delay (see [`PreviewTimer::moved_under`]).
     fn follow_still_pointer(&mut self, cx: &mut Context<Self>) {
         if self.pointer.is_none() {
             return;
@@ -656,15 +651,15 @@ impl ClipboardCards {
     }
 }
 
-/// The ids of `entries`, in order.
 fn ids<'a>(entries: &[&'a Entry]) -> Vec<&'a str> {
     entries.iter().map(|entry| entry.id.as_str()).collect()
 }
 
 impl Render for ClipboardCards {
+    /// Decision record: `docs/adr/0054-clipboard-rows-and-cards.md`.
+    /// Decision record: `docs/adr/0057-gpui-and-toolkit-workarounds.md`.
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         set_placeholder(&self.search, &mut self.placeholder, window, cx);
-        // The cards below index both the list and the model: they must agree.
         if has_stale_index(&self.shown, self.model.read(cx).entries.len()) {
             self.refresh(cx);
         }
@@ -679,14 +674,12 @@ impl Render for ClipboardCards {
                 window.request_animation_frame();
             }
         }
-        // Before layout the row's width is not known yet: the island's is about it.
         let viewport = Some(self.viewport())
             .filter(|width| *width > 0.0)
             .unwrap_or(ISLAND_WIDTH);
         let built = built_cards(self.position(), viewport, count);
         self.request_thumbnails(built.clone(), cx);
         self.request_formatting(built.clone(), cx);
-        // A scroll or a change of the cards moves another card under a still pointer.
         self.follow_still_pointer(cx);
         let visible = self.visible(cx);
         let selected = self.selection.sync(&ids(&visible));
@@ -712,8 +705,6 @@ impl Render for ClipboardCards {
             .collect();
 
         let (can_back, can_on) = can_page(self.destination(), visible.len(), self.viewport());
-        // The same "Clear all" as the popover's list, on the edge away from the paging arrows
-        // so a missed Next does not wipe the history; the search field takes the rest.
         let search = h_flex()
             .h(px(tokens::SEARCH_HEIGHT))
             .gap(px(tokens::GAP))
@@ -728,7 +719,8 @@ impl Render for ClipboardCards {
                     t!("clipboard.section.previous"),
                 )
                 .disabled(!can_back)
-                .on_click(cx.listener(|this, _, _, cx| {
+                .debug_selector(|| "clipboard-cards-previous".into())
+                .on_each_click(cx.listener(|this, _, _, cx| {
                     cx.stop_propagation();
                     this.page(false, cx);
                 })),
@@ -740,7 +732,8 @@ impl Render for ClipboardCards {
                     t!("clipboard.section.next"),
                 )
                 .disabled(!can_on)
-                .on_click(cx.listener(|this, _, _, cx| {
+                .debug_selector(|| "clipboard-cards-next".into())
+                .on_each_click(cx.listener(|this, _, _, cx| {
                     cx.stop_propagation();
                     this.page(true, cx);
                 })),
@@ -793,7 +786,6 @@ impl Render for ClipboardCards {
                 .into_any_element(),
             None => {
                 let step = tokens::CARD_WIDTH + tokens::CARD_GAP;
-                // Unbuilt cards keep their room, so the built ones sit where they always did.
                 let spacer = |cards: usize| {
                     (cards > 0).then(|| {
                         div()
@@ -861,7 +853,6 @@ impl Render for ClipboardCards {
                             .overflow_x_scroll()
                             .track_scroll(&self.scroll)
                             .child(
-                                // A child's wheel listener runs before its scrolling parent's.
                                 div()
                                     .id("clipboard-cards-strip")
                                     .flex_none()
@@ -928,7 +919,7 @@ fn picture(source: ImageSource, size: Option<(f32, f32)>, background: gpui::Hsla
         .child(image)
 }
 
-/// A flat tile in place of a picture, laid out like `picture`: `size` when known, else the
+/// A flat tile in place of a picture, laid out like [`picture`]: `size` when known, else the
 /// whole area.
 fn tile(size: Option<(f32, f32)>, background: gpui::Hsla, color: gpui::Hsla) -> gpui::Div {
     let block = div().rounded(px(4.0)).bg(color);
@@ -979,7 +970,8 @@ impl ClipboardCards {
         self.file_state(entry) == FilePreview::Missing
     }
 
-    /// A file card's preview: the Quick Look image with a "+N" badge, or the missing placeholder.
+    /// A file card's preview: the picture from the OS with a "+N" badge, or the missing
+    /// placeholder.
     fn render_file_preview(
         &self,
         entry: &Entry,
@@ -1061,7 +1053,12 @@ impl ClipboardCards {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
+    /// Decision record: `docs/adr/0054-clipboard-rows-and-cards.md`.
+    /// Decision record: `docs/adr/0057-gpui-and-toolkit-workarounds.md`.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the list looks up the picture, the card's state and the time once per draw and passes plain values, so a card does not read them again"
+    )]
     fn render_card(
         &self,
         entry: &Entry,
@@ -1091,7 +1088,6 @@ impl ClipboardCards {
         let muted = theme.muted_foreground;
         let mono = theme.mono_font_family.clone();
         let fade_color = theme.secondary;
-        // The hint line and the bar sit on the card's own colour, so nothing shows through.
         let card_background = theme.secondary;
         let meta = match &content {
             CardContent::Image { size: Some(size) } => pixel_size(*size),
@@ -1210,9 +1206,7 @@ impl ClipboardCards {
             SharedString::from(format!("card-never-{id}")),
             cx,
         );
-        // The app sits over the preview's corner, like the files' "+N": the card keeps its size.
         let app = entry_look(&self.model, entry, cx);
-        // A likely password shows its label there, with the app's icon next to it.
         let app_chip = app_badge(
             app,
             12.0,
@@ -1273,9 +1267,8 @@ impl ClipboardCards {
                 open_tooltip(missing),
             )
             .disabled(missing)
-            .on_click(move |_, window, cx| {
-                // Opening is not choosing: no copy, no paste. The island closes, as the user
-                // goes on in the opened app.
+            .debug_selector(move || format!("card-open-{open_id}"))
+            .on_first_click(move |_, window, cx| {
                 cx.stop_propagation();
                 super::open_entry(&target);
                 open_close(window, cx);
@@ -1290,11 +1283,14 @@ impl ClipboardCards {
                 Lucide::RemoveFormatting,
                 plain_tooltip(paste),
             )
-            .on_click(move |_, _, cx| {
-                cx.stop_propagation();
+            .debug_selector({
+                let selector = format!("card-plain-{plain_id}");
+                move || selector
+            })
+            .on_first_click(row_click(move |cx| {
                 let choice = Choice::new(&plain_id, true);
                 choose(&model, &dispatch, true, choice, cx);
-            })
+            }))
         });
 
         let bar = h_flex()
@@ -1321,24 +1317,29 @@ impl ClipboardCards {
                         pin_icon,
                         pin_tooltip(pinned),
                     )
-                    .on_click(move |_, _, cx| {
-                        cx.stop_propagation();
+                    .debug_selector({
+                        let selector = format!("card-pin-{pin_id}");
+                        move || selector
+                    })
+                    .on_first_click(row_click(move |cx| {
                         pin(command(pin_command, &pin_id), cx);
-                    }),
+                    })),
                 )
                 .child(
                     icon_button(
                         SharedString::from(format!("card-delete-{delete_id}")),
                         IconName::Close,
-                        delete_tooltip(),
+                        delete_tooltip(&self.model, cx),
                     )
-                    .on_click(move |_, _, cx| {
-                        cx.stop_propagation();
-                        delete(command(crate::DELETE, &delete_id), cx);
-                    }),
+                    .debug_selector({
+                        let selector = format!("card-delete-{delete_id}");
+                        move || selector
+                    })
+                    .on_first_click(delete_click(delete, delete_id)),
                 ),
         };
 
+        let info = format!("card-info-{id}");
         v_flex()
             .id(SharedString::from(format!("card-{id}")))
             .w(px(tokens::CARD_WIDTH))
@@ -1351,11 +1352,10 @@ impl ClipboardCards {
             .overflow_hidden()
             .cursor_pointer()
             .hover(move |style| style.border_color(hover_border))
-            .on_click(move |event, _, cx| {
+            .on_first_click(move |event, _, cx| {
                 let choice = Choice::new(&id, event.modifiers().shift);
                 choose(&choose_model, &choose_dispatch, true, choice, cx);
             })
-            // A definite, clipped area: no picture can grow under the hint line or the bar.
             .child(
                 div()
                     .relative()
@@ -1366,7 +1366,6 @@ impl ClipboardCards {
                     .children(app_chip),
             )
             .child(
-                // What a click does, without a tooltip (a tooltip over the card took its hover).
                 h_flex()
                     .h(px(tokens::CARD_HINT_HEIGHT))
                     .flex_none()
@@ -1377,6 +1376,7 @@ impl ClipboardCards {
                     .items_center()
                     .text_size(px(tokens::TEXT_SMALL - 1.0))
                     .text_color(muted.opacity(0.8))
+                    .debug_selector(move || info)
                     .child(div().flex_1().min_w_0().truncate().child(click))
                     .children(hint.map(|hint| div().flex_none().whitespace_nowrap().child(hint))),
             )
@@ -1408,6 +1408,62 @@ fn card_border(selected: bool, likely_secret: bool, hovered: bool) -> CardBorder
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gpui::{TestAppContext, VisualTestContext};
+    use toolcrab_ui::Presentation;
+
+    use super::super::tests::{click_at, middle, opened, text_entry};
+
+    #[gpui::test]
+    fn a_double_click_on_the_eye_of_a_card_shows_the_password(cx: &mut TestAppContext) {
+        let likely = Some(crate::service::SecretMark::Likely);
+        let entries = vec![text_entry("a", "a", likely), text_entry("b", "b", likely)];
+        let (opened, cx) = opened(Presentation::Island, entries, cx);
+        let cards = opened.view.clone().downcast::<ClipboardCards>().unwrap();
+        let eye = middle("card-reveal-a", cx);
+        for (click_count, shows) in [(2, false), (1, true), (2, true), (3, true), (1, false)] {
+            click_at(eye, click_count, cx);
+            let revealed = cards.read_with(cx, |cards, _| cards.revealed.contains("a"));
+            assert_eq!(revealed, shows, "click {click_count}");
+        }
+        assert!(opened.sent.borrow().is_empty(), "the card is not chosen");
+    }
+
+    #[gpui::test]
+    fn each_fast_click_on_an_arrow_turns_a_page_unless_it_began_elsewhere(cx: &mut TestAppContext) {
+        let entries = (0..100).map(|n| text_entry(&n.to_string(), "x", None));
+        let (opened, cx) = opened(Presentation::Island, entries.collect(), cx);
+        let cards = opened.view.clone().downcast::<ClipboardCards>().unwrap();
+        let page = cards.read_with(cx, |cards, _| page_size(cards.viewport()));
+        assert!(100 > 5 * page, "room for the pages below");
+        let width = page as f32 * (tokens::CARD_WIDTH + tokens::CARD_GAP);
+        let pages = |cx: &mut VisualTestContext| {
+            cards.read_with(cx, |cards, _| {
+                (cards.destination() / width).round() as usize
+            })
+        };
+        let [privacy, back, on] = [
+            "clipboard-cards-privacy",
+            "clipboard-cards-previous",
+            "clipboard-cards-next",
+        ]
+        .map(|button| middle(button, cx));
+        for (at, click_count, expected) in [
+            (privacy, 1, 0),
+            (on, 2, 0),
+            (on, 1, 1),
+            (on, 2, 2),
+            (on, 3, 3),
+            (back, 4, 3),
+            (back, 1, 2),
+            (back, 2, 1),
+            (back, 3, 0),
+            (on, 1, 1),
+        ] {
+            click_at(at, click_count, cx);
+            assert_eq!(pages(cx), expected, "{at:?}, click {click_count}");
+        }
+        assert!(opened.sent.borrow().is_empty(), "no card is chosen");
+    }
 
     #[test]
     fn the_card_under_the_pointer_is_outlined_unlike_the_selected_one() {

@@ -19,13 +19,13 @@ pub fn keep_copy(path: &Path) -> Result<PathBuf> {
     keep_copy_as(path, "broken")
 }
 
-/// `keep_copy` with the copy named `<path>.<suffix>` (`.1`, `.2`, … when taken).
+/// [`keep_copy`] with the copy named `<path>.<suffix>` (`.1`, `.2`, … when taken).
 pub fn keep_copy_as(path: &Path, suffix: &str) -> Result<PathBuf> {
     let bytes = fs::read(path).with_context(|| format!("cannot read {}", path.display()))?;
     keep_bytes_as(path, suffix, &bytes)
 }
 
-/// Keeps `bytes` where `keep_copy_as` would keep a copy of `path`, and as it does: never over
+/// Keeps `bytes` where [`keep_copy_as`] would keep a copy of `path`, and as it does: never over
 /// another copy, and once when a copy with the same bytes is there.
 pub fn keep_bytes_as(path: &Path, suffix: &str, bytes: &[u8]) -> Result<PathBuf> {
     for number in 0u32.. {
@@ -58,7 +58,7 @@ pub fn keep_bytes_as(path: &Path, suffix: &str, bytes: &[u8]) -> Result<PathBuf>
 }
 
 /// Renames `path` (a file or a directory) to the first free name of `<path>.broken`,
-/// `<path>.broken.1`, `.2`, … (the names `keep_copy` uses): an earlier broken copy is never
+/// `<path>.broken.1`, `.2`, … (the names [`keep_copy`] uses): an earlier broken copy is never
 /// replaced. Returns the new path.
 pub fn move_aside(path: &Path) -> std::io::Result<PathBuf> {
     for number in 0u32.. {
@@ -79,9 +79,9 @@ pub fn move_aside(path: &Path) -> std::io::Result<PathBuf> {
     unreachable!("every broken name is taken")
 }
 
-/// Whether a copy of `path` that `move_aside` or `keep_copy` made (`<path>.broken`,
-/// `<path>.broken.1`, …) is still next to it. A folder that cannot be read counts as having
-/// one, so its files are kept.
+/// Whether a copy of `path` that [`move_aside`] or [`keep_copy`] made (`<path>.broken`,
+/// `<path>.broken.1`, …) is still next to it. A folder that cannot be read counts as having one, so
+/// its files are kept.
 pub fn has_broken_copy(path: &Path) -> bool {
     match kept_copies(path, "broken") {
         Ok(copies) => !copies.is_empty(),
@@ -89,8 +89,8 @@ pub fn has_broken_copy(path: &Path) -> bool {
     }
 }
 
-/// The copies of `path` named `<path>.<suffix>*` next to it: with `"broken"`, those
-/// `move_aside` or `keep_copy` made. None for a `path` without a folder or a name.
+/// The copies of `path` named `<path>.<suffix>*` next to it: with `"broken"`, those [`move_aside`]
+/// or [`keep_copy`] made. None for a `path` without a folder or a name.
 pub fn kept_copies(path: &Path, suffix: &str) -> std::io::Result<Vec<PathBuf>> {
     let (Some(dir), Some(name)) = (path.parent(), path.file_name()) else {
         return Ok(Vec::new());
@@ -113,6 +113,7 @@ mod tests {
     use super::*;
     use crate::test_dir;
     use crate::testing::{assert_mode_no_follow as assert_mode, set_mode};
+    use toolcrab_platform::owner_only::temp_path;
 
     #[test]
     fn creates_missing_parent_directories() {
@@ -151,7 +152,10 @@ mod tests {
         fs::create_dir(dir.join("file.txt")).unwrap();
         let error = write_atomically(&dir.join("file.txt"), b"x").unwrap_err();
         assert!(error.to_string().starts_with("cannot replace"), "{error:#}");
-        assert!(!dir.join("file.txt.tmp").exists(), "temp file left behind");
+        assert!(
+            !temp_path(&dir.join("file.txt")).exists(),
+            "temp file left behind"
+        );
     }
 
     #[test]
@@ -163,7 +167,7 @@ mod tests {
         let large: Vec<u8> = (0..1_000_000u32).map(|i| (i % 251) as u8).collect();
         write_atomically(&path, &large).unwrap();
         assert_eq!(fs::read(&path).unwrap(), large);
-        assert!(!dir.join("file.bin.tmp").exists());
+        assert!(!temp_path(&path).exists());
     }
 
     #[test]
@@ -171,13 +175,13 @@ mod tests {
         let dir = test_dir("atomic-stale-temp");
         let path = dir.join("file.txt");
         fs::write(
-            dir.join("file.txt.tmp"),
+            temp_path(&path),
             b"left by a crash, longer than the new one",
         )
         .unwrap();
         write_atomically(&path, b"new").unwrap();
         assert_eq!(fs::read(&path).unwrap(), b"new");
-        assert!(!dir.join("file.txt.tmp").exists());
+        assert!(!temp_path(&path).exists());
     }
 
     #[test]
@@ -185,7 +189,7 @@ mod tests {
         let dir = test_dir("atomic-temp-blocked");
         let path = dir.join("file.txt");
         fs::write(&path, b"old").unwrap();
-        fs::create_dir(dir.join("file.txt.tmp")).unwrap();
+        fs::create_dir(temp_path(&path)).unwrap();
         let error = write_atomically(&path, b"new").unwrap_err();
         assert!(error.to_string().starts_with("cannot write"), "{error:#}");
         assert_eq!(fs::read(&path).unwrap(), b"old");
@@ -429,7 +433,6 @@ mod tests {
         assert_mode(&path, 0o600);
         assert_mode(&dir.join("a"), 0o700);
         assert_mode(&dir.join("a").join("b"), 0o700);
-        // A folder that was there is left alone.
         assert_mode(&dir, 0o755);
     }
 
@@ -441,7 +444,7 @@ mod tests {
         set_mode(&path, 0o644);
         write_atomically(&path, b"new").unwrap();
         assert_mode(&path, 0o600);
-        let temp = dir.join("history.json.tmp");
+        let temp = temp_path(&path);
         fs::write(&temp, b"left by a crash").unwrap();
         set_mode(&temp, 0o666);
         write_atomically(&path, b"newer").unwrap();
@@ -456,7 +459,7 @@ mod tests {
         let elsewhere = test_dir("private-temp-link-outside");
         let outside = elsewhere.join("target");
         fs::write(&outside, b"untouched").unwrap();
-        crate::testing::symlink(&outside, dir.join("history.json.tmp"));
+        crate::testing::symlink(&outside, temp_path(&dir.join("history.json")));
         write_atomically(&dir.join("history.json"), b"new").unwrap();
         assert_eq!(fs::read(&outside).unwrap(), b"untouched");
         assert_eq!(fs::read(dir.join("history.json")).unwrap(), b"new");

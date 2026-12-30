@@ -1,4 +1,4 @@
-//! The dictation's `FeatureUi`: its section (a tab in the popover and the island, a tool in the
+//! The dictation's [`FeatureUi`]: its section (a tab in the popover and the island, a tool in the
 //! main window), its quick-strip button, the attention items while a recording is paused, while
 //! the speech model is missing, while a language heard waits to be added and while a dictation
 //! of this run was not decoded or not copied, its `[dictation]` settings and their page, the
@@ -9,11 +9,11 @@ use std::sync::Arc;
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    App, Div, Entity, Global, IntoElement, ParentElement, SharedString, Styled, Subscription,
-    Window, div,
+    AnyElement, App, Context, Div, Entity, Global, InteractiveElement, IntoElement, ParentElement,
+    SharedString, Styled, Subscription, Window, div,
 };
 use gpui_component::button::Button;
-use gpui_component::{Sizable, h_flex, v_flex};
+use gpui_component::{Disableable, Sizable, h_flex, v_flex};
 use serde_json::json;
 use toolcrab_core::PanelPlace;
 use toolcrab_core::setting::SettingSpec;
@@ -22,6 +22,7 @@ use toolcrab_platform::{Capabilities, Capability, TrayMark};
 use toolcrab_speech::languages::LANGUAGES;
 use toolcrab_speech::models::{self, MODELS, SMALL_Q5, Suggestion, TURBO_Q5};
 use toolcrab_ui::attention::{Action, Item, Target, Tone};
+use toolcrab_ui::failure_line::failure_line;
 use toolcrab_ui::feature::{
     Done, FeatureUi, HasUi, OnChange, QuickSpec, SectionContext, SectionSpec,
 };
@@ -36,6 +37,7 @@ use super::language_picker::{self, applied_codes};
 use super::logic::{Advice, LanguageHint, advice, removable};
 use super::quick::{self, QUICK_ID, quick_item};
 use super::replacements;
+use super::sending::{Change, send_detached};
 use super::text_actions;
 use super::voice_phrases;
 use super::{DictationModel, model_view};
@@ -44,10 +46,11 @@ use crate::service::{
     AfterStop, AudioDays, Failure, ModelState, ReviewHotkey, RewriterState, Trouble, Why,
 };
 use crate::{AUTO, DictationFeature, DictationSettings, ID, MicGate, Shared};
+use toolcrab_ui::clicks::OnFirstClick;
 
 /// The texts of the service's notices and of its island activity; the service names them by
 /// these keys.
-pub const NOTICE_TEXTS: [&str; 16] = [
+pub const NOTICE_TEXTS: [&str; 24] = [
     key!("dictation.notice.copied"),
     key!("dictation.notice.saved"),
     key!("dictation.notice.empty"),
@@ -55,6 +58,7 @@ pub const NOTICE_TEXTS: [&str; 16] = [
     key!("dictation.notice.copy_failed"),
     key!("dictation.notice.paste_failed"),
     key!("dictation.notice.save_failed"),
+    key!("dictation.notice.delete_failed"),
     key!("dictation.notice.not_pasted_access"),
     key!("dictation.notice.not_pasted_app"),
     key!("dictation.notice.not_pasted_elevated"),
@@ -64,15 +68,22 @@ pub const NOTICE_TEXTS: [&str; 16] = [
     key!("dictation.notice.actions_busy"),
     key!("dictation.notice.still_paused"),
     key!("dictation.island.paused"),
+    key!("dictation.failure.model"),
+    key!("dictation.failure.audio"),
+    key!("dictation.failure.decoder"),
+    key!("dictation.refusal.no_permission"),
+    key!("dictation.refusal.disk_full"),
+    key!("dictation.refusal.file_gone"),
+    key!("dictation.refusal.failed"),
 ];
 
-/// Whether a dictation records, as a GPUI entity.
+/// What the app shows of the dictation, as a GPUI global.
 pub struct DictationUi(pub Entity<DictationModel>);
 
 impl Global for DictationUi {}
 
-/// The `[dictation]` section, or its defaults when it is broken (see
-/// `DictationSettings::keep_unless_chosen`).
+/// The `[dictation]` section; a key that does not fit takes its default alone. After a config file
+/// that failed to load, see [`DictationSettings::keep_unless_chosen`].
 pub fn dictation_settings(cx: &App) -> DictationSettings {
     host::section::<DictationSettings>(cx, ID)
         .keep_unless_chosen(host::loaded_at_start(cx), host::settings(cx))
@@ -124,8 +135,8 @@ pub fn model_attention(state: Option<&ModelState>) -> Vec<Item> {
     }]
 }
 
-/// The item while a language heard waits to be added (`logic::language_hint`); it leads to the
-/// section's suggestion, which a short dictation ends with the panel already gone.
+/// The item while a language heard waits to be added ([`super::logic::language_hint`]); it leads to
+/// the section's suggestion, which a short dictation ends with the panel already gone.
 pub fn hint_attention(hint: Option<&LanguageHint>) -> Vec<Item> {
     hint.map(|hint| Item {
         source: ID,
@@ -172,10 +183,10 @@ pub fn paused_attention(paused: bool) -> Vec<Item> {
         .collect()
 }
 
-/// The items for `troubles` (`Snapshot::troubles`): one for the dictations not decoded, with
-/// Try again for them all, and one for those whose text was neither copied nor pasted, opening
-/// the section. Each counts its dictations, says why when they all failed alike, and comes back
-/// after a Dismiss with the next one (its time is the version).
+/// The items for `troubles` ([`crate::service::Snapshot::troubles`]): one for the dictations not
+/// decoded, with Try again for them all, and one for those whose text was neither copied nor
+/// pasted, opening the section. Each counts its dictations, says why when they all failed alike,
+/// and comes back after a Dismiss with the next one (its time is the version).
 pub fn trouble_attention(troubles: &[Trouble]) -> Vec<Item> {
     let failures: Vec<&Trouble> = troubles
         .iter()
@@ -245,9 +256,14 @@ fn apply(cx: &mut App) {
 }
 
 /// The feature's shared state, for the settings' live apply.
-struct SharedGlobal(Arc<Shared>);
+pub(super) struct SharedGlobal(pub(super) Arc<Shared>);
 
 impl Global for SharedGlobal {}
+
+pub(super) fn shared(cx: &App) -> Option<Arc<Shared>> {
+    cx.try_global::<SharedGlobal>()
+        .map(|shared| shared.0.clone())
+}
 
 impl FeatureUi for DictationFeatureUi {
     fn id(&self) -> &'static str {
@@ -476,7 +492,7 @@ pub(super) fn model_label(id: &str) -> String {
     format!("{} · {}", model_name(id), toolcrab_ui::i18n::bytes(bytes))
 }
 
-/// The model `models::suggest` offers a computer with `memory` bytes and this one's cores;
+/// The model [`models::suggest`] offers a computer with `memory` bytes and this one's cores;
 /// `None` while the memory is unknown.
 fn suggestion(memory: Option<u64>) -> Option<Suggestion> {
     Some(models::suggest(&crate::this_machine(memory?)))
@@ -513,10 +529,11 @@ fn model_state_row(advice: Option<Advice>) -> Row {
                 .when_some(switch, |row, id| {
                     row.child(
                         Button::new("dictation-model-advice")
+                            .debug_selector(|| "dictation-model-advice".into())
                             .label(t!("settings.dictation.model_advice_use"))
                             .small()
                             .flex_none()
-                            .on_click(move |_, _, cx| {
+                            .on_first_click(move |_, _, cx| {
                                 host::store("dictation.model", json!(id), cx)
                             }),
                     )
@@ -532,45 +549,92 @@ fn model_state_row(advice: Option<Advice>) -> Row {
 
 /// The downloaded models other than the chosen one, each with a button that deletes its file.
 fn other_models_field() -> Control {
-    Control::custom("dictation_other_models", |_, _, cx| {
-        let chosen = dictation_settings(cx).model().id;
-        let others = cx
-            .try_global::<DictationUi>()
-            .map(|ui| removable(&ui.0.read(cx).downloaded, chosen))
-            .unwrap_or_default();
-        let lines = others.into_iter().enumerate().map(|(i, id)| {
-            h_flex()
-                .w_full()
-                .min_h_6()
-                .gap_2()
-                .items_center()
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .text_sm()
-                        .child(model_label(id)),
-                )
-                .child(
-                    icon_button(
-                        ("dictation-model-delete", i),
-                        Lucide::Trash,
-                        t!("settings.dictation.other_model_delete"),
-                    )
-                    .flex_none()
-                    .on_click(move |_, _, cx| {
-                        host::dispatch(Command::new(MODEL_DELETE, json!({ "id": id })), cx);
-                    }),
-                )
-        });
-        v_flex().w_full().gap_1().children(lines).into_any_element()
+    Control::custom("dictation_other_models", |_, window, cx| {
+        other_models(window, cx)
     })
 }
 
-/// Fills `row` with the chosen model's state: the progress of a download, a mark, the text and
-/// the button that fits (Download, Cancel, Try again); a failure's raw error is in the text's
-/// tooltip, under the whole text. Shared by the settings page and the section.
+/// The [`failure_line`] of a refused Delete of a model, under the list of models.
+const MODEL_DELETE_REFUSED: &str = "dictation-model-delete-refused";
+
+/// The Delete of a downloaded model.
+#[derive(Default)]
+struct ModelDelete {
+    /// The one under way; until it ends no other one is sent.
+    change: Change,
+    /// Why the last one was refused.
+    refused: Option<String>,
+}
+
+impl ModelDelete {
+    /// Decision record: `docs/adr/0130-dictation-refusal-reaches-its-reader.md`.
+    fn send(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self.change.under_way() {
+            return;
+        }
+        self.refused = None;
+        let command = Command::new(MODEL_DELETE, json!({ "id": id }));
+        self.change = send_detached(command, cx, |delete: &mut Self, reason, _| {
+            delete.refused = Some(reason);
+        });
+    }
+}
+
+fn other_models(window: &mut Window, cx: &mut App) -> AnyElement {
+    let delete =
+        window.use_keyed_state("dictation-model-delete", cx, |_, _| ModelDelete::default());
+    model_list(&delete, cx)
+}
+
+/// The list of [`other_models`]; under it, why the last `delete` was refused.
+fn model_list(delete: &Entity<ModelDelete>, cx: &App) -> AnyElement {
+    let deleting = delete.read(cx).change.under_way();
+    let refused = (delete.read(cx).refused.clone())
+        .map(|reason| failure_line(MODEL_DELETE_REFUSED, Tone::Error, reason, cx));
+    let chosen = dictation_settings(cx).model().id;
+    let others = cx
+        .try_global::<DictationUi>()
+        .map(|ui| removable(&ui.0.read(cx).downloaded, chosen))
+        .unwrap_or_default();
+    let lines = others.into_iter().map(|id| {
+        let delete = delete.clone();
+        h_flex()
+            .w_full()
+            .min_h_6()
+            .gap_2()
+            .items_center()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_sm()
+                    .child(model_label(id)),
+            )
+            .child(
+                icon_button(
+                    SharedString::from(format!("dictation-model-delete-{id}")),
+                    Lucide::Trash,
+                    t!("settings.dictation.other_model_delete"),
+                )
+                .debug_selector(move || format!("dictation-model-delete-{id}"))
+                .flex_none()
+                .disabled(deleting)
+                .on_first_click(move |_, _, cx| {
+                    delete.update(cx, |delete, cx| delete.send(id, cx));
+                }),
+            )
+    });
+    v_flex()
+        .w_full()
+        .gap_1()
+        .children(lines)
+        .children(refused)
+        .into_any_element()
+}
+
+/// Fills `row` with the chosen model's state: the progress of a download, a mark, the text and the
+/// button that fits (Download, Cancel, Try again).
 pub(super) fn model_state(row: Div, cx: &App) -> Div {
     let state = cx
         .try_global::<DictationUi>()
@@ -592,9 +656,9 @@ pub(super) fn model_state(row: Div, cx: &App) -> Div {
 
 /// The text actions: the switches of those that run after Stop, "Show the text before sending"
 /// while it can matter (some action switched on: any stop can end in paste and send, at least
-/// through `dictation.stop` with that ending), and the list of the actions.
-/// With the text model `Absent` (no file, or the Text module off), a line on top sends the user to
-/// Settings → Text model.
+/// through [`crate::commands::STOP`] with that ending), and the list of the actions. With the text
+/// model [`RewriterState::Absent`] (no file, or the Text module off), a line on top sends the user
+/// to Settings → Text model.
 fn text_actions_group(current: &DictationSettings, rewriter: RewriterState) -> Group {
     let translate_options = std::iter::once((
         SharedString::from(AUTO),
@@ -801,7 +865,7 @@ fn duck_group(settings: &Settings, current: &DictationSettings) -> Option<Group>
     (!rows.is_empty()).then(|| rows.into_iter().fold(Group::new(), Group::row))
 }
 
-/// The label of a `pause_reminder_minutes` choice.
+/// The label of a [`DictationSettings::pause_reminder_minutes`] choice.
 fn reminder_label(minutes: i64) -> String {
     if minutes == 0 {
         t!("settings.dictation.pause_reminder_off")
@@ -813,7 +877,7 @@ fn reminder_label(minutes: i64) -> String {
     }
 }
 
-/// The label of a `saved_note_seconds` choice.
+/// The label of a [`DictationSettings::saved_note_seconds`] choice.
 fn note_label(seconds: i64) -> String {
     if seconds == 0 {
         t!("settings.dictation.saved_note_off")
@@ -831,12 +895,11 @@ fn days_label(days: AudioDays) -> String {
     }
 }
 
-/// The model and its file first, as nothing works without them; then the languages, the
-/// language of unclear speech, the replacements of heard words, the hotkey, the delivery, the panel's place and the audio kept.
-/// `others`: the downloaded models but the chosen one (`logic::removable`); `capabilities`: the
-/// session's, or all of them for the golden file; `memory`: the machine's in bytes as the
-/// service has it, `None` while unknown (also for the golden file); `rewriter`: whether the text
-/// model can run, `Absent` for the golden file. The text actions follow the delivery.
+/// The model and its file first, as nothing works without them; the text actions follow the
+/// delivery. `others`: the downloaded models but the chosen one ([`removable`]); `memory`: the
+/// machine's in bytes, `None` while unknown; `rewriter`: whether the text model can run.
+///
+/// Decision record: `docs/adr/0076-dictation-delivery.md`.
 fn page_groups(
     settings: &Settings,
     capabilities: &Capabilities,
@@ -846,7 +909,6 @@ fn page_groups(
 ) -> Vec<Group> {
     let panel = capabilities.offers(Some(Capability::OverlayWindows));
     let mut current = host::read_section::<DictationSettings>(settings, ID).0;
-    // Without the panel a saved Review delivers as Paste: the page shows what happens.
     current.after_stop = current.after_stop().with_panel(panel).as_config().into();
     let fallback_options = std::iter::once((
         SharedString::from(AUTO),
@@ -892,7 +954,6 @@ fn page_groups(
         current.hotkey.clone()
     };
     let hotkey_field = toolcrab_ui::hotkeys::field(ID, hotkey, current.hotkey.clone());
-    // Sending is an Enter after the paste keys: not offered where they are not.
     let sends = capabilities.offers(Some(Capability::SyntheticPaste));
     let after_options = AfterStop::ALL
         .into_iter()
@@ -1088,8 +1149,16 @@ fn page_groups(
 
 #[cfg(test)]
 mod tests {
+    use gpui::{AppContext, Axis, Render, px};
+    use gpui_component::setting::RenderOptions;
+    use toolcrab_ui::failure_line::{FAILURE_LINE_HEIGHT, failure_height};
+    use toolcrab_ui::testing::{TestSettings, quiet_host};
+
+    use super::super::sending::testing;
     use super::*;
-    use crate::service::{self, DownloadFailure, FailureCause};
+    use crate::commands::refusal_text;
+    use crate::service::testing::{rig, wait_for};
+    use crate::service::{self, Cause, DownloadFailure, Error, FailureCause, Fault};
     use toolcrab_platform::Capabilities;
 
     #[test]
@@ -1290,8 +1359,11 @@ mod tests {
 
     #[test]
     fn the_notice_texts_are_the_services_keys() {
+        let details = Failure::ALL.map(Failure::text).into_iter();
+        let details = details.chain(service::Cause::ALL.map(service::Cause::text));
+        assert_eq!(NOTICE_TEXTS[17..], details.collect::<Vec<_>>());
         assert_eq!(
-            NOTICE_TEXTS,
+            NOTICE_TEXTS[..17],
             [
                 service::COPIED,
                 service::SAVED,
@@ -1300,6 +1372,7 @@ mod tests {
                 service::COPY_FAILED,
                 service::PASTE_FAILED,
                 service::SAVE_FAILED,
+                service::DELETE_FAILED,
                 service::NOT_PASTED_ACCESS,
                 service::NOT_PASTED_APP,
                 service::NOT_PASTED_ELEVATED,
@@ -1390,7 +1463,6 @@ mod tests {
             sent.extend(press_command(press, "d", Some("typed")));
             sent.extend(press_command(press, "d", Some(" ")));
         }
-        // The rows that build their arguments where they dispatch, as they build them.
         let phrase = crate::service::voice::Command::ALL[0].key();
         let inline = [
             (MODEL_DELETE, json!({ "id": "small-q5" })),
@@ -1709,6 +1781,7 @@ mod tests {
         );
     }
 
+    /// Decision record: `docs/adr/0097-settings-contract-of-features.md`.
     #[test]
     fn paste_and_send_is_offered_only_with_the_paste_keys_and_declared_everywhere() {
         let page = DictationFeature::default().ui().settings_page().unwrap();
@@ -1758,7 +1831,6 @@ mod tests {
                 .iter()
                 .map(|option| option[0].as_str().unwrap())
                 .collect();
-            // Not the machine's capabilities: the golden file is the same on every system.
             assert_eq!(values, ["paste", "paste_and_send", "review"]);
         }
     }
@@ -1843,6 +1915,7 @@ mod tests {
         );
     }
 
+    /// Decision record: `docs/adr/0097-settings-contract-of-features.md`.
     #[test]
     fn the_review_hotkey_row_shows_only_in_review_and_is_declared_everywhere() {
         let page = DictationFeature::default().ui().settings_page().unwrap();
@@ -1904,7 +1977,6 @@ mod tests {
             .iter()
             .map(|option| option[0].as_str().unwrap())
             .collect();
-        // Not the machine's capabilities: the golden file is the same on every system.
         assert_eq!(values, ["paste", "paste_and_send", "new_dictation"]);
         let rows = |capabilities: &Capabilities| {
             page.offered(&settings_with(AfterStop::Review), capabilities)
@@ -2247,5 +2319,216 @@ mod tests {
                 .collect::<std::collections::BTreeSet<_>>(),
             declared
         );
+    }
+
+    #[derive(Default)]
+    struct Sent(Vec<Command>);
+
+    impl Global for Sent {}
+
+    #[gpui::test]
+    fn a_double_click_deletes_one_model(cx: &mut gpui::TestAppContext) {
+        const FIRST: &str = "dictation-model-delete-one";
+        const SECOND: &str = "dictation-model-delete-two";
+        for (button, id) in [(FIRST, "one"), (SECOND, "two")] {
+            testing::install(rig(&format!("ui-models-{id}")), cx);
+            cx.update(|cx| {
+                cx.set_global(Sent::default());
+                cx.set_global(host::Host {
+                    ask: |command, cx| {
+                        cx.global_mut::<Sent>().0.push(command);
+                        Ok(json!({}))
+                    },
+                    ..quiet_host()
+                });
+            });
+            let list = |cx: &mut App| {
+                let gone = |id: &str| cx.global::<Sent>().0.iter().any(|c| c.args["id"] == id);
+                let left = ["one", "two", "six"].into_iter().filter(|id| !gone(id));
+                let left: Vec<_> = left.collect();
+                let model = cx.global::<DictationUi>().0.clone();
+                model.update(cx, |model, _| model.downloaded = left);
+            };
+            cx.update(list);
+            let (_, cx) = cx.add_window_view(|_, _| testing::Page::new(other_models));
+            let at = testing::middle(button, cx);
+            for click_count in [1, 2] {
+                testing::click_at(at, click_count, cx);
+                cx.run_until_parked();
+                cx.update(|_, cx| list(cx));
+            }
+            let sent = cx.update(|_, cx| std::mem::take(&mut cx.global_mut::<Sent>().0));
+            assert_eq!(sent, [Command::new(MODEL_DELETE, json!({ "id": id }))]);
+        }
+    }
+
+    #[gpui::test]
+    fn a_double_click_on_the_advised_model_chooses_it_once(cx: &mut gpui::TestAppContext) {
+        testing::install(rig("ui-model-advice"), cx);
+        cx.update(|cx| {
+            cx.set_global(Sent::default());
+            cx.set_global(host::Host {
+                store: |name, value, cx| {
+                    let stored = Command::new(name, value);
+                    cx.global_mut::<Sent>().0.push(stored);
+                },
+                ..quiet_host()
+            });
+        });
+        let advice = Advice::Switch {
+            id: SMALL_Q5,
+            light: true,
+        };
+        let Control::Custom { draw, .. } = model_state_row(Some(advice)).control else {
+            panic!("the row draws itself");
+        };
+        let (_, cx) = cx.add_window_view(|_, _| {
+            testing::Page::new(move |window, cx| draw(&RenderOptions::new(), window, cx))
+        });
+        let chosen = [Command::new("dictation.model", json!(SMALL_Q5))];
+        for (click_count, acts) in [(2, false), (3, false), (1, true), (2, false), (3, false)] {
+            let at = testing::middle("dictation-model-advice", cx);
+            testing::click_at(at, click_count, cx);
+            let stored = cx.update(|_, cx| std::mem::take(&mut cx.global_mut::<Sent>().0));
+            let expected = if acts { &chosen[..] } else { &[] };
+            assert_eq!(stored, expected, "click {click_count}");
+        }
+    }
+
+    /// The service has the model chosen that the page lists as another one, until its settings
+    /// follow.
+    #[gpui::test]
+    fn a_refused_delete_of_a_model_says_why_under_the_list(cx: &mut gpui::TestAppContext) {
+        const TRASH: &str = "dictation-model-delete-small-q5_1";
+        const REFUSED: &str = "dictation-model-delete-refused";
+        let rig = rig("ui-model-refused");
+        rig.install();
+        let shared = testing::install(rig, cx);
+        wait_for("the model", || {
+            shared.read_snapshot(|s| s.downloaded.contains(&SMALL_Q5)) == Some(true)
+        });
+        testing::follow(&shared, cx);
+        cx.update(|cx| {
+            let mut page = Settings::default();
+            page.set_key(ID, "model", TURBO_Q5);
+            cx.set_global(TestSettings(page));
+        });
+        let (_, cx) = cx.add_window_view(|_, _| testing::Page::new(other_models));
+        for _ in 0..2 {
+            let gate = testing::hold(&shared);
+            testing::click(TRASH, cx);
+            assert!(cx.debug_bounds(REFUSED).is_none(), "no answer yet");
+            let waiting = testing::fill(TRASH, cx);
+            testing::click(TRASH, cx);
+            drop(gate);
+            cx.run_until_parked();
+            testing::draw(cx);
+            let reason = cx.debug_bounds(REFUSED).expect("drawn");
+            let trash = cx.debug_bounds(TRASH).expect("the model is still listed");
+            assert!(reason.top() >= trash.bottom());
+            assert_ne!(testing::fill(TRASH, cx), waiting, "looked disabled");
+        }
+        let chosen = DictationSettings {
+            model: TURBO_Q5.into(),
+            ..crate::service::testing::settings()
+        };
+        shared.set_settings(chosen);
+        testing::click(TRASH, cx);
+        cx.run_until_parked();
+        testing::draw(cx);
+        assert!(cx.debug_bounds(TRASH).is_none(), "deleted on a retry");
+        assert!(cx.debug_bounds(REFUSED).is_none());
+        assert_eq!(shared.read_snapshot(|s| s.downloaded.len()), Some(0));
+    }
+
+    struct Deleting(Entity<ModelDelete>);
+
+    impl Global for Deleting {}
+
+    /// The settings page with only the row of the other models, over the [`Deleting`] global.
+    struct ModelsPage(Axis);
+
+    impl Render for ModelsPage {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let list = |_: &RenderOptions, _: &mut Window, cx: &mut App| {
+                model_list(&cx.global::<Deleting>().0, cx)
+            };
+            let page = PageSpec {
+                id: ID,
+                label_key: key!("settings.dictation.other_models"),
+                icon: Lucide::Mic,
+                rank: 0,
+                groups: Rc::new(move |_, _| {
+                    let label = Text::Key(key!("settings.dictation.other_models"));
+                    let row = Row::new(label, Control::custom("models", list)).vertical();
+                    vec![Group::new().row(row)]
+                }),
+            };
+            let page = page.render(self.0, &Settings::default(), &Capabilities::ALL);
+            div().size_full().child(
+                gpui_component::setting::Settings::new("settings")
+                    .sidebar_width(px(200.0))
+                    .page(page),
+            )
+        }
+    }
+
+    #[gpui::test]
+    fn why_a_model_was_not_deleted_is_whole_in_its_settings_row(cx: &mut gpui::TestAppContext) {
+        const TEXT: &str = "dictation-model-delete-refused-text";
+        const ROW: &str = "custom-row-control";
+        testing::install(rig("ui-model-why"), cx);
+        let delete = cx.update(|cx| {
+            let model = cx.global::<DictationUi>().0.clone();
+            model.update(cx, |model, _| model.downloaded = vec!["one"]);
+            let delete = cx.new(|_| ModelDelete::default());
+            cx.set_global(Deleting(delete.clone()));
+            delete
+        });
+        let error = Error::Failed(Fault {
+            cause: Cause::NoPermission,
+            reason: "raw".into(),
+        });
+        let longest = toolcrab_ui::i18n::available()
+            .into_iter()
+            .map(|locale| refusal_text(locale, &error))
+            .max_by_key(|text| text.chars().count())
+            .unwrap();
+        for (width, layout, wraps) in [
+            (480.0, Axis::Vertical, true),
+            (760.0, Axis::Horizontal, true),
+            (2_000.0, Axis::Horizontal, false),
+        ] {
+            let (_, cx) = cx.add_window_view(|_, _| ModelsPage(layout));
+            cx.simulate_resize(gpui::size(px(width), px(600.0)));
+            let mut drawn = |reason: Option<&str>| {
+                let reason = reason.map(String::from);
+                cx.update(|_, cx| delete.update(cx, |delete, _| delete.refused = reason));
+                for _ in 0..2 {
+                    testing::draw(cx);
+                    cx.run_until_parked();
+                }
+                let row = cx.debug_bounds(ROW).expect(ROW);
+                let line = cx.debug_bounds(MODEL_DELETE_REFUSED);
+                (row, line, cx.debug_bounds(TEXT))
+            };
+            let (before, none, _) = drawn(None);
+            assert!(none.is_none());
+            let shown = ["Not done.", &longest].map(|text| (text, drawn(Some(text))));
+            assert_eq!(drawn(None), (before, None, None), "given back");
+            for (text, (row, line, words)) in shown {
+                let line = line.expect("the failure line");
+                let room = f32::from(before.size.width);
+                let whole = cx.update(|_, cx| failure_height(text, room, cx));
+                let at = format!("{width}: {text}");
+                assert_eq!(line.size, gpui::size(px(room), px(whole)), "{at}");
+                assert_eq!(words.expect(TEXT).size.height, line.size.height, "{at}");
+                assert!(line.right() <= px(width), "{at}");
+                assert_eq!(row.bottom(), line.bottom(), "{at}: the row holds it");
+                assert!(row.size.height >= before.size.height + px(whole), "{at}");
+                let long = text == longest;
+                assert_eq!(whole > FAILURE_LINE_HEIGHT, long && wraps, "{at}");
+            }
+        }
     }
 }

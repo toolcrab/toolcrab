@@ -2,11 +2,12 @@
 //! words before the phrase stay text.
 //! Pure; rules over the decoded text, in every language at once. The phrases ship in
 //! `phrases.tsv`, one `lang<TAB>command<TAB>phrase` per line, each phrase spelled as the speech
-//! model was seen to write it (compared in `normalize` form); a language's first phrase of a
-//! command is its main one. The user's own phrases (`UserPhrase`) and own commands
-//! (`OwnCommand`) take part like these; one phrase says one thing across all of them.
+//! model was seen to write it (compared in [`normalize`] form); a language's first phrase of a
+//! command is its main one. The user's own phrases ([`UserPhrase`]) and own commands
+//! ([`OwnCommand`]) take part like these; one phrase says one thing across all of them.
 //! A line with the key `and_paste` or `and_send` is an ending: said right after any built-in `stop`
-//! phrase of its language, never alone, it makes that stop a `StopAndPaste` or `StopAndSend`.
+//! phrase of its language, never alone, it makes that stop a [`Command::StopAndPaste`] or
+//! [`Command::StopAndSend`].
 
 use std::sync::OnceLock;
 
@@ -30,7 +31,8 @@ pub enum Command {
     NewParagraph,
     /// Takes the nearest earlier chunk that still gives text (or a break) out of the text.
     DeleteLast,
-    /// Stops the recording as `Stop` does and pastes the text, whatever `after_stop` says.
+    /// Stops the recording as `Stop` does and pastes the text, whatever
+    /// [`after_stop`](crate::DictationSettings::after_stop) says.
     StopAndPaste,
     /// Stops the recording as `Stop` does, pastes the text and sends it.
     StopAndSend,
@@ -58,8 +60,8 @@ impl Command {
         }
     }
 
-    /// How saying it stops the recording, as an own command's `Effect::Stop` would; `None`
-    /// when it does not stop.
+    /// How saying it stops the recording, as an own command's [`Effect::Stop`] would;
+    /// `None` when it does not stop.
     pub fn stops(self) -> Option<StopWith> {
         let ending = match self {
             Command::Stop => Ending::AsSet,
@@ -73,7 +75,7 @@ impl Command {
         })
     }
 
-    /// The command named `key` (`Command::key`).
+    /// The command named `key` ([`Command::key`]).
     pub fn from_key(key: &str) -> Option<Command> {
         Command::ALL.into_iter().find(|c| c.key() == key)
     }
@@ -95,13 +97,13 @@ pub struct UserPhrase {
 pub enum PhraseError {
     /// No letter or digit.
     Empty,
-    /// Longer than `MAX_PHRASE_CHARS` characters.
+    /// Longer than [`MAX_PHRASE_CHARS`] characters.
     TooLong,
-    /// One short word (`long_enough`): said in passing, it would do the command.
+    /// One short word ([`long_enough`]): said in passing, it would do the command.
     TooShort,
     /// Already says this other built-in command, by a built-in phrase or one of the user's.
     Taken(Command),
-    /// Already says the user's own command of this name (`OwnCommand::name`).
+    /// Already says the user's own command of this name ([`OwnCommand::name`]).
     TakenByOwn(String),
     /// Already says this command.
     Twice,
@@ -115,11 +117,11 @@ pub const MAX_TEXT_CHARS: usize = 2000;
 /// A voice command the user made: saying one of its phrases does its effect.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OwnCommand {
-    /// From `new_id`; never changes.
+    /// From [`new_id`]; never changes.
     pub id: String,
     /// Trimmed, each run of whitespace one space; never empty.
     pub name: String,
-    /// Each as `add` keeps a phrase; empty only after a load dropped the ones taken meanwhile.
+    /// Each as [`add`] keeps a phrase; empty only after a load dropped the ones taken meanwhile.
     pub phrases: Vec<String>,
     pub effect: Effect,
 }
@@ -131,15 +133,15 @@ pub enum Effect {
     /// Puts `text` in the dictation in place of the phrase; the recording goes on. Trimmed,
     /// never empty; line breaks inside are kept.
     Insert { text: String },
-    /// Stops the recording as `Command::Stop` does, then ends this dictation as it says.
+    /// Stops the recording as [`Command::Stop`] does, then ends this dictation as it says.
     Stop(StopWith),
 }
 
-/// How a dictation stopped by an own command ends; the default is the built-in Stop.
+/// How a stopped dictation ends; the default is the built-in Stop.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StopWith {
-    /// A text action (`actions::Action::id`) run after the automatic ones, once; skipped as
-    /// they are when it is not there any more or cannot run.
+    /// A text action ([`Action::id`](crate::Action::id)) run after the automatic ones, once;
+    /// skipped as they are when it is not there any more or cannot run.
     #[serde(default)]
     pub action: Option<String>,
     #[serde(default)]
@@ -169,11 +171,11 @@ impl StopWith {
     }
 }
 
-/// The ending of a dictation stopped by an own command.
+/// The ending of a stopped dictation.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Ending {
-    /// As the setting `after_stop` says.
+    /// As the setting [`after_stop`](crate::DictationSettings::after_stop) says.
     #[default]
     AsSet,
     Review,
@@ -219,7 +221,7 @@ impl Ending {
 pub enum CommandError {
     /// The name is nothing but whitespace.
     EmptyName,
-    /// Longer than `MAX_NAME_CHARS`.
+    /// Longer than [`MAX_NAME_CHARS`].
     NameTooLong,
     /// No phrase given.
     NoPhrase,
@@ -227,7 +229,7 @@ pub enum CommandError {
     Phrase(String, PhraseError),
     /// The text to insert is nothing but whitespace.
     EmptyText,
-    /// Longer than `MAX_TEXT_CHARS`.
+    /// Longer than [`MAX_TEXT_CHARS`].
     TextTooLong,
     /// No own command has this id.
     Unknown(String),
@@ -288,12 +290,12 @@ type ByCommand = Vec<(Command, Vec<&'static str>)>;
 struct Table {
     /// The lines that are a phrase on their own; the endings are only in `joined`.
     lines: Vec<Line>,
-    /// Each line's phrase in `normalize` form.
+    /// Each line's phrase in [`normalize`] form.
     keys: Vec<String>,
-    /// Each stop phrase of a language followed by each of its endings, in `normalize` form,
+    /// Each stop phrase of a language followed by each of its endings, in [`normalize`] form,
     /// with the command the ending says; none that is in `keys` or twice.
     joined: Vec<(Command, String)>,
-    /// Each language in the file's order with its commands in `Command` order.
+    /// Each language in the file's order with its commands in [`Command`] order.
     by_lang: Vec<(&'static str, ByCommand)>,
 }
 
@@ -349,7 +351,7 @@ fn table() -> &'static Table {
     })
 }
 
-/// The phrases of language `lang` by command, in `Command` order; empty for a language
+/// The phrases of language `lang` by command, in [`Command`] order; empty for a language
 /// without phrases.
 pub fn phrases(lang: &str) -> Phrases {
     table()
@@ -363,14 +365,14 @@ pub fn phrases(lang: &str) -> Phrases {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Does<'a> {
     Command(Command),
-    /// An own command's `Effect::Insert`: its text.
+    /// An own command's [`Effect::Insert`]: its text.
     Insert(&'a str),
-    /// An own command's `Effect::Stop`.
+    /// An own command's [`Effect::Stop`].
     Stop(&'a StopWith),
 }
 
 impl Does<'_> {
-    /// How the recording stops when it does (`Command::stops`).
+    /// How the recording stops when it does ([`Command::stops`]).
     pub fn stops(self) -> Option<StopWith> {
         match self {
             Does::Command(command) => command.stops(),
@@ -393,9 +395,9 @@ pub struct Said<'a> {
 }
 
 /// The command whose phrase, built in in any language, one of `own` or of `commands`, ends
-/// `text`, ignoring case, punctuation, spacing and the usual spelling variants (`normalize`);
+/// `text`, ignoring case, punctuation, spacing and the usual spelling variants ([`normalize`]);
 /// the phrase that covers the most text wins. When none ends it exactly, one whose words the
-/// text's last words are near (`said`). `None` when no phrase ends the text, a phrase at its
+/// text's last words are near ([`said`]). `None` when no phrase ends the text, a phrase at its
 /// start or in its middle included.
 pub fn command<'a>(
     text: &'a str,
@@ -451,7 +453,7 @@ enum Sayer<'a> {
     Own(&'a str),
 }
 
-/// Who says phrase `key` (`normalize` form) already: built in, in `own` or in `commands`.
+/// Who says phrase `key` ([`normalize`] form) already: built in, in `own` or in `commands`.
 fn meaning<'a>(key: &str, own: &[UserPhrase], commands: &'a [OwnCommand]) -> Option<Sayer<'a>> {
     let table = table();
     let builtin = table
@@ -510,6 +512,8 @@ fn check(
 
 /// Adds `phrase` for `command` at the end of `own`, or why it is refused (also when one of
 /// `commands` says it); the entry.
+///
+/// Decision record: `docs/adr/0082-dictation-user-lists.md`.
 pub fn add(
     own: &mut Vec<UserPhrase>,
     commands: &[OwnCommand],
@@ -571,7 +575,7 @@ fn made(
     Ok(all.pop().expect("pushed above"))
 }
 
-/// Adds own command `id` (free, from `new_id`) at the end of `commands`; the command.
+/// Adds own command `id` (free, from [`new_id`]) at the end of `commands`; the command.
 pub fn command_add(
     commands: &mut Vec<OwnCommand>,
     own: &[UserPhrase],
@@ -585,7 +589,7 @@ pub fn command_add(
     Ok(made)
 }
 
-/// Changes what is given of own command `id` in place, checked as `command_add` checks; the
+/// Changes what is given of own command `id` in place, checked as [`command_add`] checks; the
 /// command as it is now.
 pub fn command_update(
     commands: &mut [OwnCommand],
@@ -619,7 +623,7 @@ pub fn command_remove(commands: &mut Vec<OwnCommand>, id: &str) -> Option<OwnCom
 }
 
 /// `saved` as loaded beside `own`: each command keeps its name and effect and only the phrases
-/// `check` takes beside `own` and the commands before it, so a phrase taken meanwhile (a new
+/// [`check`] takes beside `own` and the commands before it, so a phrase taken meanwhile (a new
 /// built-in one, a file edited by hand) goes and the command stays. Repeated ids go.
 pub fn loaded(saved: Vec<OwnCommand>, own: &[UserPhrase]) -> Vec<OwnCommand> {
     let mut out: Vec<OwnCommand> = Vec::new();
@@ -639,7 +643,7 @@ pub fn loaded(saved: Vec<OwnCommand>, own: &[UserPhrase]) -> Vec<OwnCommand> {
     out
 }
 
-/// Removes the phrase of `command` that is `phrase` in `normalize` form; the one removed.
+/// Removes the phrase of `command` that is `phrase` in [`normalize`] form; the one removed.
 pub fn remove(own: &mut Vec<UserPhrase>, command: Command, phrase: &str) -> Option<UserPhrase> {
     let key = normalize(phrase);
     let i = own
@@ -648,12 +652,12 @@ pub fn remove(own: &mut Vec<UserPhrase>, command: Command, phrase: &str) -> Opti
     Some(own.remove(i))
 }
 
-/// `command` over `phrases`, each in `normalize` form. A phrase in a script written without
+/// [`command`] over `phrases`, each in [`normalize`] form. A phrase in a script written without
 /// spaces (Chinese, Japanese, Thai, …) ends the text when its letters end the text's letters,
 /// spaces ignored, unless a letter of a spaced script is glued right before it; any other
-/// phrase must end the text on whole words, equal or, when no phrase is, near (`near_words`):
+/// phrase must end the text on whole words, equal or, when no phrase is, near ([`near_words`]):
 /// the fewest edits win, then the most words, and a tie of two meanings says nothing. A phrase
-/// marked `true` may end on its last word declined (`near_words`).
+/// marked `true` may end on its last word declined ([`near_words`]).
 fn said<'t, 'p>(
     text: &'t str,
     phrases: impl Iterator<Item = (Does<'t>, &'p str, bool)>,
@@ -720,15 +724,15 @@ fn said<'t, 'p>(
     })
 }
 
-/// The most edits in all (`near_words`) at which a text's last words still say a phrase.
+/// The most edits in all ([`near_words`]) at which a text's last words still say a phrase.
 const NEAR_EDITS: usize = 2;
 
-/// The edits between `tail`, a text's last words, and `phrase`, both in `normalize` form, when
+/// The edits between `tail`, a text's last words, and `phrase`, both in [`normalize`] form, when
 /// the tail says the phrase: `Some(0)` when they are equal; else, for a phrase of three words or
 /// more and as many words in the tail, the first and last words equal and each one between with
 /// the first letter of the phrase's word and at most 1 edit from a word of 5 to 8 letters, 2 from
-/// a longer one, none from a shorter one, and `NEAR_EDITS` in all. When `declines`, also
-/// `Some(1)` for a tail equal but for the last word in another form (`declined`) after a first
+/// a longer one, none from a shorter one, and [`NEAR_EDITS`] in all. When `declines`, also
+/// `Some(1)` for a tail equal but for the last word in another form ([`declined`]) after a first
 /// word of 5 letters or more, so that a short `стоп` in «кнопка стоп записи» stays a name.
 /// `None` when it does not.
 fn near_words(tail: &[&str], phrase: &[&str], declines: bool) -> Option<usize> {
@@ -768,7 +772,7 @@ fn near_words(tail: &[&str], phrase: &[&str], declines: bool) -> Option<usize> {
 }
 
 /// `got` is `wanted`, a word of 5 letters or more, with another case or number ending: its last
-/// letter, an `ENDING_LETTERS` one, replaced by another or dropped, or one more such letter after
+/// letter, an [`ENDING_LETTERS`] one, replaced by another or dropped, or one more such letter after
 /// it: `записи`, `запис` or `записью` for `запись`, `записи` for `запис`; never `запит`.
 fn declined(got: &str, wanted: &str) -> bool {
     let got: Vec<char> = got.chars().collect();
@@ -788,7 +792,7 @@ fn declined(got: &str, wanted: &str) -> bool {
         }
 }
 
-/// The vowels and soft sign that end the case and number forms of the `DECLINING` languages.
+/// The vowels and soft sign that end the case and number forms of the [`DECLINING`] languages.
 const ENDING_LETTERS: &str = "аяоеєиіїуюыэьaąäāeęėēěiįīoóôuųūúůyýáéí";
 
 /// The words of `units`: each word's first unit and its letters.
@@ -803,7 +807,8 @@ fn words(units: &[Unit]) -> Vec<(usize, String)> {
     words
 }
 
-/// `text` (whose `units` they are) cut before unit `first`: `Said::before` and `Said::phrase`.
+/// `text` (whose `units` they are) cut before unit `first`: [`Said::before`] and
+/// [`Said::phrase`].
 fn split<'t>(text: &'t str, units: &[Unit], first: usize) -> (&'t str, &'t str) {
     let at = units[first].at;
     let before = if first == 0 {
@@ -841,14 +846,14 @@ fn split<'t>(text: &'t str, units: &[Unit], first: usize) -> (&'t str, &'t str) 
     (before, &text[at..])
 }
 
-/// The largest share of differing letters (`close_tail`) at which a tail of several words
+/// The largest share of differing letters ([`close_tail`]) at which a tail of several words
 /// still counts as the phrase.
 const CLOSE_SHARE: f32 = 0.34;
 
-/// `text` split as `Said::before` and `Said::phrase` when its last words are close to
-/// `phrase`, a phrase the live draft already heard (`command`) that the final decode of the
+/// `text` split as [`Said::before`] and [`Said::phrase`] when its last words are close to
+/// `phrase`, a phrase the live draft already heard ([`command`]) that the final decode of the
 /// same audio wrote a little differently: over the last N words, N±1 (N: the phrase's
-/// words), compared in `normalize` form, either at most `CLOSE_SHARE` of the joined letters
+/// words), compared in [`normalize`] form, either at most [`CLOSE_SHARE`] of the joined letters
 /// differ or, for three words or more, all but one of the N words are the same. A phrase of
 /// one word may differ by one letter only. `None` when no tail is close enough, and for
 /// phrases in scripts written without spaces, so that no words are cut on a weak match.
@@ -900,7 +905,7 @@ fn edit_distance(a: &[char], b: &[char]) -> usize {
 }
 
 /// `text` in the form phrases are stored and compared in: its letters and digits, each with
-/// the marks after it, in NFC, lowercase and folded (`fold`); words joined by one space, no
+/// the marks after it, in NFC, lowercase and folded ([`fold`]); words joined by one space, no
 /// space between two letters of scripts written without spaces.
 pub fn normalize(text: &str) -> String {
     let mut out = String::new();
@@ -919,7 +924,7 @@ pub fn normalize(text: &str) -> String {
 struct Unit {
     /// The byte offset of the letter in the text.
     at: usize,
-    /// Normalised: NFC, lowercase, `fold`; never empty.
+    /// Normalised: NFC, lowercase, [`fold`]; never empty.
     text: String,
     /// Nothing but marks or folded-away letters between it and the unit before.
     glued: bool,
@@ -1076,7 +1081,6 @@ mod tests {
                 assert_eq!(first, l.command, "two commands: {key}");
                 assert!(long_enough(&key), "a single short word: {key}");
             }
-            // Endings follow a language's commands: and_paste, then and_send.
             let index = if l.ending {
                 let paste = l.command == Command::StopAndPaste;
                 Command::ALL.len() + usize::from(!paste)

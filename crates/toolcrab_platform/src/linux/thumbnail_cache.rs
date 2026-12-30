@@ -231,7 +231,6 @@ mod tests {
 
     #[test]
     fn md5_pads_right_at_the_block_boundaries() {
-        // 55 bytes fit the length in one block, 56 need a second; 64 fill a block exactly.
         for (length, digest) in [
             (55, "ef1772b6dff9a122358552954ad0df65"),
             (56, "3b0c8ac703f828b04c6c197006d17218"),
@@ -259,7 +258,7 @@ mod tests {
         assert_eq!(cache_name(""), "d41d8cd98f00b204e9800998ecf8427e.png");
     }
 
-    // XDG and Linux paths are Unix paths: `/…` is absolute and `/`-joined only there.
+    /// Decision record: `docs/adr/0019-unix-only-path-tests.md`.
     #[cfg(unix)]
     #[test]
     fn the_uri_is_escaped_as_glib_escapes_a_path() {
@@ -292,7 +291,7 @@ mod tests {
         assert_eq!(thumbnail_uri(path).unwrap(), "file:///data/caf%E9%7F");
     }
 
-    // XDG and Linux paths are Unix paths: `/…` is absolute and `/`-joined only there.
+    /// Decision record: `docs/adr/0019-unix-only-path-tests.md`.
     #[cfg(unix)]
     #[test]
     fn the_cache_root_follows_xdg_and_ignores_relative_values() {

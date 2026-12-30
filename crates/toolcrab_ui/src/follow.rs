@@ -30,7 +30,7 @@ pub fn changes() -> (OnChange, Changes) {
 
 impl Changes {
     /// Runs `update` on `model` for each change: at once after a quiet time, else once the
-    /// `UPDATE_GAP` since the last update is over, once for every change reported meanwhile.
+    /// [`UPDATE_GAP`] since the last update is over, once for every change reported meanwhile.
     /// `update` takes the service's state and says whether it changed; only then is the model
     /// notified. Ends once the model is gone or the service dropped its callback (replaced it).
     pub fn follow<T: 'static>(

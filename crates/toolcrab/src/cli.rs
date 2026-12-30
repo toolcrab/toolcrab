@@ -1,5 +1,5 @@
 //! CLI client mode: `toolcrab <feature> <command> [positional...] [--key value] [--flag]`.
-//! It asks the running app for its command specs, builds a `Command` from argv with them,
+//! It asks the running app for its command specs, builds a [`Command`] from argv with them,
 //! sends it over the socket and prints the result. It never starts GPUI.
 //!
 //! Rules (all derived from the specs, nothing per command):
@@ -13,13 +13,16 @@
 //! Exit codes: 0 ok, 1 command error, 2 usage error, 3 app not running.
 
 use std::fs;
-use std::io::{self, Write};
+use std::io::{self, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value};
 use toolcrab_core::{COMMANDS_COMMAND, Command, CommandSpec};
 
+use crate::agents::detect::{self, Detection};
+use crate::agents::{Os, RealSystem, connect, status_bridge};
 use crate::settings_commands::CAPABILITIES;
+use crate::uninstall::{self, Stopped};
 use toolcrab_ipc::{Endpoint, NotRunning, Request, Response};
 
 pub const EXIT_OK: i32 = 0;
@@ -36,10 +39,10 @@ pub const BACKGROUND: &str = "--background";
 pub enum Start {
     /// Opens the main window, or asks the running app to.
     Window,
-    /// `BACKGROUND`: opens no window.
+    /// [`BACKGROUND`]: opens no window.
     Background,
-    /// `service::AFTER_UPDATE_ARG`, the new version started by the old one: like `Window`,
-    /// after waiting for the old instance to quit (`ipc::start_when_free`).
+    /// [`toolcrab_update::service::AFTER_UPDATE_ARG`], the new version started by the old one: like
+    /// `Window`, after waiting for the old instance to quit ([`crate::ipc::start_when_free`]).
     AfterUpdate,
 }
 
@@ -77,6 +80,9 @@ pub fn run(args: &[String]) -> i32 {
     if let Some(call) = disconnect_agents_call(args) {
         return run_local(call.map(|()| false), |_| disconnect_agents());
     }
+    if let Some(call) = uninstall::call(args) {
+        return run_local(call, uninstall_here);
+    }
     let endpoint = match crate::ipc::endpoint() {
         Ok(endpoint) => endpoint,
         Err(error) => {
@@ -86,7 +92,6 @@ pub fn run(args: &[String]) -> i32 {
     };
     let specs = fetch_specs(&endpoint);
     if let Some(topic) = help_topic(args) {
-        // Help works without the app; it then explains how to get the command list.
         return print_help(&topic, specs.as_deref().ok());
     }
     let specs = match specs {
@@ -115,10 +120,10 @@ pub fn run(args: &[String]) -> i32 {
     }
 }
 
-/// Runs a call answered without the app (`local_call`) with its flag, or explains its misuse.
-fn run_local(call: Result<bool, String>, run: fn(bool) -> i32) -> i32 {
+/// Runs a call answered without the app with its flags, or explains its misuse.
+fn run_local<Flags>(call: Result<Flags, String>, run: fn(Flags) -> i32) -> i32 {
     match call {
-        Ok(flag) => run(flag),
+        Ok(flags) => run(flags),
         Err(message) => {
             eprintln!("toolcrab: {message}");
             EXIT_USAGE
@@ -126,12 +131,12 @@ fn run_local(call: Result<bool, String>, run: fn(bool) -> i32) -> i32 {
     }
 }
 
-/// Runs one command; an error answer becomes a `Failure` with its exit code.
+/// Runs one command; an error answer becomes a [`Failure`] with its exit code.
 fn run_one(endpoint: &Endpoint, command: &Command) -> Result<Value, Failure> {
     answer_of(send(endpoint, command)?)
 }
 
-/// The result of an answer; an error answer becomes a `Failure` with its exit code.
+/// The result of an answer; an error answer becomes a [`Failure`] with its exit code.
 fn answer_of(response: Response) -> Result<Value, Failure> {
     match response {
         Response {
@@ -161,7 +166,6 @@ struct Failure {
     message: String,
 }
 
-/// Sends a command to the app.
 fn send(endpoint: &Endpoint, command: &Command) -> Result<Response, Failure> {
     toolcrab_ipc::send(endpoint, &Request::new(&command.name, command.args.clone())).map_err(
         |error| {
@@ -207,7 +211,7 @@ pub fn version_call(args: &[String]) -> bool {
     matches!(args, [flag] if flag == "--version" || flag == "-V")
 }
 
-/// The answer to `version_call`: `toolcrab <version>` and a newline.
+/// The answer to [`version_call`]: `toolcrab <version>` and a newline.
 pub fn version_text() -> String {
     format!("toolcrab {}\n", env!("CARGO_PKG_VERSION"))
 }
@@ -239,11 +243,60 @@ pub fn disconnect_agents_call(args: &[String]) -> Option<Result<(), String>> {
 
 const DISCONNECT_AGENTS: &str = "disconnect-agents";
 
-/// Takes this copy of Toolcrab out of every agent on this computer (`connect::disconnect_all`:
-/// another copy's entries stay) and puts Claude Code's own status line back; the Windows
-/// uninstaller runs it. One line per agent (`disconnect_report`); exit 1 when one failed.
+/// Takes this copy of Toolcrab out of every agent on this computer
+/// ([`crate::agents::connect::disconnect_all`]: another copy's entries stay) and puts Claude Code's
+/// own status line back. One line per agent ([`disconnect_report`]); exit 1 when one failed.
 fn disconnect_agents() -> i32 {
-    use crate::agents::{Os, RealSystem, connect, detect, status_bridge};
+    with_agents(|os, detections, cli, saved| {
+        let results = connect::disconnect_all(os, &RealSystem, detections, cli, saved);
+        disconnect_report(&results, &mut io::stdout(), &mut io::stderr())
+    })
+}
+
+/// Runs `toolcrab uninstall`: [`uninstall::dry_run`] or [`uninstall::remove`], once
+/// [`uninstall::may_start`] agrees.
+fn uninstall_here(flags: uninstall::Flags) -> i32 {
+    let (scope, terminal) = (flags.scope, io::stdin().is_terminal());
+    let (os, uid) = (Os::CURRENT, toolcrab_platform::current_uid());
+    let allowed = uninstall::may_start(
+        flags,
+        os,
+        uid,
+        terminal,
+        &mut io::stdin().lock(),
+        &mut io::stderr(),
+    );
+    if let Err(Stopped { exit, why }) = allowed {
+        eprintln!("toolcrab: {why}");
+        return exit;
+    }
+    let endpoint = match crate::ipc::endpoint() {
+        Ok(endpoint) => endpoint,
+        Err(error) => {
+            eprintln!("toolcrab: {error:#}");
+            return EXIT_COMMAND_ERROR;
+        }
+    };
+    with_agents(|os, detections, cli, saved| {
+        let mut real = uninstall::Real {
+            os,
+            system: &RealSystem,
+            detections,
+            cli,
+            saved,
+            outside: &uninstall::Here { endpoint },
+        };
+        if flags.dry_run {
+            uninstall::dry_run(scope, &real, &mut io::stdout())
+        } else {
+            uninstall::remove(scope, &mut real, &mut io::stdout(), &mut io::stderr())
+        }
+    })
+}
+
+/// Runs `run` with this system, the agents found on it, this program's path and the file that keeps
+/// the user's status line ([`status_bridge::SAVED_FILE`]).
+fn with_agents(run: impl FnOnce(Os, &[Detection], &Path, &Path) -> i32) -> i32 {
     let os = Os::CURRENT;
     let saved = match toolcrab_platform::app_dirs() {
         Ok(dirs) => dirs.data.join(status_bridge::SAVED_FILE),
@@ -253,14 +306,11 @@ fn disconnect_agents() -> i32 {
         }
     };
     let cli = Path::new(crate::settings_window::agents_page::cli_path());
-    let detections = detect::detect(os, &RealSystem);
-    let results = connect::disconnect_all(os, &RealSystem, &detections, cli, &saved);
-    disconnect_report(&results, &mut io::stdout(), &mut io::stderr())
+    run(os, &detect::detect(os, &RealSystem), cli, &saved)
 }
 
 /// Writes one line per agent of `results`: `<agent>: disconnected` or `not installed` to `out`,
-/// `<agent>: <why>` to `err` for a failure, which the Windows uninstaller shows. `EXIT_COMMAND_ERROR`
-/// when one failed, else `EXIT_OK`.
+/// `<agent>: <why>` to `err` for a failure. [`EXIT_COMMAND_ERROR`] when one failed, else [`EXIT_OK`].
 fn disconnect_report(
     results: &[(
         crate::agents::AgentId,
@@ -281,7 +331,7 @@ fn disconnect_report(
                 writeln!(
                     err,
                     "{name}: {}",
-                    crate::settings_window::agent_rows::error_text(error)
+                    crate::settings_window::agent_rows::error_text(*id, error)
                 )
             }
         };
@@ -319,7 +369,7 @@ pub fn help_topic(args: &[String]) -> Option<Vec<String>> {
     )
 }
 
-/// Builds the `Command` for `args` using the specs. When no spec has the name (unknown or
+/// Builds the [`Command`] for `args` using the specs. When no spec has the name (unknown or
 /// disabled feature, unknown command), the command is sent without arguments so the app can
 /// say exactly what is wrong.
 pub fn parse(args: &[String], specs: &[CommandSpec]) -> Result<Invocation, String> {
@@ -419,8 +469,6 @@ fn command_name<'a>(
     }
     let known = |name: &str| specs.iter().any(|spec| spec.name == name);
     let set = format!("{first}.set");
-    // Only an on / off switch (`set` whose first positional value is a boolean) takes the
-    // short form; `audio set` (an app and a volume) does not.
     let switch = specs
         .iter()
         .find(|spec| spec.name == set)
@@ -437,7 +485,6 @@ fn command_name<'a>(
             if !known(&name) && switch {
                 return Ok((set, &args[1..]));
             }
-            // `toolcrab audio output <device>` means `audio.set_output`.
             let setter = format!("{first}.set_{word}");
             if !known(&name) && known(&setter) {
                 return Ok((setter, &args[2..]));
@@ -445,7 +492,6 @@ fn command_name<'a>(
             Ok((name, &args[2..]))
         }
         _ if switch => Ok((set, &args[1..])),
-        // A feature with a `status` (or else `list`) command shows it when no command is named.
         _ if known(&format!("{first}.status")) => Ok((format!("{first}.status"), &args[1..])),
         _ if known(&format!("{first}.list")) => Ok((format!("{first}.list"), &args[1..])),
         _ => Err(format!(
@@ -556,10 +602,10 @@ fn write_out(result: &Value, out: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Human-readable result: a `text` field as is, lists one line per item (well-known fields
-/// `index`, `type`, `pinned`, `playing`, `name`, `value`, `preview`; an equalizer preset with its
-/// kind and who uses it), other objects as `key: value` lines in the app's field order
-/// (serde_json keeps insertion order in this build: gpui enables `preserve_order`).
+/// Human-readable result: a `text` field as is, lists one line per item (its well-known
+/// fields only; an item with none of them as JSON), other objects as `key: value` lines in the
+/// app's field order (serde_json keeps insertion order in this build: gpui enables
+/// `preserve_order`).
 pub fn render(result: &Value) -> String {
     match result {
         Value::String(text) => text.clone(),
@@ -590,7 +636,7 @@ pub fn render(result: &Value) -> String {
     }
 }
 
-/// `"written": false` of a preset command in plain words.
+/// `"written": false` of a command in plain words.
 const NOT_WRITTEN: &str =
     "The change could not be saved to disk, so a restart of Toolcrab may undo it.";
 
@@ -698,7 +744,7 @@ fn print_help(topic: &[String], specs: Option<&[CommandSpec]>) -> i32 {
     print_text(&text).err().unwrap_or(EXIT_OK)
 }
 
-/// The general usage; `{tray}` is where the tray icon sits, as `usage` writes it.
+/// The general usage; `{tray}` is where the tray icon sits, as [`usage`] writes it.
 const USAGE: &str = "\
 Toolcrab: {tray} utilities with a command interface for scripts and agents.
 
@@ -715,6 +761,17 @@ Usage:
   toolcrab report [--print]                 print the last error's details, open an issue form
                                             (--print: show the report and the link)
   toolcrab disconnect-agents                take Toolcrab out of every agent, without the app
+  toolcrab uninstall [--integrations-only] [--dry-run] [--yes]
+                                            take Toolcrab off this computer: out of every
+                                            agent (Claude Code's status line goes also when
+                                            your own cannot be put back), quit it, remove its
+                                            entries in the system, its downloaded models and
+                                            updates and, if it is a Mac app or an AppImage,
+                                            the program; your settings, history and
+                                            recordings stay
+                                            (--integrations-only: only out of the agents, the
+                                            app runs on; --dry-run: only show what would be
+                                            done; --yes: do not ask)
   toolcrab --version                        the version (also -V), without the app
   toolcrab <feature> --help                 commands of one feature
   toolcrab <feature> <command> --help       parameters of one command
@@ -1794,8 +1851,9 @@ mod tests {
     #[test]
     fn disconnect_agents_exits_1_only_when_an_agent_failed_and_names_it_on_stderr() {
         use crate::agents::AgentId;
-        use crate::agents::config_file::FileError;
+        use crate::agents::config_file::{FileError, Unwritten};
         use crate::agents::connect::Error;
+        use toolcrab_core::fault::{Cause, Fault};
         let report = |results: &[(AgentId, Result<(), Error>)]| {
             let (mut out, mut err) = (Vec::new(), Vec::new());
             let code = disconnect_report(results, &mut out, &mut err);
@@ -1816,7 +1874,10 @@ mod tests {
         );
         let unwritable = Error::File(FileError::Unwritable {
             path: PathBuf::from("/home/me/.claude/settings.json"),
-            reason: "read-only".into(),
+            why: Unwritten::Failed(Fault {
+                cause: Cause::DiskFull,
+                reason: "No space left on device (os error 28)".into(),
+            }),
         });
         let (code, out, err) = report(&[
             (AgentId::ClaudeCode, Err(unwritable)),
@@ -1827,14 +1888,40 @@ mod tests {
         assert_eq!(out, "Codex: disconnected\n");
         let lines: Vec<&str> = err.lines().collect();
         assert_eq!(lines.len(), 2, "{err}");
-        assert!(lines[0].starts_with("Claude Code: "), "{err}");
-        assert!(lines[0].contains("settings.json"), "{err}");
+        assert_eq!(
+            lines[0],
+            "Claude Code: Cannot write /home/me/.claude/settings.json: No space left on device \
+             (os error 28). Check its permissions."
+        );
         assert!(lines[1].starts_with("Claude Desktop: "), "{err}");
         assert_eq!(
             report(&[(AgentId::Hermes, Err(Error::CliUnknown))]).0,
             EXIT_COMMAND_ERROR,
             "one failure is enough"
         );
+    }
+
+    #[test]
+    fn uninstall_runs_here_and_wrong_use_exits_2_before_anything_is_looked_at() {
+        assert!(
+            USAGE.contains("toolcrab uninstall [--integrations-only] [--dry-run] [--yes]"),
+            "in the usage"
+        );
+        let usage = USAGE.split_whitespace().collect::<Vec<_>>().join(" ");
+        for told in [
+            "its downloaded models and updates",
+            "your settings, history and recordings stay",
+        ] {
+            assert!(usage.contains(told), "the usage says: {told}");
+        }
+        assert_eq!(app_start(&args(&["uninstall"])), None);
+        for wrong in [
+            &["uninstall", "--bogus"][..],
+            &["uninstall", "--integrations-only", "--yes", "--bogus"],
+            &["uninstall", "--integrations-only", "--dry-run", "--bogus"],
+        ] {
+            assert_eq!(run(&args(wrong)), EXIT_USAGE, "{wrong:?}");
+        }
     }
 
     #[test]
@@ -1919,7 +2006,6 @@ mod tests {
 
     #[test]
     fn the_version_flags_exit_ok_without_the_app() {
-        // Any path that reaches the app ends with the usage or the not-running code.
         assert_eq!(run(&args(&["--version"])), EXIT_OK);
         assert_eq!(run(&args(&["-V"])), EXIT_OK);
     }
@@ -2055,6 +2141,10 @@ mod tests {
             render(&json!({ "deleted": "Night", "master": false, "written": false })),
             "deleted: Night\nmaster: false\nThe change could not be saved to disk, so a restart \
              of Toolcrab may undo it."
+        );
+        assert_eq!(
+            render(&json!({ "removed": 3, "written": false })),
+            "removed: 3\nThe change could not be saved to disk, so a restart of Toolcrab may undo it."
         );
         assert_eq!(render(&json!({ "written": "Claude" })), "written: Claude");
     }

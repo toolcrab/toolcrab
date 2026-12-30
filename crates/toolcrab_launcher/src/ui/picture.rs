@@ -44,7 +44,7 @@ pub(super) struct PanePicture {
     pub(super) has_moved: bool,
 }
 
-/// The one picture kept for drawing, of the answer to `PanePicture::asked`.
+/// The one picture kept for drawing, of the answer to [`PanePicture::asked`].
 struct Held {
     image: Arc<Image>,
     /// None while it is decoded, and when it cannot be.

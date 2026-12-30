@@ -39,15 +39,17 @@ impl Bar {
     }
 }
 
-/// Whether the room of the strip above the list is kept for `asked`, with bars or without: no row may
-/// move when an answer comes. Among all matches the strip is a row of the list (`Row::Strip`).
+/// Whether the room of the strip above the list is kept for `asked`, with bars or without: no row
+/// may move when an answer comes. Among all matches the strip is a row of the list
+/// ([`crate::ui::logic::Row::Strip`]).
 pub fn shows_strip(asked: &Asked) -> bool {
     asked.filter == Filter::Files && asked.asks_files()
 }
 
-/// The bars for `asked` where files are listed, the newest period first and `NoDate` last. Until
-/// the answer for it is there they are those of `answer`, whatever name and choice of files it was
-/// made for: a choice leaves out rows, but no count. None when it was made for other spans.
+/// The bars for `asked` where files are listed, the newest period first and [`Period::NoDate`]
+/// last. Until the answer for it is there they are those of `answer`, whatever name and choice of
+/// files it was made for: a choice leaves out rows, but no count. None when it was made for other
+/// spans.
 pub fn bars(answer: &FileAnswer, asked: &Asked) -> Vec<Bar> {
     let results = &answer.results;
     if !asked.asks_files() || results.spans != *answer.times.spans() {
@@ -196,7 +198,6 @@ mod tests {
         assert_eq!(bars[0].height, LEAST_HEIGHT);
         assert_eq!(bars[4].height, 1.0);
         assert!(bars.windows(2).all(|two| two[0].height < two[1].height));
-        // 12 of 3000 by their share would be all but the least height.
         assert!(bars[2].height > 0.4);
 
         let ones = shown(&answer(&[(Period::Today, 1), (NOVEMBER, 1)]));

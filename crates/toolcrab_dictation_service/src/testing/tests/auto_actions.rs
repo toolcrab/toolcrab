@@ -320,6 +320,7 @@ fn paste_and_send_previews_the_result_for_two_seconds_then_sends_it() {
     }
 }
 
+/// Decision record: `docs/adr/0076-dictation-delivery.md`.
 #[test]
 fn a_send_preview_hidden_even_once_never_sends_by_itself() {
     let settings = previewed(AfterStop::PasteAndSend, &CHAIN);
@@ -345,7 +346,6 @@ fn a_send_preview_hidden_even_once_never_sends_by_itself() {
     );
     case.handle.shutdown();
 
-    // The real order: the service enters `Sending`, the panel's "hidden" comes after.
     for (name, after) in [
         ("auto-hidden-at-once", 0),
         ("auto-hidden-midway", SEND_PREVIEW_MS - 1),
@@ -437,6 +437,106 @@ fn a_hold_stops_the_countdown_and_a_paste_sends_at_once() {
     case.handle.shutdown();
 }
 
+/// A dictation under its send preview, half of its time gone, with the text "Step two.".
+fn half_previewed(name: &str) -> Case {
+    let settings = DictationSettings {
+        languages: vec!["en".into()],
+        ..previewed(AfterStop::PasteAndSend, &CHAIN)
+    };
+    let case = run(name, settings, Outcome::Done);
+    assert!(matches!(case.state(), Some(ReviewState::Sending { .. })));
+    case.tick(SEND_PREVIEW_MS / 2);
+    case
+}
+
+/// The review stays open with `text`, and nothing is pasted or sent when the preview's time is up.
+fn held_with(case: &Case, text: &str) {
+    for ms in [SEND_PREVIEW_MS, PASTE_DELAY_MS, SEND_DELAY_MS] {
+        case.tick(ms);
+    }
+    assert_eq!(case.rig.outlet.calls(), [], "nothing pasted, no Enter");
+    assert_eq!(case.state(), Some(ReviewState::Open));
+    assert_eq!(case.text(), text);
+}
+
+/// Runs `SUMMARIZE` on `id` with an answer that comes at once, and waits for it to be the text.
+fn answered_action(case: &Case, id: &str) {
+    lock(&case.rig.rewrite.answers).push_back(Answer::text("Never reviewed."));
+    case.handle
+        .action_run(id, &[SUMMARIZE.to_string()], None, None)
+        .unwrap();
+    wait_for("the answer", || {
+        find(&case.handle, id).text == "Never reviewed."
+    });
+}
+
+/// Decision record: `docs/adr/0076-dictation-delivery.md`.
+#[test]
+fn an_action_from_outside_the_panel_holds_the_send_preview() {
+    let case = half_previewed("auto-outside-action");
+    answered_action(&case, &case.id);
+    held_with(&case, "Never reviewed.");
+    case.handle.shutdown();
+}
+
+#[test]
+fn an_action_refused_after_it_saved_an_edit_holds_the_send_preview() {
+    let case = half_previewed("auto-outside-refused");
+    let chain = [crate::actions::TRANSLATE.to_string()];
+    assert_eq!(
+        case.handle
+            .action_run(&case.id, &chain, Some("Typed."), None),
+        Err(Error::NoTargetLanguage)
+    );
+    held_with(&case, "Typed.");
+    case.handle.shutdown();
+}
+
+#[test]
+fn an_undo_from_outside_the_panel_holds_the_send_preview() {
+    let case = half_previewed("auto-outside-undo");
+    case.handle.undo(&case.id).unwrap();
+    held_with(&case, "Step one.");
+    case.handle.shutdown();
+}
+
+#[test]
+fn an_edit_from_outside_the_panel_holds_the_send_preview() {
+    let case = half_previewed("auto-outside-edit");
+    assert_eq!(case.handle.edit(&case.id, "Typed."), Ok(true));
+    held_with(&case, "Typed.");
+    case.handle.shutdown();
+}
+
+#[test]
+fn a_change_of_another_dictation_leaves_the_send_preview_running() {
+    let mut case = half_previewed("auto-outside-other");
+    let other = case.id.clone();
+    case.handle.review_close(&other, None).unwrap();
+    lock(&case.rig.rewrite.answers).extend([Answer::text("Step one."), Answer::text("Step two.")]);
+    case.id = case.rig.dictate(&case.handle, &one(2));
+    wait_for("the preview", || {
+        matches!(case.state(), Some(ReviewState::Sending { .. }))
+    });
+    let previewing = case.state();
+
+    case.handle.undo(&other).unwrap();
+    assert_eq!(case.state(), previewing, "undo");
+    assert_eq!(case.handle.edit(&other, "Typed."), Ok(true));
+    assert_eq!(case.state(), previewing, "edit");
+    answered_action(&case, &other);
+    assert_eq!(case.state(), previewing, "action");
+
+    for ms in [SEND_PREVIEW_MS, PASTE_DELAY_MS, SEND_DELAY_MS] {
+        case.tick(ms);
+    }
+    assert_eq!(
+        case.rig.outlet.calls(),
+        [Out::CopyKeeping("Step two.".into()), Out::Paste, Out::Enter]
+    );
+    case.handle.shutdown();
+}
+
 #[test]
 fn by_default_the_result_is_sent_at_once_with_no_countdown() {
     let settings = with(AfterStop::PasteAndSend, &CHAIN);
@@ -517,7 +617,6 @@ fn closing_the_review_cancels_the_chain_and_pastes_nothing() {
         for after in PASTE_MODES {
             let name = format!("auto-close-{after:?}-{cancel_first}");
             let case = waiting(&name, with(after, &CHAIN));
-            // The panel's close sends a cancel first (`close_commands`); a command may not.
             if cancel_first {
                 assert!(case.handle.action_cancel().unwrap());
             }
@@ -872,8 +971,7 @@ fn without_the_panel_a_cut_first_answer_is_dropped_and_the_dictated_text_is_deli
             1,
             "{after:?}: the chain stops"
         );
-        let failed = RewriteError::Failed(RewriteError::Cut(String::new()).to_string());
-        delivered_unseen(&case, after, "w1.", 0, (CLEAN_UP, failed));
+        delivered_unseen(&case, after, "w1.", 0, (CLEAN_UP, RewriteError::Dropped));
         case.handle.shutdown();
     }
 }
@@ -884,8 +982,13 @@ fn without_the_panel_a_cut_second_answer_delivers_the_first_steps_result() {
         let name = format!("auto-cut-second-{after:?}");
         let answers = vec![Answer::text("Step one."), cut("Half of it")];
         let case = ended_with(&name, after, answers, false);
-        let failed = RewriteError::Failed(RewriteError::Cut(String::new()).to_string());
-        delivered_unseen(&case, after, "Step one.", 1, (SUMMARIZE, failed));
+        delivered_unseen(
+            &case,
+            after,
+            "Step one.",
+            1,
+            (SUMMARIZE, RewriteError::Dropped),
+        );
         case.handle.shutdown();
     }
 }

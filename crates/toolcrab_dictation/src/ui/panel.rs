@@ -1,21 +1,21 @@
-//! The recording panel: a small window at the bottom centre of the primary display (or by the
-//! text caret, `PanelPlace`) while a dictation records or awaits its text. Recording, its row
-//! holds the level, the time, the "After stopping" choice (`[dictation] after_stop`: show the
-//! text, paste, paste and send; stored like the Settings page, so it holds from this stop on),
-//! Stop, whose tooltip says what follows, and Cancel, which asks first on a long recording; the
-//! draft and the suggestion to add a language heard grow it upward. After a stop in review
-//! (`Snapshot::review`) it grows into a field with the text, the same choice in its top row (for
-//! the next dictation), and Paste and send, Paste and Copy at the right edge; the dictation
-//! hotkey then does what `[dictation] review_hotkey` says (`press`). Beside the choice, on its
-//! inner side, a button with a menu switches the automatic actions (`[dictation] auto_actions`). A
-//! dictation started with Toolcrab in front has nothing to paste into: its row hides the choice
-//! and its stop shows the text (`review::ending`). "Continue recording" in the review records
-//! more words into it, at the field's cursor (`continues`, `continue_at`): the panel is the
-//! recording one again, without either choice, then the review with the merged text. It takes
-//! the keyboard from the app the user dictates into only when the user clicks into that field,
-//! and gives it back before a paste. After Escape stopped a recording it says for a few seconds
-//! that the recording is kept in the list, with Open and ✕ (`note_line`). A review yields the one
-//! panel place to the read-aloud player (`firmness`); the hotkey then only asks the place back.
+//! The recording panel: a small window at the bottom centre of the primary display (or by the text
+//! caret, [`toolcrab_core::PanelPlace`]) while a dictation records or awaits its text. Recording,
+//! its row holds the level, the time, the "After stopping" choice (`[dictation] after_stop`: show
+//! the text, paste, paste and send; stored like the Settings page, so it holds from this stop on),
+//! Pause, Stop, whose tooltip says what follows, and Cancel, which asks first on a long recording;
+//! the draft and the suggestion to add a language heard grow it upward. After a stop in review
+//! ([`Snapshot::review`]) it grows into a field with the text, the same choice in its top row (for
+//! the next dictation), and Paste and send, Paste and Copy at the right edge; the dictation hotkey
+//! then does what `[dictation] review_hotkey` says ([`press()`]). Beside the choice, on its inner
+//! side, a button with a menu switches the automatic actions (`[dictation] auto_actions`). A
+//! dictation started with Toolcrab in front has nothing to paste into: its row hides the choice and
+//! its stop shows the text ([`review::ending`]). "Continue recording" in the review records more
+//! words into it, at the field's cursor ([`continues`], [`continue_at`]): the panel is the
+//! recording one again, without either choice, then the review with the merged text. It takes the
+//! keyboard from the app the user dictates into only when the user clicks into that field, and
+//! gives it back before a paste. After Escape stopped a recording it says for a few seconds that
+//! the recording is kept in the list, with Open and ✕ ([`note_line`]). A review yields the one
+//! panel place to the read-aloud player ([`firmness`]); the hotkey then only asks the place back.
 
 use std::rc::Rc;
 use std::sync::Arc;
@@ -40,9 +40,12 @@ use toolcrab_core::Command;
 use toolcrab_platform::{AppId, Capability, CaretSide};
 use toolcrab_speech::recorder::BANDS;
 use toolcrab_ui::action_row::{
-    GET_MODEL, GroupClick, Measured, action_group, label_width, line_content, more_width,
+    GET_MODEL, GroupClick, Line, Measured, action_group, failure_text as action_failure_text,
+    label_width, line_content, more_width,
 };
+use toolcrab_ui::attention::Tone;
 use toolcrab_ui::escape::EscapeHold;
+use toolcrab_ui::failure_line::{FAILURE_LINE_HEIGHT, failure_height, failure_line};
 use toolcrab_ui::panel::{Anchor, Firmness, Occupant, PanelWindow, Wanted, reads_caret};
 use toolcrab_ui::popup_tip::PopupTips;
 use toolcrab_ui::{Lucide, host, hotkeys, key, labelled_icon_button, named, t};
@@ -53,6 +56,8 @@ use super::panel_actions::{
     self, FieldShows, ReviewActions, Stamp, Translate, cancel_command, run_command,
     translate_command, translate_width, undo_command,
 };
+#[cfg(test)]
+use super::section::HINT_TIP;
 use super::section::{language_hint, language_hint_view};
 use super::text_actions::{self, AutoLabel, AutoMenu};
 use crate::commands::{
@@ -65,6 +70,7 @@ use crate::service::{
     RewriterState, Snapshot, State, dictation, review,
 };
 use crate::{ID, Shared};
+use toolcrab_ui::clicks::{OnFirstClick, TriggerOnFirstClick};
 
 /// What the panel shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -73,11 +79,11 @@ pub enum Phase {
     Recording,
     /// A dictation of this session waits for or runs its decoding.
     Transcribing,
-    /// A stopped dictation is in review (`Snapshot::review`); `decoding` as in `Transcribing`.
+    /// A stopped dictation is in review ([`Snapshot::review`]); `decoding` as in `Transcribing`.
     Review {
         decoding: bool,
     },
-    /// After a quiet stop (`Snapshot::saved_note`); `decoding` as in `Transcribing`.
+    /// After a quiet stop ([`Snapshot::saved_note`]); `decoding` as in `Transcribing`.
     Note {
         state: NoteState,
         decoding: bool,
@@ -88,18 +94,30 @@ pub enum Phase {
 /// beside it, and for the time beside the question before a discard.
 pub const SIZE: (f64, f64) = (464.0, 40.0);
 /// The panel's least width in review, in points; wider when the labels need it
-/// (`panel_actions::review_width`), up to `MAX_REVIEW_WIDTH`.
+/// ([`panel_actions::review_width`]), up to [`MAX_REVIEW_WIDTH`].
 pub const REVIEW_WIDTH: f64 = 560.0;
 pub const MAX_REVIEW_WIDTH: f64 = 760.0;
-/// Lines of text the review field shows, short and tall (`Shape::Review`).
+/// Lines of text the review field shows, short and tall ([`Shape::Review`]).
 pub const REVIEW_LINES: usize = 8;
 pub const REVIEW_TALL_LINES: usize = 18;
 /// Height of the review's top row (↕ and ✕), in points.
 const REVIEW_TOP: f64 = toolcrab_ui::tokens::PANEL_TOP_ROW as f64;
 /// The review field's padding, top and bottom together, in points.
 const FIELD_PADDING: f64 = 16.0;
-/// Height of the line that a paste from review failed, in points.
-const FAILURE_HEIGHT: f64 = 24.0;
+/// Height of one line over the review's buttons, in points.
+const LINE_OVER_HEIGHT: u32 = 24;
+/// What a failure sentence over the review's buttons leaves free above and below it, in points:
+/// one line of it takes [`LINE_OVER_HEIGHT`].
+const FAILURE_PADDING: f32 = (LINE_OVER_HEIGHT as f32 - FAILURE_LINE_HEIGHT) / 2.0;
+/// What a line over the review's buttons is narrower than the window, in points: its padding (12
+/// a side) and the window's border (1 a side).
+const LINE_OVER_INSET: f32 = 26.0;
+/// The [`failure_line`] that says why the review was not pasted.
+const REVIEW_FAILURE: &str = "dictation-review-failure";
+/// The holder of the review's action line and its tooltip.
+const ACTION_LINE_TIP: &str = "dictation-review-action-line-tip";
+const REVIEW_LINE_TIP: &str = "dictation-review-line-tip";
+const DELETE_QUESTION_TIP: &str = "dictation-panel-delete-question-tip";
 /// Lines of the draft shown; older ones are cut off at the top.
 pub const TEXT_LINES: usize = 3;
 /// Height of one line of the draft, in points.
@@ -118,7 +136,7 @@ const SMALL_BUTTON: f64 = 24.0;
 /// The widest the button of the automatic actions grows in the recording row, in points; the
 /// row's fixed controls keep their room.
 const AUTO_MAX_WIDTH: f64 = 120.0;
-/// Characters of the draft's end handed to the view: more than `TEXT_LINES` hold, so the box
+/// Characters of the draft's end handed to the view: more than [`TEXT_LINES`] hold, so the box
 /// is full, yet a long dictation is not laid out whole on every tick.
 pub const TAIL_CHARS: usize = 400;
 /// How often the level meter and the time are redrawn while recording.
@@ -151,7 +169,7 @@ pub fn guards(now_ms: u64, returned_at_ms: Option<u64>) -> bool {
         .is_some_and(|since| since < RETURN_GUARD_MS)
 }
 
-/// The height the caret anchor is chosen for (`toolcrab_ui::panel::caret_anchor`): the panel
+/// The height the caret anchor is chosen for ([`toolcrab_ui::panel::caret_anchor`]): the panel
 /// with a draft and a suggestion, so either arriving later grows it away from the caret.
 fn caret_height() -> f64 {
     panel_size(Above::ALL).1
@@ -208,9 +226,10 @@ pub fn origin(snapshot: &Snapshot) -> Option<AppId> {
 }
 
 /// The text decoded so far of the busy dictation of `snapshot` and the draft of its words after
-/// that (`Snapshot::preview`, only while it records); `None` while nothing is busy or neither
-/// has words yet. For a continuation: the kept text up to its insert place, and all its new
-/// words (`Dictation::added` and the preview) as the draft, as none is in the text yet.
+/// that ([`Snapshot::preview`], only while it records); `None` while nothing is busy, neither has
+/// words yet or the note after a quiet stop shows. For a continuation: the kept text up to its
+/// insert place, and all its new words ([`Dictation::added`] and the preview) as the draft, as none
+/// is in the text yet.
 pub fn draft(snapshot: &Snapshot) -> Option<(&str, String)> {
     if matches!(phase(snapshot), Phase::Note { .. }) {
         return None;
@@ -243,6 +262,10 @@ const AFTER_STOP: &str = "dictation.after_stop";
 /// This session sends an Enter after the paste keys: what the "After stopping" setting offers
 /// paste-and-send by.
 pub(super) fn sends() -> bool {
+    #[cfg(test)]
+    if let Some(sends) = tests::SENDS.get() {
+        return sends;
+    }
     toolcrab_platform::capabilities().offers(Some(Capability::SyntheticPaste))
 }
 
@@ -257,7 +280,7 @@ pub fn after_stop_choices(sends: bool) -> Vec<AfterStop> {
 
 /// The "After stopping" choices the panel offers beside a dictation: none for one with no app
 /// to paste into (`no_target`: started with Toolcrab in front, whose stop always shows the
-/// text, `review::ending`; in review, `no_paste_target`), so the control is hidden there.
+/// text, [`review::ending`]; in review, [`no_paste_target`]), so the control is hidden there.
 pub fn ending_choices(sends: bool, no_target: bool) -> Vec<AfterStop> {
     if no_target {
         Vec::new()
@@ -269,7 +292,7 @@ pub fn ending_choices(sends: bool, no_target: bool) -> Vec<AfterStop> {
 /// What the recording row shows beside the level, the time, Stop and Cancel.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RecordingRow {
-    /// What Stop leads to (`stop_tooltip`).
+    /// What Stop leads to ([`stop_tooltip`]).
     pub ending: AfterStop,
     /// The "After stopping" choices; none hides the control.
     pub choices: Vec<AfterStop>,
@@ -280,7 +303,7 @@ pub struct RecordingRow {
 }
 
 /// The row for a recording with `after` set, where the session `sends`, started with Toolcrab
-/// in front or not, `continuing` a review (`ReviewState::Continuing`) or not. A continuation
+/// in front or not, `continuing` a review ([`ReviewState::Continuing`]) or not. A continuation
 /// always goes back to its review and runs no automatic action, so it offers neither choice.
 pub fn recording_row(
     after: AfterStop,
@@ -358,7 +381,7 @@ pub fn pause_control(paused: bool) -> (Lucide, &'static str, &'static str) {
 }
 
 /// The line beside the frozen time of a recording paused for `paused_for`, its time as
-/// `elapsed_text` writes it.
+/// [`elapsed_text`] writes it.
 pub fn paused_text(paused_for: Duration) -> String {
     t!("dictation.panel.paused", time = elapsed_text(paused_for))
 }
@@ -380,6 +403,8 @@ pub enum Press {
 /// The press in `phase` with `reviewed` in review, its field holding `field` (`None` before it
 /// is filled: the dictation's text is pasted), by the `review_hotkey` setting where the session
 /// `sends`.
+///
+/// Decision record: `docs/adr/0076-dictation-delivery.md`.
 pub fn press(
     phase: Phase,
     reviewed: Option<&Reviewed>,
@@ -390,7 +415,6 @@ pub fn press(
     let Some(reviewed) = reviewed.filter(|_| matches!(phase, Phase::Review { .. })) else {
         return Press::Toggle;
     };
-    // During the countdown of a paste-and-send the hotkey skips the wait, whatever the setting.
     let sending = matches!(reviewed.review.state, ReviewState::Sending { .. });
     if hotkey == ReviewHotkey::NewDictation && !sending {
         return Press::Toggle;
@@ -422,8 +446,9 @@ pub fn tick_every(phase: Phase, reviewed: Option<&Reviewed>) -> Option<Duration>
     }
 }
 
-/// The whole seconds before `review` is sent by itself at `now_ms` (`Clock::now_ms`), rounded
-/// up: 0 once its time is up; `None` without a countdown.
+/// The whole seconds before `review` is sent by itself at `now_ms`
+/// ([`crate::service::Clock::now_ms`]), rounded up: 0 once its time is up; `None` without a
+/// countdown.
 pub fn countdown(review: &Review, now_ms: u64) -> Option<u64> {
     match review.state {
         ReviewState::Sending { until_ms } => Some(until_ms.saturating_sub(now_ms).div_ceil(1000)),
@@ -439,13 +464,13 @@ pub fn hold_command(review: &Review) -> Option<Command> {
 }
 
 /// Whether the field holding `field` now differs from what the countdown of `reviewed` would
-/// send, so it is held (`hold_command`).
+/// send, so it is held ([`hold_command`]).
 pub fn holds_on_edit(reviewed: &Reviewed, field: &str) -> bool {
     matches!(reviewed.review.state, ReviewState::Sending { .. })
         && reviewed.text.as_deref() != Some(field)
 }
 
-/// The command of `press` for review `id` with the field's `field`; `None` for `Ignore`.
+/// The command of [`press()`] for review `id` with the field's `field`; `None` for `Ignore`.
 pub fn press_command(press: Press, id: &str, field: Option<&str>) -> Option<Command> {
     Some(match press {
         Press::Toggle => Command::new(TOGGLE, json!({})),
@@ -495,7 +520,7 @@ pub(super) fn hotkey_press(model: &Entity<DictationModel>, cx: &mut App) {
 }
 
 /// Whether the review in `phase` is hidden by another panel in the one place or aside (`holds`:
-/// `may_show`): the hotkey then takes no action on it, it only brings the panel back.
+/// [`may_show`]): the hotkey then takes no action on it, it only brings the panel back.
 pub fn review_hidden(phase: Phase, holds: bool) -> bool {
     matches!(phase, Phase::Review { .. }) && !holds
 }
@@ -503,7 +528,7 @@ pub fn review_hidden(phase: Phase, holds: bool) -> bool {
 /// How long the panel stays aside while the main window has not become the active window.
 pub const ASIDE_GRACE_MS: u64 = 2_000;
 
-/// The panel stepped aside for the Settings window (`step_aside`) at `at_ms` (`now_ms`);
+/// The panel stepped aside for the Settings window ([`step_aside`]) at `at_ms` ([`now_ms`]);
 /// `main_seen` once the main window was the active window since.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Aside {
@@ -513,7 +538,7 @@ pub struct Aside {
 
 /// `aside` after a poll at `now_ms` with the main window `main_active` or not; `None` ends it:
 /// the main window is not active after it was, or did not become active within
-/// `ASIDE_GRACE_MS`.
+/// [`ASIDE_GRACE_MS`].
 pub fn aside_after(aside: Aside, main_active: bool, now_ms: u64) -> Option<Aside> {
     if main_active {
         return Some(Aside {
@@ -545,7 +570,7 @@ const SAVED_IN_LIST: &str = key!("dictation.panel.saved_in_list");
 /// The line during the countdown of a paste-and-send, and once its time is up.
 const SENDING_IN: &str = key!("dictation.panel.sending_in");
 const SENDING_NOW: &str = key!("dictation.panel.sending_now");
-/// The note after a quiet stop (`note_line`).
+/// The note after a quiet stop ([`note_line`]).
 const SAVING: &str = key!("dictation.panel.saving");
 const SAVED_NOTE: &str = key!("dictation.panel.saved_note");
 
@@ -655,7 +680,8 @@ pub fn fills(filled_for: Option<&str>, reviewed: &Reviewed) -> bool {
 pub struct ReviewButtons {
     pub paste: bool,
     pub send: bool,
-    /// They take a click: the field holds text and no paste is under way.
+    /// They take a click: the field holds text and no paste, continuation or text action is under
+    /// way.
     pub enabled: bool,
     /// `Some(send)` while a paste is under way: the button that started it is shown busy.
     pub pasting: Option<bool>,
@@ -688,7 +714,7 @@ pub enum ReviewAction {
     Send,
     Paste,
     Copy,
-    /// Stops the countdown (`hold_command`).
+    /// Stops the countdown ([`hold_command`]).
     DontSend,
     /// Pastes and sends at once, as Send.
     SendNow,
@@ -719,8 +745,8 @@ impl ReviewButtons {
         .collect()
     }
 
-    /// Every right group these buttons may show for this review: the one of `order` and, where
-    /// a countdown can come or go, the other; the left group is fitted beside the widest.
+    /// Every right group these buttons may show for this review: the one of [`Self::order`] and,
+    /// where a countdown can come or go, the other; the left group is fitted beside the widest.
     pub fn groups(&self) -> Vec<Vec<ReviewAction>> {
         let normal = Self {
             sending: false,
@@ -751,7 +777,7 @@ fn right_label(action: ReviewAction) -> &'static str {
     }
 }
 
-/// Unix milliseconds, the service clock's time (`Clock::now_ms`).
+/// Unix milliseconds, the service clock's time ([`crate::service::Clock::now_ms`]).
 fn now_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -769,9 +795,9 @@ pub fn no_paste_target(review: &Review) -> bool {
     review.app.is_none()
 }
 
-/// The key of the line over the review's buttons: why the last paste did not happen; else, with
-/// `no_paste_target`, that the text is kept and Copy takes it; else that the user pastes the copy
-/// themselves where the panel cannot paste; `None` otherwise.
+/// The key of the line over the review's buttons: why the last paste did not happen, or that a
+/// countdown runs; else, with [`no_paste_target`], that the text is kept and Copy takes it; else
+/// that the user pastes the copy themselves where the panel cannot paste; `None` otherwise.
 pub fn review_line(review: &Review) -> Option<&'static str> {
     match &review.state {
         ReviewState::Failed(why) => Some(match why {
@@ -788,7 +814,7 @@ pub fn review_line(review: &Review) -> Option<&'static str> {
     }
 }
 
-/// The text of the line over the review's buttons (`review_line`) at `now_ms`: the countdown
+/// The text of the line over the review's buttons ([`review_line`]) at `now_ms`: the countdown
 /// with its seconds left.
 pub fn review_line_text(review: &Review, now_ms: u64) -> Option<String> {
     match countdown(review, now_ms) {
@@ -811,7 +837,7 @@ pub fn review_args(id: &str, text: Option<&str>, send: Option<bool>) -> serde_js
     args
 }
 
-/// The arguments of the `review_close` that `front` in front asks for (`review::lost`), with
+/// The arguments of the `review_close` that `front` in front asks for ([`review::lost`]), with
 /// the field's `text` so an edit is kept; `None` while the review is not lost, while it is
 /// `hidden` by another claim on the panel place or aside (the user never saw it go), and during a
 /// continuation, which refuses a close (Stop and Cancel end it).
@@ -850,7 +876,7 @@ pub fn closing_holds(closing: Option<Closing>, id: &str, front: Option<&AppId>) 
     })
 }
 
-/// The `tail` of `text` and `preview` joined by a space, and the byte index in it where the
+/// The [`tail`] of `text` and `preview` joined by a space, and the byte index in it where the
 /// preview's part starts (its length when none of the preview is in it).
 pub fn joined(text: &str, preview: &str, max: usize) -> (String, usize) {
     let (text, preview) = (text.trim(), preview.trim());
@@ -935,7 +961,7 @@ pub fn panel_size(above: Above) -> (f64, f64) {
 
 /// How far above the button of the automatic actions in the control row its menu opens, in
 /// points, so that it stands in the clear room over a panel box `box_height` tall
-/// (`panel_size` without the menu): the draft and the row stay in view.
+/// ([`panel_size`] without the menu): the draft and the row stay in view.
 pub fn auto_menu_offset(box_height: f64) -> f64 {
     let button_top = (SIZE.1 + SMALL_BUTTON) / 2.0;
     box_height - button_top + AUTO_MENU_GAP
@@ -945,11 +971,11 @@ pub fn auto_menu_offset(box_height: f64) -> f64 {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Shape {
     Recording(Above),
-    /// `tall` shows `REVIEW_TALL_LINES` of text, else `REVIEW_LINES`; `lines` over the buttons
-    /// (`review_line`, `panel_actions::action_line`), 0 to 2; `width` in whole points.
+    /// `tall` shows [`REVIEW_TALL_LINES`] of text, else [`REVIEW_LINES`]; `over` is the height of
+    /// the lines over the buttons ([`lines_over`]); `over` and `width` in whole points.
     Review {
         tall: bool,
-        lines: usize,
+        over: u32,
         width: u32,
     },
 }
@@ -970,24 +996,50 @@ impl From<Above> for Shape {
 pub fn shape_size(shape: Shape) -> (f64, f64) {
     match shape {
         Shape::Recording(above) => panel_size(above),
-        Shape::Review { tall, lines, width } => {
+        Shape::Review { tall, over, width } => {
             let text = if tall {
                 REVIEW_TALL_LINES
             } else {
                 REVIEW_LINES
             };
             let field = FIELD_PADDING + LINE_HEIGHT * text as f64;
-            let over = FAILURE_HEIGHT * lines as f64;
-            (f64::from(width), REVIEW_TOP + field + over + SIZE.1)
+            (
+                f64::from(width),
+                REVIEW_TOP + field + f64::from(over) + SIZE.1,
+            )
         }
     }
+}
+
+/// The height of the lines over the buttons of `reviewed` in a panel `width` points wide, in
+/// points: [`review_line`] and [`panel_actions::action_line`], a failure sentence with all its
+/// wrapped lines.
+///
+/// Decision record: `docs/adr/0096-section-and-row-layout.md`.
+fn lines_over(reviewed: &Reviewed, width: u32, cx: &App) -> u32 {
+    let failure = |text: &str| {
+        let sentence = failure_height(text, width as f32 - LINE_OVER_INSET, cx);
+        (sentence + 2.0 * FAILURE_PADDING).ceil() as u32
+    };
+    let action = panel_actions::action_line(&reviewed.actions).map(|line| match line {
+        Line::GetModel => LINE_OVER_HEIGHT,
+        Line::Failed(error) => {
+            let text = action_failure_text(&toolcrab_ui::i18n::locale(), &error);
+            failure(&text.unwrap_or_default())
+        }
+    });
+    let review = review_line(&reviewed.review).map(|key| match reviewed.review.state {
+        ReviewState::Failed(_) => failure(&t!(key)),
+        _ => LINE_OVER_HEIGHT,
+    });
+    action.unwrap_or(0) + review.unwrap_or(0)
 }
 
 /// Whether the panel is up in `phase` for a dictation started in `origin`, with `front` the app
 /// in front and Toolcrab itself active or not: hidden only while a third app is in front, one
 /// the text does not go to. Toolcrab in front never hides it (a dictation started from its
 /// window, or the user clicked into the panel); an unknown origin or front app hides nothing.
-/// A review stays up until it ends (`close_on_switch` ends it when another app comes forward).
+/// A review stays up until it ends ([`close_on_switch`] ends it when another app comes forward).
 pub fn panel_visible(
     phase: Phase,
     origin: Option<&AppId>,
@@ -1010,6 +1062,8 @@ pub fn shown(phase: Phase, usable: bool, has_display: bool) -> bool {
 }
 
 /// The action that closes the focused popup menu (its Escape).
+///
+/// Decision record: `docs/adr/0083-gpui-component-workarounds.md`.
 const MENU_CANCEL: &str = "ui::Cancel";
 
 /// What a press of Escape does to the panel.
@@ -1020,7 +1074,7 @@ pub enum EscapeDoes {
     CloseMenu,
     /// Answers the Cancel button's question with "keep recording".
     KeepRecording,
-    /// Stops the recording and closes the panel, keeping the words (`STOP` with `quiet`).
+    /// Stops the recording and closes the panel, keeping the words ([`STOP`] with `quiet`).
     StopQuietly,
     /// Stops the countdown of a paste-and-send: nothing is sent.
     Hold,
@@ -1058,9 +1112,9 @@ pub fn escape_does(
     }
 }
 
-/// Whether the panel takes Escape from every app (`grab_escape`): only while its window is up
-/// (`window_open`) in a phase where Escape does something to it. Never for the note after a
-/// quiet stop, which leaves the key to the app in front and closes by itself.
+/// Whether the panel takes Escape from every app ([`toolcrab_platform::grab_escape`]): only while
+/// its window is up (`window_open`) in a phase where Escape does something to it. Never for the
+/// note after a quiet stop, which leaves the key to the app in front and closes by itself.
 pub fn takes_escape(phase: Phase, window_open: bool) -> bool {
     window_open && matches!(phase, Phase::Recording | Phase::Review { .. })
 }
@@ -1081,9 +1135,10 @@ pub fn elapsed_text(elapsed: Duration) -> String {
 pub struct Levels([f32; BARS]);
 
 impl Levels {
-    /// Moves each bar to its band of `bands`, in dB: on a scale from `FLOOR_DB` (empty) to
-    /// `TOP_DB` (full) with the high bands raised by `TILT_DB_PER_BAR` each, rising at once and falling
-    /// to `FALL` times the bar before; a missing or NaN band is silence, like `NEG_INFINITY`.
+    /// Moves each bar to its band of `bands`, in dB: on a scale from [`FLOOR_DB`] (empty) to
+    /// [`TOP_DB`] (full) with the high bands raised by [`TILT_DB_PER_BAR`] each, rising at once and
+    /// falling to [`FALL`] times the bar before; a missing or NaN band is silence, like
+    /// `NEG_INFINITY`.
     pub fn push(&mut self, bands: Option<[f32; BARS]>) {
         let bands = bands.unwrap_or([f32::NEG_INFINITY; BARS]);
         for (i, (bar, db)) in self.0.iter_mut().zip(bands).enumerate() {
@@ -1139,9 +1194,9 @@ struct Panel {
     front: Option<AppId>,
     /// Reads the app in front.
     watch: Option<Task<()>>,
-    /// The review field shows `REVIEW_TALL_LINES`; until the panel closes.
+    /// The review field shows [`REVIEW_TALL_LINES`]; until the panel closes.
     tall: bool,
-    /// The close a switch of apps asked for, so it is asked once per switch (`closing_holds`).
+    /// The close a switch of apps asked for, so it is asked once per switch ([`closing_holds`]).
     closing: Option<Closing>,
     /// The caret anchor, read once as the panel's dictation starts; `None` places it at the
     /// bottom centre.
@@ -1152,14 +1207,14 @@ struct Panel {
     review_width: Option<u32>,
     /// The menu of the automatic actions is open; the recording window makes room for it.
     auto_open: bool,
-    /// Escape taken from every app while `takes_escape` (`install`); none before.
+    /// Escape taken from every app while [`takes_escape`] ([`install`]); none before.
     escape: Option<EscapeHold>,
     shared: Option<Arc<Shared>>,
-    /// Whether the window was last said to be on screen (`Shared::review_on_screen`).
+    /// Whether the window was last said to be on screen ([`Shared::review_on_screen`]).
     on_screen: Option<bool>,
-    /// Stepped aside for the Settings window (`step_aside`).
+    /// Stepped aside for the Settings window ([`step_aside`]).
     aside: Option<Aside>,
-    /// The tooltips of the window's buttons, each in a window of its own (`PopupTips::tipped`).
+    /// The tooltips of the window's buttons, each in a window of its own ([`PopupTips::tipped`]).
     tips: PopupTips,
 }
 
@@ -1202,8 +1257,8 @@ pub fn firmness(phase: Phase) -> Firmness {
     }
 }
 
-/// The panel's claim on the one panel place: only while its window would show (`panel_visible`
-/// with `origin`, `front` and Toolcrab `active`), as firm as `firmness` says.
+/// The panel's claim on the one panel place: only while its window would show ([`panel_visible`]
+/// with `origin`, `front` and Toolcrab `active`), as firm as [`firmness`] says.
 pub fn claim(
     phase: Phase,
     origin: Option<&AppId>,
@@ -1213,7 +1268,7 @@ pub fn claim(
     panel_visible(phase, origin, front, active).then(|| firmness(phase))
 }
 
-/// `claim`, none while the panel is `aside`: its window is hidden then in every phase.
+/// [`claim`], none while the panel is `aside`: its window is hidden then in every phase.
 pub fn claim_now(
     phase: Phase,
     origin: Option<&AppId>,
@@ -1224,9 +1279,11 @@ pub fn claim_now(
     claim(phase, origin, front, active).filter(|_| !aside)
 }
 
-/// Steps the panel aside for the Settings window while a session runs (the front watch, which
-/// ends it, polls): its window hides in every phase and the session goes on, until
-/// `aside_after` ends it or the dictation hotkey on a review brings it back.
+/// Steps the panel aside for the Settings window while a session runs: its window hides in every
+/// phase and the session goes on, until [`aside_after`] ends it or the dictation hotkey on a review
+/// brings it back.
+///
+/// Decision record: `docs/adr/0084-gpui-window-updates.md`.
 pub(super) fn step_aside(cx: &mut App) {
     if !cx
         .try_global::<Panel>()
@@ -1240,7 +1297,6 @@ pub(super) fn step_aside(cx: &mut App) {
         main_seen: false,
     });
     if let Some(view) = panel.view.clone() {
-        // Deferred: the click may come from the panel's window, which cannot close during it.
         cx.defer(move |cx| {
             let model = view.read(cx).model.clone();
             place(&model, cx);
@@ -1371,7 +1427,7 @@ fn close_if_lost(model: &Entity<DictationModel>, front: Option<&AppId>, cx: &mut
 }
 
 /// What the window is sized for in `phase`: in review by `tall`, the lines over its buttons
-/// for `reviewed` and the `width` its row was measured for (`REVIEW_WIDTH` before that), else
+/// for `reviewed` and the `width` its row was measured for ([`REVIEW_WIDTH`] before that), else
 /// by `above`.
 pub fn shape(
     phase: Phase,
@@ -1379,29 +1435,30 @@ pub fn shape(
     tall: bool,
     above: Above,
     width: Option<u32>,
+    cx: &App,
 ) -> Shape {
     match phase {
-        Phase::Review { .. } => Shape::Review {
-            tall,
-            width: width.unwrap_or(REVIEW_WIDTH as u32),
-            lines: reviewed.map_or(0, |r| {
-                usize::from(review_line(&r.review).is_some())
-                    + usize::from(panel_actions::action_line(&r.actions).is_some())
-            }),
-        },
+        Phase::Review { .. } => {
+            let width = width.unwrap_or(REVIEW_WIDTH as u32);
+            Shape::Review {
+                tall,
+                width,
+                over: reviewed.map_or(0, |r| lines_over(r, width, cx)),
+            }
+        }
         _ => Shape::Recording(above),
     }
 }
 
-/// Opens, hides or resizes the panel's window as `panel_visible`, the suggestion, the draft and
-/// the review say now, and takes or gives back Escape with it (`follow_escape`).
+/// Opens, hides or resizes the panel's window as [`panel_visible`], the suggestion, the draft and
+/// the review say now, and takes or gives back Escape with it.
 fn place(model: &Entity<DictationModel>, cx: &mut App) {
     place_window(model, cx);
     follow_escape(model.read(cx).phase, cx);
 }
 
-/// Takes Escape from every app while `takes_escape` says so in `phase`, where the platform
-/// can (`escape_grab_offered`); gives it back the moment it does not.
+/// Takes Escape from every app while [`takes_escape`] says so in `phase`, where the platform
+/// can ([`toolcrab_platform::escape_grab_offered`]); gives it back the moment it does not.
 fn follow_escape(phase: Phase, cx: &mut App) {
     let panel = cx.global::<Panel>();
     let wanted = toolcrab_platform::escape_grab_offered()
@@ -1411,7 +1468,7 @@ fn follow_escape(phase: Phase, cx: &mut App) {
     }
 }
 
-/// A press of the taken Escape: to the panel, as `escape_does` says.
+/// A press of the taken Escape: to the panel, as [`escape_does`] says.
 fn escape(cx: &mut App) {
     let panel = cx.global::<Panel>();
     let (Some(window), Some(view)) = (panel.window.handle(), panel.view.clone()) else {
@@ -1431,7 +1488,7 @@ fn place_window(model: &Entity<DictationModel>, cx: &mut App) {
     };
     let reviewed = model.read(cx).review.as_ref();
     let panel = cx.global::<Panel>();
-    let sized = shape(phase, reviewed, panel.tall, above, panel.review_width);
+    let sized = shape(phase, reviewed, panel.tall, above, panel.review_width, cx);
     let claimed = claim_now(
         phase,
         panel.origin.as_ref(),
@@ -1467,7 +1524,6 @@ fn place_window(model: &Entity<DictationModel>, cx: &mut App) {
     panel.tips.clone().set_body(body, cx);
 }
 
-/// The panel's window, for `toolcrab_ui::panel::place`.
 fn window(cx: &mut App) -> &mut PanelWindow<Shape> {
     &mut cx.global_mut::<Panel>().window
 }
@@ -1514,23 +1570,23 @@ pub(super) fn translate_to(translate: &Translate, code: &str, cx: &mut App) {
 struct PanelView {
     model: Entity<DictationModel>,
     shared: Arc<Shared>,
-    /// Redraws every so often (`tick_every`), with that interval.
+    /// Redraws every so often ([`tick_every`]), with that interval.
     tick: Option<(Duration, Task<()>)>,
     /// The phase last followed, to drop `confirming` when it changes.
     phase: Phase,
-    /// The meter's bars.
     levels: Levels,
     /// Cancel was clicked on a long recording: the panel asks before discarding it.
     confirming: bool,
     /// The review field, once its text has come.
     field: Option<Field>,
-    /// The window can take the keyboard (false once `focus_overlay` said it cannot).
+    /// The window can take the keyboard (false once [`toolcrab_platform::focus_overlay`] said it
+    /// cannot).
     takes_keys: bool,
     /// The continuation asked for, to put the cursor after its words once they are in.
     continued: Option<Continued>,
     /// The recording in `phase` continues a review.
     continuing: bool,
-    /// When (`now_ms`) the panel last came back from a continuation's recording (`guards`).
+    /// When ([`now_ms`]) the panel last came back from a continuation's recording ([`guards`]).
     returned_at_ms: Option<u64>,
     /// The last render outside review drew the language suggestion (review does not draw it,
     /// so the value from before review is kept).
@@ -1543,14 +1599,17 @@ struct Continued {
     id: String,
     text: String,
     at: usize,
-    /// The review was seen `Continuing`: an `Open` one after that has the words in.
+    /// The review was seen [`ReviewState::Continuing`]: a [`ReviewState::Open`] one after that has
+    /// the words in.
     began: bool,
 }
 
-/// The review field, filled for review `id` (`fills`) at `stamp` (`panel_actions::refills`).
+/// The review field, filled for review `id` ([`fills`]) at `stamp` ([`panel_actions::refills`]).
 struct Field {
     id: String,
     stamp: Stamp,
+    /// The dictation's text the field last held: filled with it, or typed and then saved.
+    agreed: String,
     state: Entity<TextareaState>,
     /// Its cursor is where the user or a continuation put it; a fill puts it at the start.
     placed: bool,
@@ -1583,6 +1642,7 @@ impl PanelView {
         view
     }
 
+    /// Decision record: `docs/adr/0084-gpui-window-updates.md`.
     fn follow(&mut self, cx: &mut Context<Self>) {
         let phase = self.model.read(cx).phase;
         if let Some(continued) = &mut self.continued {
@@ -1607,7 +1667,6 @@ impl PanelView {
             self.phase = phase;
             self.confirming = false;
             cx.global_mut::<Panel>().auto_open = false;
-            // The window may keep its frame, which keeps the body, while its buttons change.
             cx.global::<Panel>().tips.clone().hide(cx);
         }
         self.continuing |= phase == Phase::Recording && continuing;
@@ -1635,6 +1694,8 @@ impl PanelView {
     }
 
     /// The control row of a recording in a panel box `box_height` tall.
+    ///
+    /// Decision record: `docs/adr/0080-dictation-panel-layout.md`.
     fn recording(&self, box_height: f64, window: &mut Window, cx: &mut Context<Self>) -> gpui::Div {
         let paused = self.model.read(cx).paused;
         let meter = level_meter(&self.levels, paused, cx);
@@ -1682,22 +1743,31 @@ impl PanelView {
             )
         };
         if self.confirming {
+            let tips = &cx.global::<Panel>().tips;
+            let question = SharedString::from(question);
+            let shown = div().truncate().child(question.clone());
             return row
                 .child(time)
-                .child(div().flex_1().min_w_0().truncate().child(question))
+                .child(h_flex().flex_1().min_w_0().child(tips.tipped_line(
+                    DELETE_QUESTION_TIP,
+                    Some(question),
+                    shown,
+                )))
                 .child(
                     Button::new("dictation-panel-delete")
                         .danger()
                         .small()
                         .label(t!("dictation.panel.delete"))
-                        .on_click(|_, _, cx| dispatch(DISCARD, cx)),
+                        .debug_selector(|| "dictation-panel-delete".into())
+                        .on_first_click(|_, _, cx| dispatch(DISCARD, cx)),
                 )
                 .child(
                     Button::new("dictation-panel-keep")
                         .ghost()
                         .small()
                         .label(t!("dictation.panel.keep"))
-                        .on_click(cx.listener(|view, _, _, cx| {
+                        .debug_selector(|| "dictation-panel-keep".into())
+                        .on_first_click(cx.listener(|view, _, _, cx| {
                             view.confirming = false;
                             cx.notify();
                         })),
@@ -1708,7 +1778,6 @@ impl PanelView {
             Some(keys) => format!("{next} ({keys})"),
             None => next,
         };
-        // Takes the free room, so the line never moves the controls after it.
         let paused_line = div()
             .flex_1()
             .min_w_0()
@@ -1743,7 +1812,7 @@ impl PanelView {
                         .small()
                         .icon(icon)
                         .accessibility_label(tooltip.clone())
-                        .on_click(move |_, _, cx| dispatch(command, cx));
+                        .on_first_click(move |_, _, cx| dispatch(command, cx));
                     row.child(tips.tipped("dictation-panel-pause-tip", Some(tooltip), button))
                 }
                 RowControl::Stop => {
@@ -1753,7 +1822,7 @@ impl PanelView {
                         .small()
                         .accessibility_label(named(&label, &stop_tooltip))
                         .label(label)
-                        .on_click(|_, _, cx| dispatch(STOP, cx));
+                        .on_first_click(|_, _, cx| dispatch(STOP, cx));
                     let tip = Some(stop_tooltip.clone().into());
                     row.child(tips.tipped("dictation-panel-stop-tip", tip, button))
                 }
@@ -1764,7 +1833,7 @@ impl PanelView {
                         .small()
                         .accessibility_label(named(&label, &cancel_tooltip))
                         .label(label)
-                        .on_click(cx.listener(|view, _, _, cx| {
+                        .on_first_click(cx.listener(|view, _, _, cx| {
                             if asks_before_discard(view.shared.elapsed().unwrap_or_default()) {
                                 view.confirming = true;
                                 cx.notify();
@@ -1821,7 +1890,7 @@ impl PanelView {
                 };
                 let button = labelled_icon_button(id, icon, tooltip.clone())
                     .selected(after == current)
-                    .on_click(cx.listener(move |_, _, _, cx| {
+                    .on_first_click(cx.listener(move |_, _, _, cx| {
                         host::store(AFTER_STOP, json!(after.as_config()), cx);
                         cx.notify();
                     }));
@@ -1832,9 +1901,12 @@ impl PanelView {
 
     /// The button of the automatic actions (`[dictation] auto_actions`), its menu of check items
     /// opening from its `anchor` corner — over the whole panel box when `above_box` gives that
-    /// box's height (`auto_menu_offset`) — at most `max_w` points wide; `None` where there is
-    /// nothing to switch (`text_actions::auto_menu`). It stores the setting as the Settings page
+    /// box's height ([`auto_menu_offset`]) — at most `max_w` points wide; `None` where there is
+    /// nothing to switch ([`text_actions::auto_menu`]). It stores the setting as the Settings page
     /// does. No tooltip while the menu is open: it would cover the menu.
+    ///
+    /// Decision record: `docs/adr/0080-dictation-panel-layout.md`.
+    /// Decision record: `docs/adr/0083-gpui-component-workarounds.md`.
     fn auto_control(
         &self,
         id: &'static str,
@@ -1875,29 +1947,27 @@ impl PanelView {
             .selected(label != AutoLabel::Off)
             .when_some(max_w, |button, max_w| button.max_w(px(max_w as f32)));
         let build = move |menu: PopupMenu, window: &mut Window| {
-            // Inside the panel's window: the recording one grows for it (`AUTO_MENU_ROOM`).
             let room = match above_box {
                 Some(_) => AUTO_MENU_ROOM - AUTO_MENU_GAP,
                 None => f64::from(f32::from(window.viewport_size().height)) - SIZE.1,
             };
             let menu = menu.max_h(px(room as f32)).scrollable(true);
             match &items {
-                None => menu.item(
-                    PopupMenuItem::new(t!(GET_MODEL))
-                        .on_click(|_, _, cx| panel_actions::open_text_settings(cx)),
-                ),
-                Some(items) => items.iter().fold(menu, |menu, (id, name, on)| {
-                    let (id, on) = (id.clone(), *on);
-                    menu.item(
-                        PopupMenuItem::new(name.clone())
-                            .checked(on)
-                            .on_click(move |_, _, cx| text_actions::switch_auto(&id, !on, cx)),
-                    )
-                }),
+                None => {
+                    let item = PopupMenuItem::new(t!(GET_MODEL));
+                    menu.item(item.on_first_click(|_, _, cx| panel_actions::open_text_settings(cx)))
+                }
+                Some(items) => {
+                    items.iter().fold(menu, |menu, (id, name, on)| {
+                        let (id, on) = (id.clone(), *on);
+                        let item = PopupMenuItem::new(name.clone()).checked(on);
+                        menu.item(item.on_first_click(move |_, _, cx| {
+                            text_actions::switch_auto(&id, !on, cx)
+                        }))
+                    })
+                }
             }
         };
-        // `DropdownMenu` takes no offset, so the menu is held here as it holds it: built once
-        // per opening, dropped when it is dismissed.
         let held = window.use_keyed_state(SharedString::from(format!("{id}-menu")), cx, |_, _| {
             None::<Entity<PopupMenu>>
         });
@@ -1909,7 +1979,7 @@ impl PanelView {
             .when_some(above_box, |popover, height| {
                 popover.offset(px(auto_menu_offset(height) as f32))
             })
-            .trigger(button)
+            .trigger_on_first_click(button)
             .on_open_change(move |open, _, cx| {
                 cx.global_mut::<Panel>().auto_open = *open;
                 let model = model.clone();
@@ -1937,7 +2007,6 @@ impl PanelView {
             });
         let holder = format!("{id}-tip");
         let tip = (!open).then_some(tooltip);
-        // Shrinks as the button did, so a long label is cut rather than pushing the row.
         Some(
             tips.tipped(holder, tip, popover)
                 .flex_shrink(1.0)
@@ -1946,13 +2015,21 @@ impl PanelView {
         )
     }
 
-    /// The field's text for review `id`; `None` before it is filled.
+    /// The field's text for review `id`, an edit from outside included before the field draws it
+    /// ([`panel_actions::edited_outside`]); `None` before it is filled.
     fn text(&self, id: &str, cx: &App) -> Option<String> {
         let field = self.field.as_ref().filter(|field| field.id == id)?;
-        Some(field.state.read(cx).value().to_string())
+        let value = field.state.read(cx).value();
+        let review = self.model.read(cx).review.as_ref();
+        let edited = review
+            .filter(|r| r.review.id == id)
+            .and_then(|r| panel_actions::edited_outside(&field.agreed, &value, r));
+        Some(edited.unwrap_or(&value).to_string())
     }
 
-    /// Drops the field of a review that ended and fills the field of the one open (`fills`).
+    /// Drops the field of a review that ended and fills the field of the one open ([`fills`]).
+    ///
+    /// Decision record: `docs/adr/0081-dictation-review-and-continuation.md`.
     fn sync_field(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let reviewed = self.model.read(cx).review.clone();
         let id = reviewed.as_ref().map(|r| r.review.id.as_str());
@@ -1966,18 +2043,24 @@ impl PanelView {
         let Some(reviewed) = reviewed else {
             return;
         };
-        // A continuation's words are in once its review waits again; the refill brings them.
         let continued = self.continued.take_if(|c| {
             c.began && reviewed.text.is_some() && reviewed.review.state != ReviewState::Continuing
         });
         let stamp = reviewed.actions.stamp();
-        if let Some(field) = self
-            .field
-            .as_mut()
-            .filter(|f| panel_actions::refills(f.stamp, &reviewed))
+        if let Some(field) = &mut self.field
+            && let Some(text) = &reviewed.text
+            && field.state.read(cx).value().trim() == text
         {
+            field.agreed.clone_from(text);
+        }
+        if let Some(field) = self.field.as_mut().filter(|f| {
+            let value = f.state.read(cx).value();
+            panel_actions::refills(f.stamp, &reviewed)
+                || panel_actions::edited_outside(&f.agreed, &value, &reviewed).is_some()
+        }) {
             field.stamp = stamp;
             let text = reviewed.text.unwrap_or_default();
+            field.agreed.clone_from(&text);
             let cursor = continued
                 .filter(|c| c.id == reviewed.review.id)
                 .map(|c| caret_after(&c.text, c.at, &text));
@@ -1998,8 +2081,7 @@ impl PanelView {
         }
         let text = reviewed.text.unwrap_or_default();
         let state = cx.new(|cx| TextareaState::new(window, cx));
-        state.update(cx, |input, cx| input.set_value(text, window, cx));
-        // The buttons follow whether the field holds text; typing stops a countdown.
+        state.update(cx, |input, cx| input.set_value(text.clone(), window, cx));
         let changes = cx.subscribe(&state, |view, state, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
                 let field = state.read(cx).value().to_string();
@@ -2015,6 +2097,7 @@ impl PanelView {
         self.field = Some(Field {
             id: reviewed.review.id,
             stamp,
+            agreed: text,
             state,
             placed: false,
             _changes: changes,
@@ -2060,9 +2143,8 @@ impl PanelView {
         }
     }
 
-    /// Sends review command `name` with the field's text, after giving the keyboard back so a
-    /// paste reaches the app.
-    /// `review_command` for a click on Paste and send, Paste or Copy; none while `guards`.
+    /// Sends review command `name` with the field's text, after giving the keyboard back so a paste
+    /// reaches the app; does nothing while [`guards`] says so.
     fn clicked(
         &mut self,
         name: &'static str,
@@ -2125,9 +2207,10 @@ impl PanelView {
         host::dispatch(command, cx);
     }
 
-    /// Escape pressed, in the field or anywhere while the panel takes it (`escape_does`).
+    /// Escape pressed, in the field or anywhere while the panel takes it ([`escape_does`]).
+    ///
+    /// Decision record: `docs/adr/0083-gpui-component-workarounds.md`.
     fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        // gpui-component keeps the type of its menus' Cancel private.
         let cancel = cx.build_action(MENU_CANCEL, None).ok();
         let menu_open = cancel
             .as_ref()
@@ -2182,6 +2265,9 @@ impl PanelView {
         host::dispatch(command(&id, text.as_deref()), cx);
     }
 
+    /// Decision record: `docs/adr/0080-dictation-panel-layout.md`.
+    /// Decision record: `docs/adr/0081-dictation-review-and-continuation.md`.
+    /// Decision record: `docs/adr/0084-gpui-window-updates.md`.
     fn review(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::Div {
         self.sync_field(window, cx);
         let reviewed = self.model.read(cx).review.clone();
@@ -2211,20 +2297,18 @@ impl PanelView {
             IconName::ChevronsUpDown,
             size_tooltip.clone(),
         )
-        .on_click(cx.listener(|view, _, _, cx| {
+        .on_first_click(cx.listener(|view, _, _, cx| {
             let panel = cx.global_mut::<Panel>();
             panel.tall = !panel.tall;
             let model = view.model.clone();
-            // The window is in an update now; it is resized after this event.
             cx.defer(move |cx| place(&model, cx));
         }));
         let close_tooltip: SharedString = t!("dictation.panel.close_tooltip").into();
         let close_button =
             toolcrab_ui::panel_close_button("dictation-review-close", close_tooltip.clone())
-                .on_click(cx.listener(|view, _, window, cx| {
+                .on_first_click(cx.listener(|view, _, window, cx| {
                     view.review_command(REVIEW_CLOSE, None, window, cx)
                 }));
-        // The choice is for the next dictation; the top row keeps it apart from this one's buttons.
         let top = toolcrab_ui::panel_top_row()
             .children(
                 self.after_stop_control(
@@ -2263,8 +2347,11 @@ impl PanelView {
         let continuing = reviewed
             .as_ref()
             .is_some_and(|r| r.review.state == ReviewState::Continuing);
-        let body = div().flex_1().min_h_0().mx_3();
-        // The field keeps its text while the new words are decoded; they come in by a refill.
+        let body = div()
+            .debug_selector(|| "dictation-review-body".into())
+            .flex_1()
+            .min_h_0()
+            .mx_3();
         let body = match self.field.as_ref().filter(|_| !continuing) {
             Some(field) => body
                 .relative()
@@ -2278,7 +2365,6 @@ impl PanelView {
                         .h(gpui::relative(1.0))
                         .readonly(!self.takes_keys || shows != FieldShows::Field),
                 )
-                // Over the field, which keeps the focus, so Escape still closes.
                 .children(self.answer(
                     &shows,
                     field.state.read(cx).value().to_string(),
@@ -2288,10 +2374,13 @@ impl PanelView {
             None => body.flex().items_center().child(self.transcribing(cx)),
         };
         let muted = cx.theme().muted_foreground;
-        let line_box = || {
+        let line_box = |is_failure: bool| {
             h_flex()
                 .flex_none()
-                .h(px(FAILURE_HEIGHT as f32))
+                .map(|line| match is_failure {
+                    true => line.py(px(FAILURE_PADDING)),
+                    false => line.h(px(LINE_OVER_HEIGHT as f32)),
+                })
                 .px_3()
                 .gap_2()
                 .items_center()
@@ -2301,19 +2390,27 @@ impl PanelView {
             .as_ref()
             .and_then(|r| panel_actions::action_line(&r.actions))
             .map(|line| {
-                line_box().children(line_content(
+                line_box(matches!(line, Line::Failed(_))).children(line_content(
                     &line,
                     "dictation-review-get-model",
                     panel_actions::open_text_settings,
-                    true,
+                    (ACTION_LINE_TIP.into(), &|id, tip, element| {
+                        tips.tipped_line(id, tip, element)
+                    }),
                 ))
             });
-        let line = reviewed
-            .as_ref()
-            .and_then(|r| review_line_text(&r.review, now_ms()))
-            .map(|text| line_box().child(div().min_w_0().truncate().child(text)));
+        let line = reviewed.as_ref().and_then(|r| {
+            let now = now_ms();
+            let text = SharedString::from(review_line_text(&r.review, now)?);
+            if matches!(r.review.state, ReviewState::Failed(_)) {
+                let failure = failure_line(REVIEW_FAILURE, Tone::Error, text, cx);
+                return Some(line_box(true).child(failure.flex_1().min_w_0()));
+            }
+            let whole = countdown(&r.review, now).is_none().then(|| text.clone());
+            let shown = div().truncate().child(text);
+            Some(line_box(false).child(tips.tipped_line(REVIEW_LINE_TIP, whole, shown)))
+        });
         let pasting = |send| buttons.pasting == Some(send);
-        // Fitted beside the widest right group, so the actions stay put as a countdown ends.
         let right = buttons
             .groups()
             .into_iter()
@@ -2330,7 +2427,6 @@ impl PanelView {
         let more = more_width(&t!("dictation.panel.more"), window);
         let continue_label = t!("dictation.panel.continue");
         let labelled = label_width(&continue_label, window) + panel_actions::BUTTON_PAD + ICON_GAP;
-        // The widest the Translate button gets (two letters), so the label does not flip as the target changes.
         let translate = match reviewed
             .as_ref()
             .is_some_and(|r| r.actions.translate && r.actions.rewriter == RewriterState::Ready)
@@ -2339,7 +2435,6 @@ impl PanelView {
             false => 0.0,
         };
         let labelled = continue_labelled(labelled, &right, more, translate).then_some(labelled);
-        // Its room stays while it hides for a moment, so the actions do not move.
         let mut fixed = right.clone();
         if reviewed.as_ref().is_some_and(|r| r.audio) {
             fixed.push(labelled.unwrap_or(panel_actions::ICON_BUTTON));
@@ -2356,7 +2451,8 @@ impl PanelView {
                     labelled_icon_button("dictation-review-continue", Lucide::Mic, tooltip.clone())
                 }
             };
-            let button = button.on_click(cx.listener(|view, _, _, cx| view.continue_recording(cx)));
+            let button =
+                button.on_first_click(cx.listener(|view, _, _, cx| view.continue_recording(cx)));
             tips.tipped("dictation-review-continue-tip", Some(tooltip), button)
                 .into_any_element()
         });
@@ -2407,35 +2503,21 @@ impl PanelView {
                     .label(label)
                     .disabled(!buttons.enabled && action != ReviewAction::DontSend);
                 let button = match action {
-                    ReviewAction::DontSend => {
-                        button.ghost().on_click(cx.listener(|view, _, _, cx| {
-                            view.hold(cx);
-                        }))
-                    }
-                    ReviewAction::SendNow => {
-                        button
-                            .primary()
-                            .on_click(cx.listener(|view, _, window, cx| {
-                                view.review_command(REVIEW_PASTE, Some(true), window, cx)
-                            }))
-                    }
-                    ReviewAction::Send => button.loading(pasting(true)).on_click(cx.listener(
-                        |view, _, window, cx| view.clicked(REVIEW_PASTE, Some(true), window, cx),
-                    )),
-                    ReviewAction::Paste => {
-                        button
-                            .primary()
-                            .loading(pasting(false))
-                            .on_click(cx.listener(|view, _, window, cx| {
-                                view.clicked(REVIEW_PASTE, Some(false), window, cx)
-                            }))
-                    }
-                    ReviewAction::Copy => {
-                        button.ghost().on_click(cx.listener(|view, _, window, cx| {
-                            view.clicked(REVIEW_COPY, None, window, cx)
-                        }))
-                    }
+                    ReviewAction::DontSend | ReviewAction::Copy => button.ghost(),
+                    ReviewAction::SendNow => button.primary(),
+                    ReviewAction::Send => button.loading(pasting(true)),
+                    ReviewAction::Paste => button.primary().loading(pasting(false)),
                 };
+                let click = cx.listener(move |view, _, window, cx| match action {
+                    ReviewAction::DontSend => view.hold(cx),
+                    ReviewAction::SendNow => {
+                        view.review_command(REVIEW_PASTE, Some(true), window, cx)
+                    }
+                    ReviewAction::Send => view.clicked(REVIEW_PASTE, Some(true), window, cx),
+                    ReviewAction::Paste => view.clicked(REVIEW_PASTE, Some(false), window, cx),
+                    ReviewAction::Copy => view.clicked(REVIEW_COPY, None, window, cx),
+                });
+                let button = button.on_first_click(click);
                 tips.tipped(format!("{id}-tip"), Some(tooltip.into()), button)
             }));
         toolcrab_ui::popup_surface(
@@ -2452,7 +2534,7 @@ impl PanelView {
     }
 
     /// The answer of the action at work over the field, from the top while it fits, else with the
-    /// newest words in view (`answer_pinned`); the field's `text` muted until the answer starts.
+    /// newest words in view ([`answer_pinned`]); the field's `text` muted until the answer starts.
     /// `None` while the field is to edit.
     fn answer(
         &self,
@@ -2500,7 +2582,7 @@ impl PanelView {
         )
     }
 
-    /// The left group of the button row for `reviewed` (`panel_actions::left`): the action
+    /// The left group of the button row for `reviewed` ([`panel_actions::left`]): the action
     /// buttons that fit beside the `right` group, "More", Undo; or Cancel while one runs.
     fn actions_group(
         &self,
@@ -2532,7 +2614,6 @@ impl PanelView {
             cx.defer(move |cx| place(&model, cx));
         }
         let fit = measured.fit(panel_actions::left_room(width, right, measured.translate()));
-        // A continuation takes no action either, until its words are in.
         let busy = matches!(
             reviewed.review.state,
             ReviewState::Pasting { .. } | ReviewState::Continuing
@@ -2558,7 +2639,6 @@ impl PanelView {
                 GroupClick::Cancel => {}
             });
         });
-        // Upward over the field, inside the panel's window.
         let room = f32::from(window.viewport_size().height) - SIZE.1 as f32;
         let tips = cx.global::<Panel>().tips.clone();
         action_group(
@@ -2599,7 +2679,7 @@ impl PanelView {
                 .ghost()
                 .accessibility_label(named(&label, &tooltip))
                 .label(label)
-                .on_click(|_, _, cx| {
+                .on_first_click(|_, _, cx| {
                     dispatch(NOTE_CLOSE, cx);
                     host::show_tool(ID, cx);
                 });
@@ -2611,7 +2691,7 @@ impl PanelView {
             IconName::Close,
             close_tooltip.clone(),
         )
-        .on_click(|_, _, cx| dispatch(NOTE_CLOSE, cx));
+        .on_first_click(|_, _, cx| dispatch(NOTE_CLOSE, cx));
         h_flex()
             .flex_1()
             .gap_2()
@@ -2653,16 +2733,12 @@ impl Render for PanelView {
 }
 
 impl PanelView {
-    /// What the window shows in the phase.
+    /// Decision record: `docs/adr/0080-dictation-panel-layout.md`.
     fn content(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
         let model = self.model.read(cx);
         let draft = model.draft.clone();
         let phase = model.phase;
         let hint = language_hint(cx);
-        // Fixed heights from the bottom: in a window shorter than `panel_size` the suggestion
-        // and the draft give way at the top, never the control row, and a frame macOS still
-        // shows from before a resize, held to the bottom edge, has the row in place. Over the
-        // box, the window's clear room for the open menu (`Above::menu`).
         let (_, height) = panel_size(Above {
             menu: false,
             hint: hint.is_some(),
@@ -2676,7 +2752,6 @@ impl PanelView {
         };
         self.hint_shown = hint.is_some();
         let theme = cx.theme();
-        // Anchored to the bottom of a box that clips: the newest words stay in view.
         let text = draft.map(|(draft, muted_from)| {
             let muted = gpui::HighlightStyle {
                 color: Some(theme.muted_foreground),
@@ -2709,7 +2784,11 @@ impl PanelView {
                 .items_center()
                 .border_b_1()
                 .border_color(theme.border)
-                .child(language_hint_view(&hint, true, cx))
+                .child(language_hint_view(
+                    &hint,
+                    Some(&cx.global::<Panel>().tips),
+                    cx,
+                ))
         });
         let panel = toolcrab_ui::popup_surface(
             v_flex()
@@ -2742,9 +2821,11 @@ impl PanelView {
 
 #[cfg(test)]
 mod tests {
+    use super::super::sending::testing::{click_at, middle};
     use super::*;
     use crate::service::{RewriteError, Running, Waiting, dictation};
     use toolcrab_platform::{Caret, CaretSide, Display, ScreenRect};
+    use toolcrab_speech::LangCode;
     use toolcrab_speech::recorder::BAND_RANGE_HZ;
     use toolcrab_ui::panel::{CARET_GAP, MARGIN, WindowStep, window_step};
 
@@ -3170,7 +3251,6 @@ mod tests {
 
     #[test]
     fn the_open_menu_of_the_automatic_actions_stands_over_the_whole_box() {
-        // From the box's bottom: the centred button's top, then the menu's bottom over it.
         let button_top = SIZE.1 / 2.0 + SMALL_BUTTON / 2.0;
         assert_eq!(
             auto_menu_offset(SIZE.1),
@@ -3242,7 +3322,6 @@ mod tests {
             assert_eq!(frame.y, field.y + field.height + CARET_GAP, "{above:?}");
             assert_eq!(frame.x, caret.x, "left edge at the caret");
         }
-        // A message field along the bottom of a window at the bottom of the screen.
         let caret = rect(400.0, 770.0, 2.0, 18.0);
         let field = rect(380.0, 760.0, 600.0, 36.0);
         let anchor = caret_anchor(
@@ -3276,7 +3355,6 @@ mod tests {
     fn the_caret_side_is_chosen_for_the_panel_with_a_draft_and_a_suggestion() {
         let desk = [display(1, rect(0.0, 0.0, 1280.0, 800.0))];
         let tall = panel_size(Above::ALL).1;
-        // The room below a caret line ending at `bottom`, past the gap, up to the screen's 800.
         let at = |bottom: f64| rect(100.0, bottom - 18.0, 2.0, 18.0);
         let fits_tall = 800.0 - CARET_GAP - tall;
         assert_eq!(
@@ -3426,9 +3504,9 @@ mod tests {
             .map(Shape::from)
             .collect();
         for tall in [false, true] {
-            for lines in 0..=2 {
+            for over in [0, LINE_OVER_HEIGHT, 2 * LINE_OVER_HEIGHT, 95] {
                 for width in [REVIEW_WIDTH as u32, REVIEW_WIDTH as u32 + 137] {
-                    shapes.push(Shape::Review { tall, lines, width });
+                    shapes.push(Shape::Review { tall, over, width });
                 }
             }
         }
@@ -3921,8 +3999,14 @@ mod tests {
         assert!(answer_pinned(usize::MAX, REVIEW_LINES), "unmeasured");
     }
 
-    #[test]
-    fn the_review_size_is_wider_and_tall_doubles_the_lines_not_the_row() {
+    #[gpui::test]
+    fn the_review_size_is_wider_and_tall_doubles_the_lines_not_the_row(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.update(gpui_component::init);
+        let shape = |phase, reviewed: Option<&Reviewed>, tall, above, width| {
+            cx.update(|cx| super::shape(phase, reviewed, tall, above, width, cx))
+        };
         let recording = shape(Phase::Recording, None, true, Above::DRAFT, None);
         assert_eq!(
             recording,
@@ -3938,7 +4022,7 @@ mod tests {
             short,
             Shape::Review {
                 tall: false,
-                lines: 0,
+                over: 0,
                 width: 560,
             },
             "the draft and the hint do not count in review"
@@ -3947,7 +4031,7 @@ mod tests {
             shape(phase, None, true, Above::NOTHING, None),
             Shape::Review {
                 tall: true,
-                lines: 0,
+                over: 0,
                 width: 560,
             },
             "the review not read yet"
@@ -3968,13 +4052,13 @@ mod tests {
             LINE_HEIGHT * (REVIEW_TALL_LINES - REVIEW_LINES) as f64
         );
         let with_line = shape_size(shape(phase, Some(&failed), false, Above::NOTHING, None));
-        assert_eq!(with_line.1 - height, FAILURE_HEIGHT);
+        assert_eq!(with_line.1 - height, f64::from(LINE_OVER_HEIGHT));
         let mut copy_only = as_reviewed(review(ReviewState::Open, false));
         assert_eq!(
             shape(phase, Some(&copy_only), false, Above::NOTHING, None),
             Shape::Review {
                 tall: false,
-                lines: 1,
+                over: LINE_OVER_HEIGHT,
                 width: 560,
             },
             "the line to paste it oneself"
@@ -3985,19 +4069,19 @@ mod tests {
             two,
             Shape::Review {
                 tall: false,
-                lines: 2,
+                over: 2 * LINE_OVER_HEIGHT,
                 width: 560,
             },
             "and the line to get the text model"
         );
-        assert_eq!(shape_size(two).1 - height, 2.0 * FAILURE_HEIGHT);
+        assert_eq!(shape_size(two).1 - height, f64::from(2 * LINE_OVER_HEIGHT));
         let mut failed_action = open.clone();
         failed_action.actions.failure = Some(RewriteError::Empty);
         assert_eq!(
             shape(phase, Some(&failed_action), false, Above::NOTHING, None),
             Shape::Review {
                 tall: false,
-                lines: 1,
+                over: LINE_OVER_HEIGHT,
                 width: 560,
             },
             "an action that gave no text"
@@ -4008,12 +4092,12 @@ mod tests {
     fn the_review_window_resizes_on_the_toggle_and_stays_on_the_screen() {
         let short = Shape::Review {
             tall: false,
-            lines: 0,
+            over: 0,
             width: 560,
         };
         let tall = Shape::Review {
             tall: true,
-            lines: 0,
+            over: 0,
             width: 560,
         };
         let recording = Shape::Recording(Above::DRAFT);
@@ -4595,15 +4679,18 @@ mod tests {
         assert_eq!(review_line_text(&review(ReviewState::Open, true), 0), None);
     }
 
-    #[test]
-    fn the_countdown_is_one_line_over_the_buttons_and_redrawn_every_200_ms() {
+    #[gpui::test]
+    fn the_countdown_is_one_line_over_the_buttons_and_redrawn_every_200_ms(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.update(gpui_component::init);
         let phase = Phase::Review { decoding: false };
         let counting = reviewed(sending(5), true, Some("w"));
         assert_eq!(
-            shape(phase, Some(&counting), false, Above::NOTHING, None),
+            cx.update(|cx| shape(phase, Some(&counting), false, Above::NOTHING, None, cx)),
             Shape::Review {
                 tall: false,
-                lines: 1,
+                over: LINE_OVER_HEIGHT,
                 width: 560,
             }
         );
@@ -4711,8 +4798,6 @@ mod tests {
             chain_left: 1,
             cancelling: false,
         };
-        // `Open`: a chain after Stop in every mode (with paste and paste-and-send the service
-        // opens the review for it); `Sending`: one run from a held countdown.
         for state in [ReviewState::Open, sending(5)] {
             let mut snapshot = in_review(State::Done, true);
             snapshot.review.as_mut().unwrap().state = state.clone();
@@ -4737,8 +4822,11 @@ mod tests {
         }
     }
 
-    #[test]
-    fn the_automatic_chain_of_a_paste_shows_the_action_at_work_and_takes_no_paste() {
+    #[gpui::test]
+    fn the_automatic_chain_of_a_paste_shows_the_action_at_work_and_takes_no_paste(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.update(gpui_component::init);
         let mut snapshot = in_review(State::Done, true);
         snapshot.action = Some(Running {
             id: "a".into(),
@@ -4755,10 +4843,10 @@ mod tests {
         }
         let reviewed = super::reviewed(&snapshot).unwrap();
         assert_eq!(
-            shape(phase, Some(&reviewed), false, Above::NOTHING, None),
+            cx.update(|cx| shape(phase, Some(&reviewed), false, Above::NOTHING, None, cx)),
             Shape::Review {
                 tall: false,
-                lines: 0,
+                over: 0,
                 width: 560,
             },
             "no line over the buttons while it runs"
@@ -5232,7 +5320,6 @@ mod tests {
     fn the_continue_label_gives_way_to_its_icon_only_where_the_row_is_full() {
         let right = [120.0, 60.0, 60.0];
         let more = 70.0;
-        // 760 - 24 - (256 + 8 + w) - 8 - 32 >= 70: w <= 362.
         assert!(continue_labelled(160.0, &right, more, 0.0));
         assert!(continue_labelled(362.0, &right, more, 0.0), "the boundary");
         assert!(!continue_labelled(363.0, &right, more, 0.0));
@@ -5715,10 +5802,11 @@ mod tests {
             draft: false,
         };
         let (_, window) = cx.add_window_view(|_, cx| PanelView::new(model, shared, cx));
-        // Sized as `place_window` sizes it: by the review's width its first draw measured.
         for _ in 0..2 {
-            let measured = window.update(|_, cx| cx.global::<Panel>().review_width);
-            let (width, height) = shape_size(shape(phase, review.as_ref(), false, above, measured));
+            let (width, height) = window.update(|_, cx| {
+                let measured = cx.global::<Panel>().review_width;
+                shape_size(shape(phase, review.as_ref(), false, above, measured, cx))
+            });
             window.simulate_resize(gpui::size(gpui::px(width as f32), gpui::px(height as f32)));
             window.run_until_parked();
         }
@@ -5868,6 +5956,150 @@ mod tests {
         assert_eq!(tips.shown(), None, "gone on a press");
     }
 
+    #[gpui::test]
+    fn the_line_to_get_the_text_model_gives_its_whole_sentence_in_a_tip(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let mut review = reviewed(ReviewState::Open, true, Some("the words"));
+        review.actions.rewriter = RewriterState::Absent;
+        let phase = Phase::Review { decoding: false };
+        let (window, tips, body) = drawn_panel(phase, Some(review), cx);
+        let (text, tip, line) = hover_tip(window, &tips, ACTION_LINE_TIP, body);
+        assert_eq!(text, toolcrab_ui::tooltip::text(t!(GET_MODEL)));
+        right_above(tip, line);
+        assert!(
+            line.width > 0.0 && line.x + line.width <= body.x + body.width - 12.0,
+            "inside the panel's padding, so the text is cut: {line:?}"
+        );
+    }
+
+    #[gpui::test]
+    fn a_failure_over_the_buttons_of_a_review_is_whole_and_the_panel_grows_with_it(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use toolcrab_ui::action_row::FAILED_LINE;
+        const FIELD: &str = "dictation-review-body";
+        let phase = Phase::Review { decoding: false };
+        let open = || reviewed(ReviewState::Open, true, Some("the words"));
+        let height = |window: &mut gpui::VisualTestContext, selector: &'static str| {
+            f32::from(window.debug_bounds(selector).expect(selector).size.height)
+        };
+        let (window, _, plain) = drawn_panel(phase, Some(open()), cx);
+        let field = height(window, FIELD);
+
+        let no_memory = || Some(RewriteError::OutOfMemory);
+        let mut wrapped = Vec::new();
+        for (action, pasted, narrow) in [
+            (Some(RewriteError::Empty), None, None),
+            (no_memory(), None, None),
+            (no_memory(), None, Some(300)),
+            (None, Some(ReviewFailure::Elevated), None),
+            (None, Some(ReviewFailure::Elevated), Some(200)),
+            (no_memory(), Some(ReviewFailure::NoAccess), Some(200)),
+        ] {
+            let mut review = open();
+            review.actions.failure = action.clone();
+            if let Some(why) = pasted {
+                review.review.state = ReviewState::Failed(why);
+            }
+            let action = action.and_then(|error| action_failure_text("en", &error));
+            let paste = review_line(&review.review).map(|key| t!(key));
+            let (window, _, _) = drawn_panel(phase, Some(review.clone()), cx);
+            if let Some(width) = narrow {
+                let over = window.update(|_, cx| lines_over(&review, width, cx));
+                let tall = false;
+                let (width, height) = shape_size(Shape::Review { tall, over, width });
+                window.simulate_resize(gpui::size(px(width as f32), px(height as f32)));
+                window.run_until_parked();
+            }
+            let size = window.update(|window, _| window.viewport_size());
+            let mut over = 0.0;
+            for (selector, text) in [(FAILED_LINE, action), (REVIEW_FAILURE, paste)] {
+                let Some(text) = text else {
+                    assert!(window.debug_bounds(selector).is_none(), "{selector}");
+                    continue;
+                };
+                let width = f32::from(size.width) - LINE_OVER_INSET;
+                let whole = window.update(|_, cx| failure_height(&text, width, cx));
+                let line = window.debug_bounds(selector).expect(selector);
+                assert_eq!(line.size, gpui::size(px(width), px(whole)), "{text}");
+                over += whole + 2.0 * FAILURE_PADDING;
+                wrapped.push(whole > FAILURE_LINE_HEIGHT);
+            }
+            assert_eq!(f32::from(size.height) - plain.height as f32, over);
+            assert_eq!(height(window, FIELD), field, "the field keeps its room");
+        }
+        assert!(wrapped.contains(&true) && wrapped.contains(&false));
+    }
+
+    #[gpui::test]
+    fn the_other_line_of_a_review_gives_its_whole_sentence_in_a_tip_but_a_countdown_none(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let mut unaimed = reviewed(ReviewState::Open, true, Some("the words"));
+        unaimed.review.app = None;
+        let phase = Phase::Review { decoding: false };
+        for review in [
+            reviewed(ReviewState::Open, false, Some("the words")),
+            unaimed,
+        ] {
+            let whole = review_line_text(&review.review, 0).expect("a line");
+            let (window, tips, body) = drawn_panel(phase, Some(review), cx);
+            let (text, tip, line) = hover_tip(window, &tips, REVIEW_LINE_TIP, body);
+            assert_eq!(text, toolcrab_ui::tooltip::text(whole));
+            right_above(tip, line);
+            assert!(
+                line.width > 0.0 && line.x + line.width <= body.x + body.width - 12.0,
+                "inside the panel's padding: {line:?}"
+            );
+        }
+
+        let until_ms = now_ms() + 60_000;
+        let counting = reviewed(ReviewState::Sending { until_ms }, true, Some("the words"));
+        let (window, tips, body) = drawn_panel(phase, Some(counting), cx);
+        let (at, _) = holder(window, REVIEW_LINE_TIP, body);
+        window.simulate_mouse_move(at, None, gpui::Modifiers::none());
+        wait(window, 1000);
+        assert_eq!(tips.shown(), None, "its seconds would stand still in a tip");
+    }
+
+    #[gpui::test]
+    fn the_question_before_a_discard_and_the_language_line_give_their_whole_text_in_a_tip(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (window, tips, body) = drawn_panel(Phase::Recording, None, cx);
+        window.update(|window, cx| {
+            let view = window.root::<PanelView>().flatten().expect("the panel");
+            view.update(cx, |view, cx| {
+                view.confirming = true;
+                cx.notify();
+            });
+        });
+        window.run_until_parked();
+        let (text, tip, line) = hover_tip(window, &tips, DELETE_QUESTION_TIP, body);
+        let question = t!("dictation.panel.delete_question");
+        assert_eq!(text, toolcrab_ui::tooltip::text(question));
+        right_above(tip, line);
+
+        window.update(|window, cx| {
+            let model = DictationModel::new(Arc::new(Shared::default()), cx);
+            model.update(cx, |model, _| {
+                model.language_hint = Some(LangCode("fr".into()))
+            });
+            cx.set_global(super::super::contract::DictationUi(model));
+            window.refresh();
+        });
+        window.simulate_resize(gpui::size(gpui::px(SIZE.0 as f32), gpui::px(200.0)));
+        let corner = gpui::point(gpui::px(1.0), gpui::px(1.0));
+        window.simulate_mouse_move(corner, None, gpui::Modifiers::none());
+        wait(window, 1000);
+        let hint = window
+            .update(|_, cx| language_hint(cx))
+            .expect("a suggestion");
+        let (text, ..) = hover_tip(window, &tips, HINT_TIP, body);
+        assert_eq!(text, toolcrab_ui::tooltip::text(hint.short));
+    }
+
     /// A review of "the words" in Ukrainian with a ready rewriter, Summarize, Translate and an
     /// undo of an edit.
     fn with_actions() -> Reviewed {
@@ -6001,5 +6233,481 @@ mod tests {
         });
         wait(window, 1000);
         assert_eq!(kept.shown(), None, "the kept tips know no body");
+    }
+
+    thread_local! {
+        /// What [`sends`] answers on this thread; the system's own answer while `None`.
+        pub(super) static SENDS: Cell<Option<bool>> = const { Cell::new(None) };
+    }
+
+    /// [`sends`] answers `sends` on this thread until the result is dropped.
+    #[must_use]
+    fn session_that_sends(sends: bool) -> impl Drop {
+        struct Reset;
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                SENDS.set(None);
+            }
+        }
+        SENDS.set(Some(sends));
+        Reset
+    }
+
+    thread_local! {
+        /// What the panel asked its host for, oldest first.
+        static ASKED: RefCell<Vec<String>> = RefCell::default();
+    }
+
+    fn ask(what: String) {
+        ASKED.with(|asked| asked.borrow_mut().push(what));
+    }
+
+    /// [`drawn_panel`] over a host that keeps what it is asked for; the panel's own window is
+    /// aside, so a new place opens none.
+    fn listened_panel(
+        phase: Phase,
+        review: Option<Reviewed>,
+        cx: &mut gpui::TestAppContext,
+    ) -> &mut gpui::VisualTestContext {
+        let (window, ..) = drawn_panel(phase, review, cx);
+        window.update(|_, cx| {
+            cx.set_global(host::Host {
+                dispatch: |command, _| {
+                    ask(match command.args.get("send") {
+                        Some(send) => format!("{} send={send}", command.name),
+                        None => command.name.to_string(),
+                    });
+                    true
+                },
+                store: |name, value, _| ask(format!("{name}={value}")),
+                show_tool: |id, _| ask(format!("tool {id}")),
+                show_settings: |page, _| ask(format!("settings {page}")),
+                ..toolcrab_ui::testing::quiet_host()
+            });
+            cx.global_mut::<Panel>().aside = Some(Aside {
+                at_ms: now_ms(),
+                main_seen: false,
+            });
+        });
+        window
+    }
+
+    fn view(window: &mut gpui::VisualTestContext) -> Entity<PanelView> {
+        window.update(|window, _| window.root::<PanelView>().flatten().unwrap())
+    }
+
+    /// Clicks 2 and 3 of a row begun elsewhere, then a row of three clicks, on `selector`: only
+    /// its click 1 asks the host, for `expected`.
+    fn asks_once(
+        window: &mut gpui::VisualTestContext,
+        selector: &'static str,
+        expected: &[String],
+    ) {
+        for (click_count, acts) in [(2, false), (3, false), (1, true), (2, false), (3, false)] {
+            ASKED.take();
+            click_at(middle(selector, window), click_count, window);
+            window.run_until_parked();
+            let expected = if acts { expected } else { &[] };
+            assert_eq!(ASKED.take(), expected, "{selector}: click {click_count}");
+        }
+    }
+
+    #[gpui::test]
+    fn a_double_click_on_a_button_of_the_recording_row_counts_once(cx: &mut gpui::TestAppContext) {
+        let window = listened_panel(Phase::Recording, None, cx);
+        let after = |after: AfterStop| format!("{AFTER_STOP}={}", json!(after.as_config()));
+        asks_once(window, "dictation-panel-pause-tip", &[PAUSE.into()]);
+        asks_once(window, "dictation-panel-stop-tip", &[STOP.into()]);
+        asks_once(window, "dictation-panel-cancel-tip", &[DISCARD.into()]);
+        for (selector, choice) in [
+            ("dictation-after-review-tip", AfterStop::Review),
+            ("dictation-after-paste-tip", AfterStop::Paste),
+        ] {
+            asks_once(window, selector, &[after(choice)]);
+        }
+
+        let view = view(window);
+        window.update(|_, cx| {
+            let model = view.read(cx).model.clone();
+            model.update(cx, |model, cx| {
+                model.paused = true;
+                cx.notify();
+            });
+        });
+        window.run_until_parked();
+        asks_once(window, "dictation-panel-pause-tip", &[RESUME.into()]);
+    }
+
+    #[gpui::test]
+    fn a_double_click_on_an_answer_to_the_discard_question_counts_once(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let window = listened_panel(Phase::Recording, None, cx);
+        let view = view(window);
+        window.update(|_, cx| {
+            view.update(cx, |view, cx| {
+                view.confirming = true;
+                cx.notify();
+            })
+        });
+        window.run_until_parked();
+        asks_once(window, "dictation-panel-delete", &[DISCARD.into()]);
+
+        let keep = middle("dictation-panel-keep", window);
+        for (click_count, confirming) in [(2, true), (3, true), (1, false), (2, false), (3, false)]
+        {
+            click_at(keep, click_count, window);
+            window.run_until_parked();
+            let now = window.update(|_, cx| view.read(cx).confirming);
+            assert_eq!(now, confirming, "keep: click {click_count}");
+        }
+        assert_eq!(
+            ASKED.take(),
+            Vec::<String>::new(),
+            "clicks 2 and 3 on Keep reach no button of the row that came back"
+        );
+    }
+
+    /// The panel in review of "a", its field filled with `text`, over a host that keeps the text
+    /// each command carries.
+    fn panel_that_sends_text<'a>(
+        text: &str,
+        cx: &'a mut gpui::TestAppContext,
+    ) -> &'a mut gpui::VisualTestContext {
+        let review = reviewed(ReviewState::Open, true, Some(text));
+        let window = listened_panel(Phase::Review { decoding: false }, Some(review), cx);
+        window.update(|_, cx| {
+            cx.global_mut::<host::Host>().dispatch = |command, _| {
+                ask(format!("{} {}", command.name, command.args["text"]));
+                true
+            };
+        });
+        assert_eq!(field_text(window).as_deref(), Some(text), "filled");
+        window
+    }
+
+    /// The text of review "a"'s field as every command of the panel takes it.
+    fn field_text(window: &mut gpui::VisualTestContext) -> Option<String> {
+        let view = view(window);
+        window.update(|_, cx| view.read(cx).text("a", cx))
+    }
+
+    /// The text the field of the review draws.
+    fn drawn_text(window: &mut gpui::VisualTestContext) -> String {
+        let view = view(window);
+        window.update(|_, cx| {
+            let field = view.read(cx).field.as_ref().expect("a filled field");
+            field.state.read(cx).value().to_string()
+        })
+    }
+
+    /// The user makes the field hold `text`.
+    fn type_text(window: &mut gpui::VisualTestContext, text: &str) {
+        let view = view(window);
+        window.update(|window, cx| {
+            let state = view.read(cx).field.as_ref().unwrap().state.clone();
+            state.update(cx, |input, cx| {
+                input.set_value(text.to_string(), window, cx)
+            });
+            view.update(cx, |_, cx| cx.notify());
+        });
+        window.run_until_parked();
+    }
+
+    /// A snapshot changes the review the panel shows by `change`.
+    fn arrives(window: &mut gpui::VisualTestContext, change: impl FnOnce(&mut Reviewed)) {
+        let model = view(window).read_with(window, |view, _| view.model.clone());
+        window.update(|_, cx| {
+            model.update(cx, |model, cx| {
+                change(model.review.as_mut().expect("a review"));
+                cx.notify();
+            })
+        });
+        window.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn an_edit_from_outside_reaches_the_untouched_field_and_what_it_sends(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let window = panel_that_sends_text("old text", cx);
+        arrives(window, |r| r.text = Some("new text".into()));
+        for (selector, command) in [
+            ("dictation-review-paste-tip", REVIEW_PASTE),
+            ("dictation-review-copy-tip", REVIEW_COPY),
+            ("dictation-review-close-tip", REVIEW_CLOSE),
+        ] {
+            ASKED.take();
+            click_at(middle(selector, window), 1, window);
+            window.run_until_parked();
+            assert_eq!(
+                ASKED.take(),
+                [format!("{command} \"new text\"")],
+                "{selector}: the edited text is sent, not the one before it"
+            );
+        }
+        assert_eq!(drawn_text(window), "new text");
+        arrives(window, |r| r.text = Some("newer text".into()));
+        assert_eq!(drawn_text(window), "newer text", "the next edit too");
+    }
+
+    #[gpui::test]
+    fn an_edit_from_outside_is_sent_before_the_panel_is_drawn_again(cx: &mut gpui::TestAppContext) {
+        let window = panel_that_sends_text("old text", cx);
+        let view = view(window);
+        let sent = window.update(|_, cx| {
+            let model = view.read(cx).model.clone();
+            model.update(cx, |model, _| {
+                model.review.as_mut().unwrap().text = Some("new text".into());
+            });
+            view.read(cx).text("a", cx)
+        });
+        assert_eq!(sent.as_deref(), Some("new text"));
+    }
+
+    #[gpui::test]
+    fn an_edit_from_outside_never_replaces_what_the_user_typed(cx: &mut gpui::TestAppContext) {
+        let window = panel_that_sends_text("old text", cx);
+        type_text(window, "typed");
+        arrives(window, |r| r.text = Some("new text".into()));
+        assert_eq!(drawn_text(window), "typed");
+        assert_eq!(field_text(window).as_deref(), Some("typed"), "sent too");
+    }
+
+    #[gpui::test]
+    fn a_typed_text_once_saved_can_be_typed_back_and_follows_the_next_edit(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let window = panel_that_sends_text("old text", cx);
+        type_text(window, "typed");
+        arrives(window, |r| {
+            r.text = Some("typed".into());
+            r.review.state = ReviewState::Failed(ReviewFailure::NotInFront);
+        });
+        type_text(window, "old text");
+        assert_eq!(
+            drawn_text(window),
+            "old text",
+            "typed back after a paste that saved and failed: not the saved text again"
+        );
+        type_text(window, "typed");
+        arrives(window, |r| r.text = Some("new text".into()));
+        assert_eq!(drawn_text(window), "new text", "nothing typed since saved");
+    }
+
+    #[gpui::test]
+    fn an_edit_from_outside_waits_for_an_action_or_a_continuation_to_end(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let window = panel_that_sends_text("old text", cx);
+        let running = Running {
+            id: "a".into(),
+            action: "clean-up".into(),
+            partial: String::new(),
+            chain_left: 0,
+            cancelling: false,
+        };
+        arrives(window, |r| {
+            r.actions.running = Some(running);
+            r.text = Some("new text".into());
+        });
+        assert_eq!(drawn_text(window), "old text", "an action runs");
+        assert_eq!(field_text(window).as_deref(), Some("old text"));
+        arrives(window, |r| r.actions.running = None);
+        assert_eq!(drawn_text(window), "new text", "it ended without a text");
+
+        arrives(window, |r| {
+            r.review.state = ReviewState::Continuing;
+            r.text = Some("newer text".into());
+        });
+        assert_eq!(drawn_text(window), "new text", "a continuation records");
+        assert_eq!(field_text(window).as_deref(), Some("new text"));
+        arrives(window, |r| r.review.state = ReviewState::Open);
+        assert_eq!(drawn_text(window), "newer text", "it was cancelled");
+    }
+
+    #[gpui::test]
+    fn a_double_click_on_a_button_of_the_review_counts_once(cx: &mut gpui::TestAppContext) {
+        let _session = session_that_sends(true);
+        let review = reviewed(ReviewState::Open, true, Some("the words"));
+        let window = listened_panel(Phase::Review { decoding: false }, Some(review), cx);
+        for (selector, command) in [
+            ("dictation-review-close-tip", REVIEW_CLOSE.to_string()),
+            ("dictation-review-continue-tip", REVIEW_CONTINUE.into()),
+            (
+                "dictation-review-paste-tip",
+                format!("{REVIEW_PASTE} send=false"),
+            ),
+            ("dictation-review-copy-tip", REVIEW_COPY.into()),
+            (
+                "dictation-review-send-tip",
+                format!("{REVIEW_PASTE} send=true"),
+            ),
+        ] {
+            asks_once(window, selector, &[command]);
+        }
+
+        let size = middle("dictation-review-size-tip", window);
+        for (click_count, tall) in [
+            (2, false),
+            (3, false),
+            (1, true),
+            (2, true),
+            (3, true),
+            (1, false),
+            (2, false),
+        ] {
+            click_at(size, click_count, window);
+            window.run_until_parked();
+            let now = window.update(|_, cx| cx.global::<Panel>().tall);
+            assert_eq!(now, tall, "size: click {click_count}");
+        }
+    }
+
+    #[gpui::test]
+    fn a_double_click_on_a_button_of_the_countdown_counts_once(cx: &mut gpui::TestAppContext) {
+        let _session = session_that_sends(true);
+        let until_ms = now_ms() + 60_000;
+        let review = reviewed(ReviewState::Sending { until_ms }, true, Some("the words"));
+        let window = listened_panel(Phase::Review { decoding: false }, Some(review), cx);
+        for (selector, command) in [
+            ("dictation-review-dont-send-tip", REVIEW_HOLD.to_string()),
+            (
+                "dictation-review-send-now-tip",
+                format!("{REVIEW_PASTE} send=true"),
+            ),
+        ] {
+            asks_once(window, selector, &[command]);
+        }
+    }
+
+    #[gpui::test]
+    fn the_countdown_buttons_are_drawn_only_where_the_session_sends(cx: &mut gpui::TestAppContext) {
+        let until_ms = now_ms() + 60_000;
+        for (sends, can_paste, drawn) in [
+            (true, true, ["dont-send", "send-now"].as_slice()),
+            (false, true, &["paste", "copy"]),
+            (false, false, &["copy"]),
+        ] {
+            let _session = session_that_sends(sends);
+            let review = reviewed(
+                ReviewState::Sending { until_ms },
+                can_paste,
+                Some("the words"),
+            );
+            let window = listened_panel(Phase::Review { decoding: false }, Some(review), cx);
+            for (button, selector) in [
+                ("dont-send", "dictation-review-dont-send-tip"),
+                ("send-now", "dictation-review-send-now-tip"),
+                ("send", "dictation-review-send-tip"),
+                ("paste", "dictation-review-paste-tip"),
+                ("copy", "dictation-review-copy-tip"),
+            ] {
+                assert_eq!(
+                    window.debug_bounds(selector).is_some(),
+                    drawn.contains(&button),
+                    "{button}: sends={sends} can_paste={can_paste}"
+                );
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn a_double_click_on_a_button_of_the_note_counts_once(cx: &mut gpui::TestAppContext) {
+        let note = Phase::Note {
+            state: NoteState::Saved {
+                until_ms: now_ms() + 60_000,
+            },
+            decoding: false,
+        };
+        let window = listened_panel(note, None, cx);
+        let open = [NOTE_CLOSE.to_string(), format!("tool {ID}")];
+        asks_once(window, "dictation-note-open-tip", &open);
+        asks_once(window, "dictation-note-close-tip", &[NOTE_CLOSE.into()]);
+    }
+
+    #[gpui::test]
+    fn a_double_click_on_the_automatic_actions_opens_or_closes_the_menu_once(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let reviewing = Some(reviewed(ReviewState::Open, true, Some("the words")));
+        for (phase, review, selector) in [
+            (Phase::Recording, None, "dictation-panel-auto-tip"),
+            (
+                Phase::Review { decoding: false },
+                reviewing,
+                "dictation-review-auto-tip",
+            ),
+        ] {
+            let window = listened_panel(phase, review, cx);
+            let (width, height) = (REVIEW_WIDTH, SIZE.1 + 2.0 * AUTO_MENU_ROOM);
+            window.simulate_resize(gpui::size(gpui::px(width as f32), gpui::px(height as f32)));
+            window.run_until_parked();
+            let mut open = false;
+            for click_count in [2, 3, 1, 2, 3, 1, 2, 3, 1, 2] {
+                click_at(middle(selector, window), click_count, window);
+                window.run_until_parked();
+                open ^= click_count == 1;
+                assert_eq!(
+                    window.update(|_, cx| cx.global::<Panel>().auto_open),
+                    open,
+                    "{selector}: click {click_count}"
+                );
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn a_double_click_on_an_item_of_the_automatic_actions_counts_once(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let review = reviewed(ReviewState::Open, true, Some("the words"));
+        let window = listened_panel(Phase::Review { decoding: false }, Some(review), cx);
+        let model = view(window).read_with(window, |view, _| view.model.clone());
+        window.update(|_, cx| cx.set_global(super::super::contract::DictationUi(model.clone())));
+        let summarize = crate::service::Action {
+            id: "summarize".into(),
+            name: "Summarize".into(),
+            instruction: "Summarize it".into(),
+            builtin: true,
+            edited: false,
+        };
+        for (rewriter, asked) in [
+            (
+                RewriterState::Absent,
+                format!("settings {}", toolcrab_text_service::MODULE_ID),
+            ),
+            (
+                RewriterState::Ready,
+                r#"dictation.auto_actions=["summarize"]"#.to_string(),
+            ),
+        ] {
+            window.update(|_, cx| {
+                model.update(cx, |model, cx| {
+                    model.rewriter = rewriter;
+                    model.actions = Rc::new(vec![summarize.clone()]);
+                    cx.notify();
+                })
+            });
+            window.run_until_parked();
+            for (click_count, expected) in [(2, None), (3, None), (1, Some(&asked))] {
+                let button = middle("dictation-review-auto-tip", window);
+                click_at(button, 1, window);
+                window.run_until_parked();
+                assert!(
+                    window.update(|_, cx| cx.global::<Panel>().auto_open),
+                    "{rewriter:?}: the menu is open before click {click_count}"
+                );
+                ASKED.take();
+                let item = button + gpui::point(gpui::px(0.0), gpui::px(32.0));
+                click_at(item, click_count, window);
+                window.run_until_parked();
+                assert_eq!(
+                    ASKED.take().first(),
+                    expected,
+                    "{rewriter:?}: click {click_count} on the item"
+                );
+            }
+        }
     }
 }

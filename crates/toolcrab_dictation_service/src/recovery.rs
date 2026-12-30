@@ -1,11 +1,12 @@
-//! What the start makes of each session folder the scan found: a dictation interrupted by a
-//! quit or a crash goes back to Pending, marked recovered; one whose audio is gone keeps its
+//! What the start makes of each session folder the scan found, and the service of a dictation that
+//! it ended to delete and could not delete: one interrupted by a quit, a crash or that delete goes back to Pending, marked recovered; one whose audio is gone keeps its
 //! text. Pure: the caller writes, removes and reports.
 
 use toolcrab_speech::SAMPLE_RATE;
 
 use super::dictation::{self, Audio, Dictation, State};
 use super::store::{Found, Wav, parse_id};
+use super::worker::Failure;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Decision {
@@ -19,7 +20,7 @@ pub enum Decision {
     Skip,
 }
 
-/// The length of `samples` at `SAMPLE_RATE`, in whole milliseconds.
+/// The length of `samples` at [`SAMPLE_RATE`], in whole milliseconds.
 fn millis(samples: u32) -> u64 {
     u64::from(samples) * 1000 / u64::from(SAMPLE_RATE)
 }
@@ -66,7 +67,9 @@ pub fn decide(found: Found) -> Decision {
             d.recovered |= interrupted;
             d.state = State::Failed;
             d.waiting = None;
+            log::warn!("dictation {}: {why}", d.id);
             d.error = Some(why);
+            d.failure = Some(Failure::Audio);
             d.audio = Audio::Expired;
         }
         Err(_) => d.audio = Audio::Expired,
@@ -169,6 +172,7 @@ mod tests {
                 );
                 assert_eq!(d.recovered, state != State::Pending, "{state:?}");
                 assert_eq!(d.text, "Kept.");
+                assert_eq!(d.failure, Some(Failure::Audio));
                 let error = d.error.clone().unwrap();
                 match &wav {
                     Wav::Missing => assert_eq!(error, "the recording is missing"),

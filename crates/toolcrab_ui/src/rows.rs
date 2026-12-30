@@ -5,14 +5,21 @@
 //! them with gpui's [`list`]. Inside another scroll area the wheel moves the list while it can
 //! move and the area around it after that, as [`crate::scroll::ChainScroll`] does for a div.
 
-use crate::scroll::{WheelArea, hand_off_wheel};
+use crate::scroll::{RevealingRows, WheelArea, hand_off_wheel};
 use gpui::{
     AnyElement, App, Bounds, Element, ElementId, FocusHandle, FollowMode, GlobalElementId, Hitbox,
     HitboxBehavior, InspectorElementId, IntoElement, LayoutId, List, ListAlignment, ListOffset,
     ListState, ParentElement, Pixels, StyleRefinement, Styled, Window, div, list, px,
 };
 use gpui_component::scroll::ScrollableElement;
-use std::{cell::Cell, mem, ops::RangeInclusive, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    collections::HashMap,
+    mem,
+    ops::RangeInclusive,
+    rc::Rc,
+    sync::atomic::{AtomicU64, Ordering},
+};
 
 /// Built beyond each end of the view, so rows do not pop in while scrolling.
 const OVERDRAW: Pixels = px(200.);
@@ -61,6 +68,39 @@ impl WheelArea for CountedWheel {
     }
 }
 
+/// Numbers for the rows of a list, by index: no other row of the app has the same one, and it
+/// stays with its row when the index changes. Holds the rows built in the last two frames.
+#[derive(Default)]
+struct RowNumbers {
+    now: HashMap<usize, u64>,
+    before: HashMap<usize, u64>,
+}
+
+impl RowNumbers {
+    /// The number of row `ix`, a new one if it was not built in the frame before.
+    fn get(&mut self, ix: usize) -> u64 {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let before = self.before.get(&ix).copied();
+        let number = || before.unwrap_or_else(|| NEXT.fetch_add(1, Ordering::Relaxed));
+        *self.now.entry(ix).or_insert_with(number)
+    }
+
+    /// Begins a frame.
+    fn next_frame(&mut self) {
+        self.before = mem::take(&mut self.now);
+    }
+
+    /// Takes over a change of the rows: `moved` gives the new index of a row, `None` if it is gone.
+    fn follow(&mut self, moved: impl Fn(usize) -> Option<usize>) {
+        for numbers in [&mut self.now, &mut self.before] {
+            let old = mem::take(numbers).into_iter();
+            *numbers = old
+                .filter_map(|(ix, number)| Some((moved(ix)?, number)))
+                .collect();
+        }
+    }
+}
+
 /// The state of a virtual list, kept on the view across frames.
 ///
 /// `K` identifies a row (an entity id, a path): [`Rows::sync`] compares keys to tell which rows
@@ -75,6 +115,10 @@ pub struct Rows<K> {
     /// The row kept built while it holds the focus ([`Rows::keep_focused`]).
     focused: Option<(usize, FocusHandle)>,
     wheel_moves: Rc<Cell<usize>>,
+    numbers: Rc<RefCell<RowNumbers>>,
+    /// Where the list stood before it scrolled to a new failure line, until the work deferred by
+    /// that draw is done.
+    before_line: Rc<Cell<Option<ListOffset>>>,
 }
 
 impl<K: PartialEq> Rows<K> {
@@ -88,15 +132,15 @@ impl<K: PartialEq> Rows<K> {
             hinted_width: Rc::default(),
             focused: None,
             wheel_moves: Rc::default(),
+            numbers: Rc::default(),
+            before_line: Rc::default(),
         }
     }
 
-    /// How many rows the list has.
     pub fn len(&self) -> usize {
         self.keys.len()
     }
 
-    /// Whether the list has no rows.
     pub fn is_empty(&self) -> bool {
         self.keys.is_empty()
     }
@@ -114,6 +158,8 @@ impl<K: PartialEq> Rows<K> {
     /// row. A list at its very top stays at its top (new rows there show), and a list following
     /// its tail keeps following it. Costs a pass or two over the keys: call it when the rows
     /// change, not on every frame.
+    ///
+    /// Decision record: `docs/adr/0061-list-splices-keep-place.md`.
     pub fn sync(&mut self, keys: Vec<K>) -> bool {
         if keys == self.keys {
             return false;
@@ -128,8 +174,6 @@ impl<K: PartialEq> Rows<K> {
             .take_while(|(old, new)| old == new)
             .count();
         let (old_rest, new_rest) = (&self.keys[prefix..], &keys[prefix..]);
-        // One run removed and rows added at the end, as a log that drops its oldest lines: two
-        // splices keep the measured heights of the rows after the run; one would drop them all.
         let cut = new_rest.first().and_then(|first| {
             let cut = old_rest.iter().skip(1).position(|old| old == first)? + 1;
             new_rest.starts_with(&old_rest[cut..]).then_some(cut)
@@ -153,21 +197,24 @@ impl<K: PartialEq> Rows<K> {
             self.state.splice(replaced.clone(), added);
             (replaced, added)
         };
-        if let Some((ix, handle)) = self.focused.take() {
-            self.focused = if replaced.contains(&ix) {
-                // The splice dropped the row's handle: mark the row again where its key went.
-                let found = keys.iter().position(|key| *key == self.keys[ix]);
-                found.map(|ix| {
-                    self.set_focus_handle(ix, Some(handle.clone()));
-                    (ix, handle)
-                })
+        let old_keys = &self.keys;
+        let moved = |ix: usize| {
+            if replaced.contains(&ix) {
+                keys.iter().position(|key| *key == old_keys[ix])
             } else if ix >= replaced.end {
-                Some((ix - replaced.len() + added, handle))
+                Some(ix - replaced.len() + added)
             } else {
-                Some((ix, handle))
-            };
+                Some(ix)
+            }
+        };
+        self.numbers.borrow_mut().follow(moved);
+        if let Some((old, handle)) = self.focused.take() {
+            let ix = moved(old);
+            if let Some(ix) = ix.filter(|_| replaced.contains(&old)) {
+                self.set_focus_handle(ix, Some(handle.clone()));
+            }
+            self.focused = ix.map(|ix| (ix, handle));
         }
-        // New rows come without a height hint and would count as 0 px until built.
         self.state.clone().with_uniform_item_height(self.row_height);
         if at_top {
             self.state.scroll_to(ListOffset::default());
@@ -177,7 +224,6 @@ impl<K: PartialEq> Rows<K> {
                 .iter()
                 .position(|key| *key == self.keys[anchor.item_ix])
         {
-            // gpui moves an anchor inside a splice to the splice's start.
             self.state.scroll_to(ListOffset { item_ix, ..anchor });
         }
         self.keys = keys;
@@ -205,10 +251,11 @@ impl<K: PartialEq> Rows<K> {
 
     /// Gives row `ix` a focus handle or takes it away, keeping the view where it is; the row
     /// loses its height hint.
+    ///
+    /// Decision record: `docs/adr/0061-list-splices-keep-place.md`.
     fn set_focus_handle(&self, ix: usize, handle: Option<FocusHandle>) {
         let top = self.state.logical_scroll_top();
         self.state.splice_focusable(ix..ix + 1, [handle]);
-        // gpui moves an anchor inside a splice to the splice's start, dropping its offset.
         if top.item_ix == ix {
             self.state.scroll_to(top);
         }
@@ -222,8 +269,15 @@ impl<K: PartialEq> Rows<K> {
         }
     }
 
-    /// Scrolls just enough to show row `ix` whole. Redraw the view after it.
+    /// Scrolls just enough to show row `ix` whole. Redraw the view after it. Called in work that
+    /// a row deferred while it was drawn, it takes the place of the scroll to a new failure line
+    /// in that draw.
+    ///
+    /// Decision record: `docs/adr/0140-failures-say-why-in-the-apps-language.md`.
     pub fn reveal(&self, ix: usize) {
+        if let Some(top) = self.before_line.take() {
+            self.state.scroll_to(top);
+        }
         self.state.scroll_to_reveal_item(ix);
     }
 
@@ -269,16 +323,26 @@ impl<K: PartialEq> Rows<K> {
 
     /// The list element; `render_row` builds row `ix` and is called only for rows in or near the
     /// view. Give the element a height (`flex_1().min_h_0()`, `h(..)`): it has none of its own.
-    /// Padding on it goes around the scrolling rows; space between rows belongs to the rows.
+    /// Padding on it goes around the scrolling rows; space between rows belongs to the rows. The
+    /// list scrolls to a failure line that appears in a row, as [`RevealingRows`] says.
     pub fn list(
         &self,
-        render_row: impl FnMut(usize, &mut Window, &mut App) -> AnyElement + 'static,
+        mut render_row: impl FnMut(usize, &mut Window, &mut App) -> AnyElement + 'static,
     ) -> RowList {
+        let revealing = RevealingRows::default();
+        let (rows, numbers) = (revealing.clone(), self.numbers.clone());
+        let render_row = move |ix: usize, window: &mut Window, cx: &mut App| {
+            let id = ("row", numbers.borrow_mut().get(ix));
+            rows.row(id, render_row(ix, window, cx)).into_any_element()
+        };
         RowList {
             state: self.state.clone(),
             row_height: self.row_height,
             hinted_width: self.hinted_width.clone(),
             wheel_moves: self.wheel_moves.clone(),
+            numbers: self.numbers.clone(),
+            before_line: self.before_line.clone(),
+            revealing,
             list: Some(list(self.state.clone(), render_row)),
             style: StyleRefinement::default(),
             scrollbar: false,
@@ -292,6 +356,9 @@ pub struct RowList {
     row_height: Pixels,
     hinted_width: Rc<Cell<Option<Pixels>>>,
     wheel_moves: Rc<Cell<usize>>,
+    numbers: Rc<RefCell<RowNumbers>>,
+    before_line: Rc<Cell<Option<ListOffset>>>,
+    revealing: RevealingRows,
     list: Option<List>,
     style: StyleRefinement,
     scrollbar: bool,
@@ -364,7 +431,16 @@ impl Element for RowList {
         cx: &mut App,
     ) -> Hitbox {
         let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
-        child.prepaint(window, cx);
+        self.numbers.borrow_mut().next_frame();
+        let top = self.state.logical_scroll_top();
+        let prepaint = |window: &mut Window| {
+            child.prepaint(window, cx);
+        };
+        if self.revealing.prepaint_list(&self.state, window, prepaint) {
+            self.before_line.set(Some(top));
+            let before_line = self.before_line.clone();
+            window.defer(cx, move |_, _| before_line.set(None));
+        }
         let width = self.state.viewport_bounds().size.width;
         if self.hinted_width.get() != Some(width) {
             self.state.clone().with_uniform_item_height(self.row_height);
@@ -501,7 +577,6 @@ mod tests {
 
     #[test]
     fn repeated_keys_at_both_ends_do_not_overlap() {
-        // [1, 1] → [1, 1, 1]: the common prefix and suffix must not count the same rows twice.
         let mut rows = rows(0..0);
         rows.sync(vec![1, 1]);
         rows.sync(vec![1, 1, 1]);
@@ -517,7 +592,6 @@ mod tests {
         assert!(rows.sync(keys(10..110)));
         assert_eq!(top(&rows), at(30, 3.0));
         assert_eq!(rows.state.item_count(), 100);
-        // A fixed first row stays; the run after it drops, as a capped log with a header.
         let mut old = vec![9999];
         old.extend(10..110);
         rows.sync(old);
@@ -527,7 +601,6 @@ mod tests {
         rows.sync(new);
         assert_eq!(top(&rows), at(45, 1.0));
         assert_eq!(rows.state.item_count(), 106);
-        // The row on top dropped: the view moves to the first row kept after the run.
         rows.sync(keys(60..130));
         assert_eq!(top(&rows), at(0, 0.0));
         assert_eq!(rows.keys()[0], 60);
@@ -555,13 +628,11 @@ mod tests {
 
     #[test]
     fn a_row_added_above_and_one_dropped_below_keep_the_view_on_the_same_rows() {
-        // A capped history: a new row on top, the oldest one at the end drops.
         let mut rows = rows(0..100);
         rows.state.scroll_to(at(40, 3.0));
         assert!(rows.sync(with(&[1000], 0..99)));
         assert_eq!(top(&rows), at(41, 3.0));
         assert_eq!(rows.state.item_count(), 100);
-        // At the very top, the new row shows.
         let mut rows = self::rows(0..100);
         rows.sync(with(&[1000], 0..99));
         assert_eq!(top(&rows), at(0, 0.0));
@@ -584,7 +655,6 @@ mod tests {
         swapped.swap(40, 60);
         rows.sync(swapped);
         assert_eq!(top(&rows), at(60, 3.0));
-        // Pinned: it moves to the first place.
         rows.sync(with(&[40], (0..100).filter(|&k| k != 40)));
         assert_eq!(top(&rows), at(0, 3.0));
     }
@@ -737,8 +807,6 @@ mod tests {
     #[gpui::test]
     fn a_frame_builds_only_the_rows_in_and_near_the_view(cx: &mut TestAppContext) {
         let (view, cx) = nested(cx, MANY, false, true);
-        // 50 px of view and the overdraw on each side, in 15 px rows, with one partly shown at
-        // each edge.
         let most = ((50.0 + 2.0 * OVERDRAW.as_f32()) / ROW).ceil() as usize + 2;
         let built = cx.update(|_, cx| view.read(cx).built.clone());
         for _ in 0..3 {
@@ -763,7 +831,6 @@ mod tests {
             let (offset, _, page) = positions(cx, &view);
             assert!(offset < 0.0, "the list kept still: {offset}");
             assert_eq!(page, 0.0, "the page moved with the list");
-            // Near the end of the 10,000 rows, then wheel to the last one.
             cx.update(|_, cx| view.read(cx).rows.reveal(MANY as usize - 3));
             draw(cx);
             loop {
@@ -789,7 +856,6 @@ mod tests {
     fn at_the_list_top_an_upward_wheel_scrolls_the_page(cx: &mut TestAppContext) {
         for component in [false, true] {
             let (view, cx) = nested(cx, MANY, component, true);
-            // Over the page's top part: the page moves until the list is under (100, 20).
             while positions(cx, &view).2 > -60.0 {
                 wheel(cx, 20.0, -1.0);
             }
@@ -803,7 +869,6 @@ mod tests {
 
     #[gpui::test]
     fn a_short_list_passes_the_first_wheel_on(cx: &mut TestAppContext) {
-        // Three 15 px rows fit in 50 px.
         let (view, cx) = nested(cx, 3, false, true);
         assert_eq!(positions(cx, &view).1, 0.0);
         wheel(cx, 90.0, -1.0);
@@ -826,7 +891,6 @@ mod tests {
 
     #[test]
     fn rows_are_in_view_by_their_heights_and_the_place_of_the_list() {
-        // Rows 3 to 5 of ten: from 45 to 85, with 5 more of space below.
         let is_in_view = |top, view| is_in_view(3..=5, &[px(ROW); 10], px(5.0), top, px(view));
         for (top, view, expected) in [
             (at(0, 0.0), 85.0, true),
@@ -836,7 +900,6 @@ mod tests {
             (at(3, 1.0), 60.0, false),
             (at(3, 0.0), 39.0, false),
             (at(0, 0.0), 0.0, false),
-            // Past the end, so at the end: all ten rows are 150 tall.
             (at(9, 0.0), 120.0, true),
             (at(9, 0.0), 500.0, true),
             (at(9, 0.0), 100.0, false),
@@ -847,7 +910,6 @@ mod tests {
 
     #[gpui::test]
     fn show_moves_only_rows_out_of_view_and_puts_the_first_at_the_top(cx: &mut TestAppContext) {
-        // The view is 50 tall.
         let (view, cx) = nested(cx, 100, false, true);
         for (from, rows, expected) in [
             (at(10, 0.0), 11..=12, None),
@@ -893,7 +955,6 @@ mod tests {
         assert_eq!((above, below), (Some(false), Some(false)));
         let row = row.expect("row 9000 built");
         assert!(row.top() >= viewport.top() && row.bottom() <= viewport.bottom());
-        // The row shows at the bottom edge: scrolled just enough.
         assert_eq!(row.bottom(), viewport.bottom());
 
         cx.update(|_, cx| view.read(cx).rows.reveal(10));
@@ -919,13 +980,11 @@ mod tests {
             max > 0.0 && offset == -max
         };
         cx.update(|_, cx| view.read(cx).rows.follow_tail());
-        // Rows that fit, then rows that overflow at once: the view goes to the end.
         sync(cx, 0..2);
         sync(cx, 0..40);
         assert!(at_end(cx));
         sync(cx, 0..60);
         assert!(at_end(cx));
-        // A capped log: the oldest rows drop as new ones come.
         sync(cx, 20..80);
         assert!(at_end(cx));
 
@@ -939,7 +998,6 @@ mod tests {
             "the view moved while scrolled away"
         );
         sync(cx, 30..100);
-        // Ten rows dropped above the view: it stays on the same rows, ten rows nearer the top.
         assert_eq!(positions(cx, &view).0, offset + 10.0 * ROW);
 
         while !at_end(cx) {
@@ -970,7 +1028,6 @@ mod tests {
         let measured = (COUNT - 1) as f32 * ROW + 100.0 - 50.0;
         assert_eq!(max(cx), measured);
 
-        // A row added at the end comes with the hint; the tall row keeps its height.
         cx.update(|_, cx| view.update(cx, |view, _| view.rows.sync(keys(0..COUNT + 1))));
         assert_eq!(max(cx), measured + ROW);
         cx.update(|_, cx| {
@@ -984,7 +1041,6 @@ mod tests {
         draw(cx);
         assert_eq!(max(cx), measured + ROW);
 
-        // Out of view and overdraw, a remeasured row keeps its last height until it is built.
         cx.update(|_, cx| view.read(cx).rows.reveal(COUNT as usize));
         draw(cx);
         tall.set(Some((1, 40.0)));
@@ -994,7 +1050,6 @@ mod tests {
         cx.update(|_, cx| view.read(cx).rows.to_top());
         draw(cx);
         assert_eq!(max(cx), measured + ROW - 60.0);
-        // Out of range: nothing to measure.
         cx.update(|_, cx| view.read(cx).rows.remeasure(COUNT as usize + 1));
     }
 
@@ -1007,7 +1062,6 @@ mod tests {
         rows.keep_focused(Some((40, handle.clone())));
         assert_eq!(top(&rows), at(40, 3.0), "marking moved the view");
         assert_eq!(mark(&rows), Some(40));
-        // Rows added above, removed above, one added at the head as one drops at the tail.
         rows.sync(with(&[500, 501, 502], 0..100));
         assert_eq!(mark(&rows), Some(43));
         rows.sync(keys(0..100));
@@ -1015,12 +1069,10 @@ mod tests {
         rows.sync(with(&[1000], 0..99));
         assert_eq!(mark(&rows), Some(41));
         assert_eq!(top(&rows), at(41, 3.0));
-        // Rows changed below it leave it alone; its own row gone, the mark goes.
         rows.sync(with(&[1000], 0..50));
         assert_eq!(mark(&rows), Some(41));
         rows.sync(with(&[1000], (0..50).filter(|&k| k != 40)));
         assert_eq!(mark(&rows), None);
-        // Out of range, or cleared: no mark, and the view stays.
         rows.keep_focused(Some((500, handle.clone())));
         assert_eq!(mark(&rows), None);
         rows.keep_focused(Some((20, handle)));
@@ -1055,7 +1107,6 @@ mod tests {
         cx.update(|_, cx| view.read(cx).rows.reveal(5_000));
         assert!(frame(cx).contains(&1), "the focused row was not built");
 
-        // Rows added above: the row and its mark move to 4.
         cx.update(|_, cx| {
             view.update(cx, |view, _| {
                 view.rows.sync(with(&[100_000, 100_001, 100_002], 0..MANY))

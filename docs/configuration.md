@@ -17,6 +17,15 @@ description; `toolcrab settings set` changes one while the app runs (see [cli.md
 Only your user can read these folders: file modes on macOS and Linux, the user profile's
 permissions on Windows. They are not encrypted.
 
+**Removing Toolcrab.** `toolcrab uninstall` deletes the downloaded models (`models` in the data
+folder) and the downloaded updates, and leaves the other folders with your settings, history and
+recordings. The updates are in `~/Library/Application Support/toolcrab/updates` on macOS, in
+`$XDG_CACHE_HOME/toolcrab/updates` (usually `~/.cache/toolcrab/updates`) on Linux and in
+`%LOCALAPPDATA%\toolcrab\cache\updates` on Windows. If you delete the app another way on macOS or
+Linux, "Remove them" in the window that then asks deletes the same. The Windows uninstaller deletes
+the same too. Delete by hand what else you do not need. The steps:
+[Removing Toolcrab](cli.md#removing-toolcrab).
+
 **Backups (macOS only).** Toolcrab excludes the clipboard history (`toolcrab/clipboard`: the
 history, its images and formatting) and the downloaded models (`toolcrab/models`) from Time
 Machine, and sets the flag again at every start. Restoring a backup or moving to a new Mac
@@ -321,6 +330,11 @@ voice_<language> = "auto"      # one per language: voice_en, voice_de, voice_es,
                                # first female voice) or the id of one of its voices, such
                                # as voice_ru = "ru-m2"; any other word reads as "auto";
                                # a change applies from the next reading
+portuguese_numbers = "auto"    # whose number words Portuguese is read with: "auto" (by the
+                               # system's first language: Portugal's for pt-PT and the regions
+                               # Unicode CLDR groups with it, else Brazil's), "brazil" (16 is
+                               # "dezesseis") or "portugal" ("dezasseis"); any other word
+                               # reads as "auto"; a change applies from the next reading
 
 [text]
 model = "gemma-4-e4b"          # the text model the text actions run on: "gemma-4-e2b",

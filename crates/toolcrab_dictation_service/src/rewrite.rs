@@ -1,6 +1,6 @@
-//! The language model that rewrites a dictation's text for a text action (`actions`): the
-//! engine behind `Rewriter` and the language of a dictation for the instruction; the filling and
-//! the message the model gets are `toolcrab_text_service::prompt`'s.
+//! The language model that rewrites a dictation's text for a text action ([`crate::actions`]): the
+//! engine behind [`Rewriter`] and the language of a dictation for the instruction; the filling and
+//! the message the model gets are [`toolcrab_text_service::prompt`]'s.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -18,7 +18,7 @@ use super::dictation::{Chunk, Dictation};
 pub trait Rewriter: Send + Sync {
     /// Rewrites `user` as `system` instructs, generated with `opts`, blocking until done; each
     /// piece of the answer goes to `on_piece` as it comes, the whole answer is returned. Gives
-    /// `RewriteError::Cancelled` soon after `cancel` is set.
+    /// [`RewriteError::Cancelled`] soon after `cancel` is set.
     fn rewrite(
         &self,
         system: &str,
@@ -64,15 +64,15 @@ impl Rewriter for NoRewriter {
     }
 }
 
-/// The rewriter over the text model of a `TextService`: ready while the chosen model's file is
-/// there, as `model_present` was last told.
+/// The rewriter over the text model of a [`TextService`]: ready while the chosen model's file is
+/// there, as [`Rewriter::model_present`] was last told.
 pub struct ModelRewriter {
     service: TextService,
     present: AtomicBool,
 }
 
 impl ModelRewriter {
-    /// Not ready until `model_present(true)`.
+    /// Not ready until [`model_present(true)`](Rewriter::model_present).
     pub fn new(service: TextService) -> Self {
         Self {
             service,
@@ -124,27 +124,33 @@ pub fn main_language(chunks: &[Chunk]) -> Option<&str> {
         .map(|(lang, _)| lang)
 }
 
-/// The code the language of `d`'s text is tagged with: `text_lang`, else the main language of
-/// its chunks; not checked against the text.
+/// The code the language of `d`'s text is tagged with: [`Dictation::text_lang`], else the main
+/// language of its chunks; not checked against the text.
 pub fn tagged_language(d: &Dictation) -> Option<&str> {
     d.text_lang.as_deref().or_else(|| main_language(&d.chunks))
 }
 
-/// `tagged_language(d)` when it is an offered language and more than half of the letters of
+/// [`tagged_language`] of `d` when it is an offered language and more than half of the letters of
 /// the text are in its scripts, else `None`.
 pub fn source_language(d: &Dictation) -> Option<&str> {
     prompt::source_language(tagged_language(d), &d.text)
 }
 
-/// `instruction` with every `LANG` replaced by the English name of `source_language(d)`
-/// (`UNKNOWN_LANGUAGE` without one) and, with a `target` code, every `TARGET` by its English
+/// `instruction` with every [`LANG`] replaced by the English name of [`source_language`] of `d`
+/// ([`UNKNOWN_LANGUAGE`] without one) and, with a `target` code, every [`TARGET`] by its English
 /// name.
 pub fn fill(instruction: &str, d: &Dictation, target: Option<&str>) -> String {
     prompt::fill(instruction, source_language(d), target)
 }
 
 #[cfg(any(test, feature = "test-support"))]
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg_attr(
+    not(test),
+    allow(
+        dead_code,
+        reason = "with `test-support` alone no answer is scripted in steps; only the tests of this crate do that"
+    )
+)]
 pub mod fake {
     use std::collections::VecDeque;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -396,7 +402,7 @@ mod tests {
                     partial: " \n".into(),
                 }),
             ),
-            (LlmError::OutOfMemory, failed(LlmError::OutOfMemory)),
+            (LlmError::OutOfMemory, RewriteError::OutOfMemory),
             (
                 LlmError::Engine("decode -1".into()),
                 failed(LlmError::Engine("decode -1".into())),
@@ -554,7 +560,6 @@ mod tests {
                 "ru",
                 Some("Russian"),
             ),
-            // 4 Cyrillic letters, 4 Latin: no majority.
             ("abcd абвг", "ru", None),
             ("abcd абвгд", "ru", Some("Russian")),
             ("abcde абвг", "ru", None),

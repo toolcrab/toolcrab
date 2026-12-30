@@ -1,4 +1,4 @@
-//! Hears a phrase for a field of any feature (`toolcrab_ui::phrase`) with the service's probe.
+//! Hears a phrase for a field of any feature ([`toolcrab_ui::phrase`]) with the service's probe.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -53,10 +53,10 @@ impl PhraseSource for ProbeSource {
         });
     }
 
+    /// Decision record: `docs/adr/0077-dictation-errors-and-phrase-probe.md`.
     fn start(&self, cx: &mut App) -> Result<u64, String> {
         let owner = self.owner.get() + 1;
         self.owner.set(owner);
-        // A refusal of the service stands in its snapshot.
         let start = move |handle: &DictationHandle| drop(handle.probe_start(Some(owner)));
         let access = self.gate.check();
         if let Err(error) = &access {
@@ -97,7 +97,7 @@ impl PhraseSource for ProbeSource {
 mod tests {
     use std::time::{Duration, Instant};
 
-    use gpui::{ClickEvent, TestAppContext};
+    use gpui::TestAppContext;
     use toolcrab_fetch::DownloadError;
     use toolcrab_platform::Permission;
     use toolcrab_speech::models::{MODELS, TURBO_Q5, VAD};
@@ -163,7 +163,7 @@ mod tests {
         }
 
         fn press(&self, button: SetupButton, cx: &mut App) {
-            button.click(&ClickEvent::default(), cx);
+            button.click(cx);
             self.settle(cx);
         }
 
@@ -376,7 +376,6 @@ mod tests {
             let service = Service::start(&rig, granted, cx);
             let phrase = Phrase::default();
             assert_eq!(offered(cx), Offer::Ready);
-            // The speech detector's file is there.
             for id in [TURBO_Q5, "turbo"] {
                 service.choose(id);
                 assert!(service.settle(cx), "{id}: the views hear of it");
@@ -403,7 +402,7 @@ mod tests {
             assert_eq!((offered(cx), phrase.mic(cx)), (Offer::Absent, Mic::Absent));
             assert_eq!(phrase.line(cx), None, "the open line goes too");
             assert_eq!(phrase.click(cx), Ok(()));
-            SetupButton::Download.click(&ClickEvent::default(), cx);
+            SetupButton::Download.click(cx);
             assert_eq!(phrase.line(cx), None);
             assert_eq!(service.handle.snapshot().model, ModelState::Missing);
             service.handle.shutdown();
@@ -418,13 +417,12 @@ mod tests {
             let mut phrase = Phrase::default();
             phrase.click(cx).unwrap();
             assert_eq!(offered(cx), missing(whole()));
-            // The module still holds its handle.
             service.handle.shutdown();
             assert!(service.follow(cx), "the views hear of it");
             assert_eq!((offered(cx), phrase.mic(cx)), (Offer::Absent, Mic::Absent));
             assert_eq!(phrase.line(cx), None);
             assert_eq!(phrase.click(cx), Ok(()));
-            SetupButton::Download.click(&ClickEvent::default(), cx);
+            SetupButton::Download.click(cx);
             assert_eq!(service.handle.snapshot().model, ModelState::Missing);
         });
     }

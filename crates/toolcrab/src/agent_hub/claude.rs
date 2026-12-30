@@ -1,7 +1,7 @@
 //! Claude Code's live status as the bridge reports it: what `toolcrab claude-status-line` and
-//! `toolcrab claude-hook` read from Claude Code's JSON on stdin (`from_status_line`,
-//! `from_hook`), the compact status line they print, and what the app keeps of it in memory
-//! (`Live`). Only a project folder's name leaves the bridge, never a path, a prompt or a
+//! `toolcrab claude-hook` read from Claude Code's JSON on stdin ([`from_status_line`],
+//! [`from_hook`]), the compact status line they print, and what the app keeps of it in memory
+//! ([`Live`]). Only a project folder's name leaves the bridge, never a path, a prompt or a
 //! transcript. Pure: no GPUI, no IO, the time is passed in.
 
 use serde::{Deserialize, Serialize};
@@ -211,8 +211,7 @@ impl Live {
         self.sessions.is_empty() && self.five_hour.is_none() && self.seven_day.is_none()
     }
 
-    /// The session `id`, made when new; the one heard of longest ago gives way at
-    /// `MAX_SESSIONS`.
+    /// The session `id`, made when new; the one heard of longest ago gives way at [`MAX_SESSIONS`].
     fn session(&mut self, id: &str, now: u64) -> &mut Session {
         let id = cut(id);
         let index = match self.sessions.iter().position(|session| session.id == id) {

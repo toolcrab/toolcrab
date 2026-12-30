@@ -6,10 +6,10 @@ use std::time::{Duration, Instant};
 
 use toolcrab_platform::{AudioSide, Permission, TapError};
 
-use super::volume::TapTarget;
+use super::volume::{Remedy, TapTarget, remedy};
 
-/// Meters run while the UI renewed its request within this time (it renews about 12 times a
-/// second while the mixer is on screen), so they stop well within a second after it is hidden.
+/// Meters run while the UI renewed its request within this time, so they stop well within a
+/// second after it is hidden.
 pub const METER_LEASE: Duration = Duration::from_millis(600);
 
 /// Peaks below this many dB under full scale show as level 0.
@@ -27,7 +27,18 @@ pub struct FailedStart {
     pub target: TapTarget,
     /// Failed starts in a row on this target (at least 1).
     pub attempts: u32,
-    pub retry_at: Instant,
+    /// `None`: no retry can help ([`Remedy::Nothing`]).
+    pub retry_at: Option<Instant>,
+}
+
+impl FailedStart {
+    /// What the log says about the next try.
+    pub fn next_try(&self) -> String {
+        match self.retry_at {
+            Some(_) => format!("trying again in {:?}", retry_delay(self.attempts)),
+            None => "not trying again".into(),
+        }
+    }
 }
 
 /// The wait before the next try after `attempts` failures in a row.
@@ -36,11 +47,12 @@ pub fn retry_delay(attempts: u32) -> Duration {
     (RETRY_FIRST * 2u32.pow(doublings)).min(RETRY_MAX)
 }
 
-/// The record after a failed start on `target` at `now`: the count goes on for the same
-/// target and starts over for a new one.
+/// The record after a start on `target` that failed with `error` at `now`: the count goes on for
+/// the same target and starts over for a new one.
 pub fn record_failure(
     previous: Option<&FailedStart>,
     target: TapTarget,
+    error: &TapError,
     now: Instant,
 ) -> FailedStart {
     let attempts = match previous {
@@ -48,7 +60,7 @@ pub fn record_failure(
         _ => 1,
     };
     FailedStart {
-        retry_at: now + retry_delay(attempts),
+        retry_at: (remedy(error) != Remedy::Nothing).then(|| now + retry_delay(attempts)),
         target,
         attempts,
     }
@@ -61,7 +73,7 @@ pub fn waiting_targets(
 ) -> BTreeMap<String, TapTarget> {
     failed
         .iter()
-        .filter(|(_, failed)| now < failed.retry_at)
+        .filter(|(_, failed)| failed.retry_at.is_none_or(|at| now < at))
         .map(|(app, failed)| (app.clone(), failed.target.clone()))
         .collect()
 }
@@ -76,14 +88,14 @@ pub fn keep_wanted<'a>(
 }
 
 /// How long until the first of `failed` may be tried again (zero when one is due already);
-/// `None` without any.
+/// `None` without one to try again.
 pub fn next_retry<'a>(
     failed: impl IntoIterator<Item = &'a FailedStart>,
     now: Instant,
 ) -> Option<Duration> {
     failed
         .into_iter()
-        .map(|failed| failed.retry_at.saturating_duration_since(now))
+        .filter_map(|failed| Some(failed.retry_at?.saturating_duration_since(now)))
         .min()
 }
 
@@ -99,9 +111,8 @@ pub use toolcrab_core::lease::lease_active;
 /// The steps from the `current` meters to the wanted ones. `playing` maps each controllable
 /// app with an open output stream to its pids; apps in `volume_taps` already have a volume
 /// tap (whose meter is used instead, so they never get a second tap); `failed` holds targets
-/// whose meter could not start and must wait (see `waiting_targets`); a changed target is tried
-/// at once. Without `metering`
-/// or an output device every meter goes.
+/// whose meter could not start and must wait (see [`waiting_targets`]); a changed target is
+/// tried at once. Without `metering` or an output device every meter goes.
 pub fn plan_meters(
     playing: &BTreeMap<String, Vec<toolcrab_platform::Pid>>,
     volume_taps: &BTreeSet<String>,
@@ -137,7 +148,7 @@ pub fn plan_meters(
     actions
 }
 
-/// The meter each app should have now (see `plan_meters` for the arguments).
+/// The meter each app should have now (see [`plan_meters`] for the arguments).
 pub fn wanted_meters(
     playing: &BTreeMap<String, Vec<toolcrab_platform::Pid>>,
     volume_taps: &BTreeSet<String>,
@@ -162,7 +173,7 @@ pub fn wanted_meters(
 }
 
 /// A peak (1.0 = full scale) on a 0–1 scale that follows loudness: decibels from
-/// `LEVEL_FLOOR_DB` (0) to 0 dB (1), clamped.
+/// [`LEVEL_FLOOR_DB`] (0) to 0 dB (1), clamped.
 pub fn display_level(peak: f32) -> f32 {
     if !peak.is_finite() || peak <= 0.0 {
         return 0.0;
@@ -172,7 +183,7 @@ pub fn display_level(peak: f32) -> f32 {
 }
 
 /// The next shown level: it jumps up at once to a louder `peak` (fast attack) and falls by at
-/// most `LEVEL_RELEASE_PER_SECOND` × `elapsed` towards a quieter one (slow release).
+/// most [`LEVEL_RELEASE_PER_SECOND`] × `elapsed` towards a quieter one (slow release).
 pub fn smooth(previous: f32, peak: f32, elapsed: Duration) -> f32 {
     let target = display_level(peak);
     if target >= previous {
@@ -185,13 +196,15 @@ pub fn smooth(previous: f32, peak: f32, elapsed: Duration) -> f32 {
 /// What decides which device levels (the master rows' meters) run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct LevelWants {
-    /// A surface showing the sound panel renewed its lease (`lease_active`).
+    /// A surface showing the sound panel renewed its lease ([`lease_active`]).
     pub shown: bool,
     /// The panel's device controls (the master rows) are open; closed, no device level runs.
     pub controls_open: bool,
     /// The user turned the microphone part on (off by default).
     pub mic_on: bool,
-    /// This OS measures the default output / input (`OutputLevel`, `InputLevel`).
+    /// This OS measures the default output / input
+    /// ([`toolcrab_platform::Capability::OutputLevel`],
+    /// [`toolcrab_platform::Capability::InputLevel`]).
     pub output_level: bool,
     pub input_level: bool,
 }
@@ -247,7 +260,7 @@ pub const ANSWER_POLL: Duration = Duration::from_secs(1);
 /// A device level as the controller keeps it: the device measured and how its start went.
 pub type DeviceLevel<T> = (String, Result<T, TapError>);
 
-/// Whether a level waits for the answer to the microphone prompt (see `ANSWER_POLL`).
+/// Whether a level waits for the answer to the microphone prompt (see [`ANSWER_POLL`]).
 pub fn awaiting_answer<T>(levels: &BTreeMap<AudioSide, DeviceLevel<T>>) -> bool {
     levels
         .values()
@@ -256,11 +269,11 @@ pub fn awaiting_answer<T>(levels: &BTreeMap<AudioSide, DeviceLevel<T>>) -> bool 
 
 /// Why the level of `side` did not start, from the source's `error` and the `microphone`
 /// permission read then: a microphone that failed while the permission reads blocked is
-/// `NoMicrophoneAccess`, so the notice that leads to its settings shows.
+/// [`TapError::NoMicrophoneAccess`], so the notice that leads to its settings shows.
 pub fn level_reason(side: AudioSide, error: TapError, microphone: Permission) -> TapError {
     let blocked = microphone == Permission::Missing { can_request: false };
     match error {
-        TapError::Failed { .. } | TapError::Refused { .. }
+        TapError::Failed { .. } | TapError::Refused { .. } | TapError::NoAudioThread
             if side == AudioSide::Input && blocked =>
         {
             TapError::NoMicrophoneAccess
@@ -269,7 +282,7 @@ pub fn level_reason(side: AudioSide, error: TapError, microphone: Permission) ->
     }
 }
 
-/// `plan_levels` for the controller's `levels`. A failed level stays failed until its device
+/// [`plan_levels`] for the controller's `levels`. A failed level stays failed until its device
 /// changes or the panel shows again, except one waiting for the prompt's answer and one refused
 /// access while the permission read missing that now reads allowed (`mic_regained`): they are
 /// started again while still wanted, so they run as soon as access is granted.
@@ -689,21 +702,57 @@ mod tests {
     #[test]
     fn failures_count_on_for_one_target_and_start_over_for_a_new_one() {
         let now = Instant::now();
-        let first = record_failure(None, target(&[1]), now);
-        assert_eq!((first.attempts, first.retry_at), (1, now + RETRY_FIRST));
-        let second = record_failure(Some(&first), target(&[1]), now);
+        let first = gone(None, &[1], now);
+        assert_eq!(
+            (first.attempts, first.retry_at),
+            (1, Some(now + RETRY_FIRST))
+        );
+        let second = gone(Some(&first), &[1], now);
         assert_eq!(
             (second.attempts, second.retry_at),
-            (2, now + Duration::from_secs(2))
+            (2, Some(now + Duration::from_secs(2)))
         );
-        let moved = record_failure(Some(&second), target(&[1, 2]), now);
+        assert_eq!(second.next_try(), "trying again in 2s");
+        let moved = gone(Some(&second), &[1, 2], now);
         assert_eq!(moved.attempts, 1, "a helper joined: start over");
+    }
+
+    /// The record of a start on `pids` whose processes were gone.
+    fn gone(previous: Option<&FailedStart>, pids: &[u32], now: Instant) -> FailedStart {
+        record_failure(previous, target(pids), &TapError::ProcessesGone, now)
+    }
+
+    #[test]
+    fn only_a_failure_no_retry_can_help_waits_for_a_new_target() {
+        let now = Instant::now();
+        let much_later = now + RETRY_MAX * 1000;
+        let (step, status) = ("create the tap", 1);
+        for (error, retried) in [
+            (TapError::ProcessesGone, true),
+            (TapError::NoOutputDevice, true),
+            (TapError::Failed { step, status }, true),
+            (TapError::Refused { step, status }, true),
+            (TapError::NoAudioThread, false),
+        ] {
+            let failure = record_failure(None, target(&[1]), &error, now);
+            assert_eq!(failure.retry_at.is_some(), retried, "{error:?}");
+            let wake = next_retry([&failure], much_later);
+            assert_eq!(wake, retried.then_some(Duration::ZERO), "{error:?}");
+            let failed = BTreeMap::from([("a".to_string(), failure)]);
+            let waits = !waiting_targets(&failed, much_later).is_empty();
+            assert_eq!(waits, !retried, "{error:?}");
+        }
+        let lost = record_failure(None, target(&[1]), &TapError::NoAudioThread, now);
+        assert_eq!(lost.next_try(), "not trying again");
+        let healing = gone(None, &[2], now);
+        let next = next_retry([&lost, &healing], now);
+        assert_eq!(next, Some(RETRY_FIRST), "the other one still wakes");
     }
 
     #[test]
     fn a_failed_meter_waits_until_its_retry_time_then_is_tried_again() {
         let now = Instant::now();
-        let failed = BTreeMap::from([("a".to_string(), record_failure(None, target(&[1]), now))]);
+        let failed = BTreeMap::from([("a".to_string(), gone(None, &[1], now))]);
         let apps = playing(&[("a", &[1])]);
         let none = BTreeMap::new();
         let early = waiting_targets(&failed, now + Duration::from_millis(999));
@@ -725,7 +774,7 @@ mod tests {
         now: Instant,
     ) -> BTreeMap<String, FailedStart> {
         let mut failed = ["a", "b"]
-            .map(|app| (app.to_string(), record_failure(None, target(&[1]), now)))
+            .map(|app| (app.to_string(), gone(None, &[1], now)))
             .into();
         let wanted = wanted_meters(playing, volume_taps, metering, Some("speakers"));
         keep_wanted(&mut failed, |app| wanted.get(app));
@@ -776,12 +825,8 @@ mod tests {
     fn the_next_retry_is_the_earliest_and_zero_once_due() {
         let now = Instant::now();
         assert_eq!(next_retry([], now), None, "nothing to retry: no wake-up");
-        let first = record_failure(None, target(&[1]), now);
-        let third = record_failure(
-            Some(&record_failure(Some(&first), target(&[1]), now)),
-            target(&[1]),
-            now,
-        );
+        let first = gone(None, &[1], now);
+        let third = gone(Some(&gone(Some(&first), &[1], now)), &[1], now);
         assert_eq!(next_retry([&third], now), Some(Duration::from_secs(4)));
         assert_eq!(next_retry([&third, &first], now), Some(RETRY_FIRST));
         let almost = now + RETRY_FIRST - Duration::from_millis(1);
@@ -895,6 +940,10 @@ mod tests {
         };
         assert_eq!(
             level_reason(Input, failed.clone(), BLOCKED),
+            TapError::NoMicrophoneAccess
+        );
+        assert_eq!(
+            level_reason(Input, TapError::NoAudioThread, BLOCKED),
             TapError::NoMicrophoneAccess
         );
         for allowed in [

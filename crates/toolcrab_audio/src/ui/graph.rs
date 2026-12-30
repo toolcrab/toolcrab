@@ -1,9 +1,9 @@
 //! The numbers of the equalizer's "Points" graph, without gpui: frequency on a log scale from
 //! left to right, gain from bottom to top, one handle per band of the curve.
 //!
-//! The graph edits the `EqCurve` that is played and stored, so nothing is converted. A point is
-//! named by its slot in `EqCurve::bands` and keeps it for its whole life: the filter glides slot
-//! by slot. Only `by_frequency` orders the points. An edit returns the new curve; one that names
+//! The graph edits the [`EqCurve`] that is played and stored, so nothing is converted. A point is
+//! named by its slot in [`EqCurve::bands`] and keeps it for its whole life: the filter glides slot
+//! by slot. Only [`by_frequency`] orders the points. An edit returns the new curve; one that names
 //! an empty slot or gives a number that is not finite changes nothing.
 
 use toolcrab_platform::equalizer::{
@@ -18,7 +18,7 @@ use super::logic::{
 
 /// The sample rate the curve is drawn for, in Hz.
 pub const CURVE_RATE: f32 = 48_000.0;
-/// The scale goes on this far above +`MAX_BAND_DB` and below −`MAX_BAND_DB`, so a handle at the
+/// The scale goes on this far above +[`MAX_BAND_DB`] and below −[`MAX_BAND_DB`], so a handle at the
 /// limit is whole and overlapping boosts still show.
 pub const HEADROOM_DB: f32 = 3.0;
 /// The steps per dB a point's gain is written in.
@@ -35,7 +35,6 @@ pub const WIDTH_STEP: f32 = 0.05;
 /// The width of a new point: one octave, as a slider's band.
 pub const NEW_POINT_Q: f32 = std::f32::consts::SQRT_2;
 
-/// The radius of a drawn handle.
 pub const HANDLE_RADIUS: f32 = 8.0;
 /// A press this close to a handle's centre takes it.
 pub const HIT_RADIUS: f32 = 16.0;
@@ -62,7 +61,7 @@ pub const GRID_HZ: [f32; 10] = [
 /// The gains with a horizontal line, in dB, top to bottom.
 pub const GRID_DB: [i8; 5] = [12, 6, 0, -6, -12];
 
-/// The curve is computed once per this many pixels, for at most `PANEL_MAX_WIDTH` of them.
+/// The curve is computed once per this many pixels, for at most [`PANEL_MAX_WIDTH`] of them.
 const SAMPLE_PIXELS: f32 = 2.0;
 const MAX_SAMPLE_STEPS: usize = (PANEL_MAX_WIDTH / SAMPLE_PIXELS) as usize;
 
@@ -149,7 +148,7 @@ pub fn curve_line(curve: &EqCurve, plot: &Plot) -> Vec<(f32, f32)> {
     line
 }
 
-/// The areas between `line`, a `curve_line` of `plot`, and 0 dB: one outline for each stretch
+/// The areas between `line`, a [`curve_line`] of `plot`, and 0 dB: one outline for each stretch
 /// above or below it, left to right. Each starts and ends on 0 dB and closes along it, so none
 /// crosses itself or another; where the line is at 0 dB there is none.
 pub fn fill_outlines(line: &[(f32, f32)], plot: &Plot) -> Vec<Vec<(f32, f32)>> {
@@ -186,8 +185,7 @@ pub fn gain_grid(plot: &Plot) -> [(f32, String); GRID_DB.len()] {
     GRID_DB.map(|db| (plot.y(f32::from(db)), band_value_text(db)))
 }
 
-/// The slots in use, lowest frequency first, equal ones by slot: the Tab order, the numbers in
-/// labels and the drawing order (the selected handle goes on top of all).
+/// The slots in use, lowest frequency first, equal ones by slot.
 pub fn by_frequency(curve: &EqCurve) -> Vec<usize> {
     let mut points: Vec<(usize, f32)> = curve
         .bands
@@ -216,8 +214,8 @@ pub struct Grab {
     pub offset: (f32, f32),
 }
 
-/// The handle nearest to the mouse, at most `HIT_RADIUS` from its centre. Of handles equally
-/// near: the `selected` one, else the one drawn on top (last in `by_frequency`).
+/// The handle nearest to the mouse, at most [`HIT_RADIUS`] from its centre. Of handles equally
+/// near: the `selected` one, else the one drawn on top (last in [`by_frequency`]).
 pub fn hit(
     curve: &EqCurve,
     plot: &Plot,
@@ -234,12 +232,11 @@ pub fn hit(
             Some((Grab { slot, offset }, offset.0.hypot(offset.1)))
         })
         .filter(|&(_, distance)| distance <= HIT_RADIUS)
-        // The first of equal ones wins.
         .min_by(|a, b| a.1.total_cmp(&b.1))
         .map(|(grab, _)| grab)
 }
 
-/// The point of `grab` moved to the mouse, within the ranges: whole hertz, `DB_STEP` steps.
+/// The point of `grab` moved to the mouse, within the ranges: whole hertz, [`DB_STEP`] steps.
 pub fn drag(curve: &EqCurve, plot: &Plot, grab: Grab, (x, y): (f32, f32)) -> EqCurve {
     edit(curve, grab.slot, |band| {
         band.hz = plot.hz(x + grab.offset.0).round();
@@ -247,8 +244,9 @@ pub fn drag(curve: &EqCurve, plot: &Plot, grab: Grab, (x, y): (f32, f32)) -> EqC
     })
 }
 
-/// A new peak, `NEW_POINT_Q` wide, at (`hz`, `db`) rounded as `drag` does, in the first free
-/// slot, which is returned too. `None` when all `BANDS` are in use or a number is not finite.
+/// A new peak, [`NEW_POINT_Q`] wide, at (`hz`, `db`) rounded as [`drag`] does, in the first free
+/// slot, which is returned too. `None` when all [`toolcrab_platform::equalizer::BANDS`] are in use
+/// or a number is not finite.
 pub fn add(curve: &EqCurve, hz: f32, db: f32) -> Option<(EqCurve, usize)> {
     let slot = curve.bands.iter().position(Option::is_none)?;
     let band = EqBand {
@@ -262,7 +260,7 @@ pub fn add(curve: &EqCurve, hz: f32, db: f32) -> Option<(EqCurve, usize)> {
     Some((next, slot))
 }
 
-/// `add` at the mouse.
+/// [`add`] at the mouse.
 pub fn add_at(curve: &EqCurve, plot: &Plot, (x, y): (f32, f32)) -> Option<(EqCurve, usize)> {
     add(curve, plot.hz(x), plot.db(y))
 }
@@ -294,15 +292,15 @@ pub fn set_kind(curve: &EqCurve, slot: usize, kind: BandKind) -> EqCurve {
     edit(curve, slot, |band| band.kind = kind)
 }
 
-/// What the Width control shows for `band`: 0 for the narrowest (for a shelf the steepest) its
-/// kind allows, 1 for the widest, even on the log scale. Read it again after `set_kind`: the
-/// kinds have different ranges.
+/// What the Width control shows for `band`: 0 for the narrowest (for a shelf the steepest) its kind
+/// allows, 1 for the widest, even on the log scale. Read it again after [`set_kind`]: the kinds
+/// have different ranges.
 pub fn width_share(band: &EqBand) -> f32 {
     let (widest, narrowest) = q_limits(band.kind);
     ((narrowest / band.q).ln() / (narrowest / widest).ln()).clamp(0.0, 1.0)
 }
 
-/// With the point in `slot` as wide as `share` of the Width control, see `width_share`.
+/// With the point in `slot` as wide as `share` of the Width control, see [`width_share`].
 pub fn set_width(curve: &EqCurve, slot: usize, share: f32) -> EqCurve {
     edit(curve, slot, |band| {
         let (widest, narrowest) = q_limits(band.kind);
@@ -310,7 +308,7 @@ pub fn set_width(curve: &EqCurve, slot: usize, share: f32) -> EqCurve {
     })
 }
 
-/// The point in `slot` one keyboard step (`LARGE_STEP` of them when `large`) wider or narrower,
+/// The point in `slot` one keyboard step ([`LARGE_STEP`] of them when `large`) wider or narrower,
 /// within the range of its kind.
 pub fn step_width(curve: &EqCurve, slot: usize, wider: bool, large: bool) -> EqCurve {
     let Some(Some(band)) = curve.bands.get(slot) else {
@@ -330,8 +328,8 @@ pub enum Nudge {
     Down,
 }
 
-/// The point in `slot` moved by one keyboard step (`LARGE_STEP` of them when `large`), within
-/// the ranges and rounded as `drag` does.
+/// The point in `slot` moved by one keyboard step ([`LARGE_STEP`] of them when `large`), within the
+/// ranges and rounded as [`drag`] does.
 pub fn nudge(curve: &EqCurve, slot: usize, nudge: Nudge, large: bool) -> EqCurve {
     let steps = if large { LARGE_STEP } else { 1.0 };
     let ratio = 2f32.powf(steps / STEPS_PER_OCTAVE);
@@ -356,12 +354,12 @@ pub fn points_of_sliders(gains: EqGains) -> EqCurve {
 /// What a point's accessibility label says.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct PointLabel {
-    /// The point's place in `by_frequency`, from 1.
+    /// The point's place in [`by_frequency`], from 1.
     pub number: usize,
     pub kind: BandKind,
-    /// As `hz_text`.
+    /// As [`hz_text`].
     pub hz: String,
-    /// As `db_text`.
+    /// As [`db_text`].
     pub db: String,
 }
 
@@ -385,7 +383,7 @@ pub fn hz_text(hz: f32) -> String {
     hz_text_in(&i18n::locale(), hz)
 }
 
-/// `hz_text` in `locale`.
+/// [`hz_text`] in `locale`.
 fn hz_text_in(locale: &str, hz: f32) -> String {
     let hz = hz.round();
     if hz < 1000.0 {
@@ -415,7 +413,7 @@ fn edit(curve: &EqCurve, slot: usize, change: impl FnOnce(&mut EqBand)) -> EqCur
     next
 }
 
-/// `db` on the nearest `DB_STEP`; halfway, away from 0.
+/// `db` on the nearest [`DB_STEP`]; halfway, away from 0.
 fn snap_db(db: f32) -> f32 {
     // Adding 0.0 turns a rounded -0 into 0.
     (db / DB_STEP).round() * DB_STEP + 0.0
@@ -550,11 +548,9 @@ mod tests {
                 }
             );
             assert_eq!(plot.left + plot.width + PLOT_SIDE_ROOM, 10.0 + graph);
-            // A whole handle at the limits, and every gain step on a pixel of its own.
             assert!(plot.y(MAX_BAND_DB) - plot.top >= HANDLE_RADIUS);
             assert!(plot.top + plot.height - plot.y(-MAX_BAND_DB) >= HANDLE_RADIUS);
             assert!(plot.y(0.0) - plot.y(DB_STEP) >= 1.0);
-            // "200" in small text is about 20 px wide.
             for pair in frequency_grid(&plot).windows(2) {
                 assert!(pair[1].0 - pair[0].0 >= 24.0, "{pair:?}");
             }
@@ -565,7 +561,6 @@ mod tests {
 
     #[test]
     fn the_body_has_room_for_the_graph_and_the_four_lines_under_it() {
-        // Each line is 22 px high with a gap of 4 px above it.
         assert_eq!(GRAPH_BODY_HEIGHT, 176.0 + 4.0 * 26.0);
     }
 
@@ -649,7 +644,6 @@ mod tests {
             let (x, y) = PLOT.handle(&curve.bands[3].unwrap());
             let at = line.iter().find(|point| point.0 == x).unwrap();
             close(at.1, y, 0.1);
-            // Nothing passes the handle, and both ends are back near 0 dB.
             let far = |y: f32| (y - ZERO_Y).abs();
             assert!(line.iter().all(|point| far(point.1) <= far(y) + 0.1));
             assert!(far(line[0].1) < 1.0 && far(line.last().unwrap().1) < 1.0);
@@ -713,7 +707,6 @@ mod tests {
     #[test]
     fn a_boost_or_a_cut_is_one_fill_from_edge_to_edge() {
         for db in [6.0, -6.0] {
-            // A shelf at each end keeps the whole curve off 0 dB.
             let shelves = curve(&[
                 (0, band(BandKind::LowShelf, 632.4555, db, MAX_SHELF_Q)),
                 (1, band(BandKind::HighShelf, 632.4555, db, MAX_SHELF_Q)),
@@ -759,7 +752,6 @@ mod tests {
 
     #[test]
     fn a_crossing_is_where_the_line_meets_zero() {
-        // 10 above to 30 below: a quarter of the way.
         let line = [(100.0, 190.0), (140.0, 230.0)];
         assert_eq!(
             fill_of(&line),
@@ -768,7 +760,6 @@ mod tests {
                 vec![(110.0, ZERO_Y), (140.0, 230.0), (140.0, ZERO_Y)],
             ]
         );
-        // From 0 dB, back to it, along it, off again, and across on a sample.
         let line = [
             (100.0, ZERO_Y),
             (110.0, 190.0),
@@ -799,12 +790,10 @@ mod tests {
             ((100.0, ZERO_Y - HIT_RADIUS), Some(2)),
             ((100.0 + HIT_RADIUS + 1.0, ZERO_Y), None),
             ((100.0, ZERO_Y + HIT_RADIUS + 1.0), None),
-            // Within the radius on each axis, outside it on the diagonal.
             ((112.0, ZERO_Y + 12.0), None),
         ] {
             assert_eq!(hit(&curve, &PLOT, press, None).map(|grab| grab.slot), slot);
         }
-        // Selected or not, a far handle and an empty or absent slot are not taken.
         for selected in [2, 5, BANDS] {
             assert_eq!(hit(&curve, &PLOT, (300.0, ZERO_Y), Some(selected)), None);
         }
@@ -815,7 +804,6 @@ mod tests {
         let slot = |curve: &EqCurve, press, selected| {
             hit(curve, &PLOT, press, selected).map(|grab| grab.slot)
         };
-        // Handles at y 200 and 180.
         let near = curve(&[(1, peak(20.0, 0.0)), (6, peak(20.0, 2.0))]);
         assert_eq!(slot(&near, (100.0, 191.0), None), Some(1));
         assert_eq!(slot(&near, (100.0, 189.0), None), Some(6));
@@ -852,7 +840,6 @@ mod tests {
             ((900.0, ZERO_Y), 20_000.0, 0.0),
             ((200.0, -900.0), 200.0, 12.0),
             ((200.0, 900.0), 200.0, -12.0),
-            // In the headroom.
             ((200.0, 70.0), 200.0, 12.0),
             ((200.0, 330.0), 200.0, -12.0),
         ] {
@@ -986,14 +973,12 @@ mod tests {
     #[test]
     fn a_point_without_the_mouse_goes_into_the_widest_gap() {
         close(free_hz(&EqCurve::flat()), 632.4555, 0.1);
-        // Just right and just left of the middle.
         close(free_hz(&curve(&[(0, peak(640.0, 0.0))])), 113.14, 0.1);
         close(free_hz(&curve(&[(0, peak(620.0, 0.0))])), 3521.36, 0.1);
         let high = curve(&[(0, peak(200.0, 0.0)), (1, peak(50.0, 0.0))]);
         close(free_hz(&high), 2000.0, 0.1);
         let ends = curve(&[(0, peak(20.0, 0.0)), (1, peak(20_000.0, 0.0))]);
         close(free_hz(&ends), 632.4555, 0.1);
-        // Ten in a row never land on each other.
         let mut curve = EqCurve::flat();
         for _ in 0..BANDS {
             (curve, _) = add(&curve, free_hz(&curve), 0.0).unwrap();
@@ -1019,7 +1004,6 @@ mod tests {
         assert_eq!(share(&shelf), 0.0);
         let back = set_kind(&shelf, 3, BandKind::Peak).bands[3].unwrap();
         assert_eq!((back.kind, back.q), (BandKind::Peak, MAX_SHELF_Q));
-        // One a shelf may have stays.
         let wide = curve(&[(3, band(BandKind::Peak, 80.0, 3.0, 0.5))]);
         let shelf = set_kind(&wide, 3, BandKind::HighShelf).bands[3].unwrap();
         assert_eq!((shelf.kind, shelf.q), (BandKind::HighShelf, 0.5));
@@ -1065,7 +1049,6 @@ mod tests {
             assert_eq!(end.bands[0], Some(peak(hz, db)), "{key:?} {large}");
             assert_eq!(end.bands[1], start.bands[1]);
         }
-        // From between two steps: onto one.
         let between = curve(&[(0, peak(1000.0, 1.3))]);
         let db = |key| nudge(&between, 0, key, false).bands[0].unwrap().db;
         assert_eq!((db(Nudge::Up), db(Nudge::Down)), (2.0, 1.0));
@@ -1078,7 +1061,6 @@ mod tests {
             (Nudge::Right, 20_000.0, 0.0, (20_000.0, 0.0)),
             (Nudge::Up, 500.0, 12.0, (500.0, 12.0)),
             (Nudge::Down, 500.0, -12.0, (500.0, -12.0)),
-            // The last step is cut short.
             (Nudge::Left, 21.0, 0.0, (20.0, 0.0)),
             (Nudge::Right, 19_500.0, 0.0, (20_000.0, 0.0)),
             (Nudge::Up, 500.0, 11.5, (500.0, 12.0)),
@@ -1089,7 +1071,6 @@ mod tests {
                 assert_eq!((band.hz, band.db), end, "{key:?} {large}");
             }
         }
-        // Every step on the way moves the point and changes its text.
         for (key, from, to) in [
             (Nudge::Right, 20.0, 20_000.0),
             (Nudge::Left, 20_000.0, 20.0),
@@ -1180,7 +1161,6 @@ mod tests {
         let points = points_of_sliders(all);
         assert_eq!(points, EqCurve::from(all));
         assert_eq!(by_frequency(&points).len(), BANDS);
-        // The sound is that of the sliders.
         let some = EqGains([5.0, 0.0, 3.0, 0.0, 0.0, -1.0, 0.0, 3.0, 0.0, 5.0]);
         for hz in BAND_HZ {
             assert_eq!(

@@ -48,7 +48,7 @@ impl Format {
         }
     }
 
-    /// Shown in the section and the settings.
+    /// In English; the UI shows [`crate::ui::logic::format_label`].
     pub fn label(self) -> &'static str {
         match self {
             Format::Hex => "HEX",
@@ -141,8 +141,8 @@ fn percent(share: f64, decimals: usize) -> String {
     format!("{}%", number(share * 100.0, decimals))
 }
 
-/// Why `parse` refused a text. `Display` is the English the commands return; the UI has its
-/// own sentences (`ui::logic::hint_text`).
+/// Why [`parse`] refused a text. `Display` is the English the commands return; the UI has its
+/// own sentences ([`crate::ui::logic::hint_text`]).
 #[derive(Debug, Clone, PartialEq)]
 pub enum ParseError {
     Empty,
@@ -189,7 +189,7 @@ impl std::fmt::Display for ParseError {
 
 impl std::error::Error for ParseError {}
 
-/// The colour written in `input`, in any format `print` writes, or 3- / 4-digit hex.
+/// The colour written in `input`, in any format [`print()`] writes, or 3- / 4-digit hex.
 pub fn parse(input: &str) -> Result<Rgb, ParseError> {
     let text = input.trim();
     if text.is_empty() {

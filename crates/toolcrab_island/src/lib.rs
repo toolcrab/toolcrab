@@ -1,9 +1,9 @@
-//! The island: a black shape on the notch (a thin strip at the top edge on screens without
-//! one, over a desktop panel or a Mac's menu bar) that opens like the iPhone's Dynamic
-//! Island and shows the sections of the running features. `service` is the pure part (state
-//! machine, spring, geometry); `ui` is the window. It knows nothing about other features: the
-//! app hands it their sections, and features post closed-island notices and activities through
-//! `toolcrab_core::notice`.
+//! The island: a black shape on the notch (a thin strip at the top edge on screens without one,
+//! over a desktop panel or a Mac's menu bar) that opens like the iPhone's Dynamic Island and shows
+//! the sections of the running features. [`service`] is the pure part (state machine, spring,
+//! geometry); [`ui`] is the window. It knows nothing about other features: the app hands it their
+//! sections, and features post closed-island notices and activities through
+//! [`toolcrab_core::notice`].
 
 pub mod service;
 pub mod ui;
@@ -23,19 +23,20 @@ pub const ID: &str = "island";
 pub struct IslandSettings {
     /// Hovering the island opens it (it always opens on a click).
     pub open_on_hover: bool,
-    /// Milliseconds of hovering before it opens; kept between 100 and 3000 (see `open_delay`).
+    /// Milliseconds of hovering before it opens; kept between 100 and 3000 (see
+    /// [`IslandSettings::open_delay`]).
     pub open_delay_ms: i64,
-    /// A key that must be held for hover to peek and open: a value of
-    /// `HOVER_MODIFIER_CHOICES`; `"none"` (or anything unknown) for no key.
+    /// A key that must be held for hover to peek and open: a value of [`HOVER_MODIFIER_CHOICES`];
+    /// `"none"` (or anything unknown) for no key.
     pub hover_modifier: String,
     /// System-wide hotkey that opens the island, e.g. `"ctrl+opt+cmd+i"`; empty for none.
     pub hotkey: String,
     /// Close the open island when the pointer stays away from it for `close_delay_ms`.
     pub close_on_leave: bool,
-    /// Milliseconds; kept between 200 and 5000 (see `close_delay`).
+    /// Milliseconds; kept between 200 and 5000 (see [`IslandSettings::close_delay`]).
     pub close_delay_ms: i64,
-    /// The section ids the island shows, in its tab order;
-    /// `None` (key absent) = `default_sections`.
+    /// The section ids the island shows, in its tab order; `None` (key absent) =
+    /// [`default_sections`].
     pub sections: Option<Vec<String>>,
     /// The closed island shows "Copied" when another app copies something.
     pub notify_copy: bool,
@@ -43,7 +44,7 @@ pub struct IslandSettings {
     pub notify_volume: bool,
     /// The closed island shows compact activities (keep awake).
     pub show_activities: bool,
-    /// Where the activities show: one of `ACTIVITIES_IN_CHOICES`; `"tray"` (or anything unknown)
+    /// Where the activities show: one of [`ACTIVITIES_IN_CHOICES`]; `"tray"` (or anything unknown)
     /// for the tray icon, `"island"` for the closed island's ears.
     pub activities_in: String,
     /// The tray icon shows a sign for the highest tone of the attention items.
@@ -51,8 +52,8 @@ pub struct IslandSettings {
     /// A mark on the closed island that asks for attention breathes; off: it only takes its
     /// colour, with a steady glow while it would breathe.
     pub pulse_for_attention: bool,
-    /// Points; the closed strip's thickness where the closed island is a strip; kept between
-    /// 2 and 5 (see `strip_thickness`).
+    /// Points; the closed strip's thickness where the closed island is a strip; kept between 2 and
+    /// 5 (see [`IslandSettings::strip_thickness()`]).
     pub strip_thickness: i64,
 }
 
@@ -83,15 +84,17 @@ impl IslandSettings {
         service::tuning::clamp_open_delay(self.open_delay_ms)
     }
 
-    /// Whether the open island closes when the pointer stays away: as set, and always where
-    /// the system reports no pointer outside the island (no `GlobalPointer`), since no click
-    /// outside could close it there.
+    /// Whether the open island closes when the pointer stays away: as set, and always where the
+    /// system reports no pointer outside the island (no
+    /// [`toolcrab_platform::Capability::GlobalPointer`]), since no click outside could close it
+    /// there.
     pub fn closes_on_leave(&self, capabilities: &toolcrab_platform::Capabilities) -> bool {
         self.close_on_leave || !capabilities.global_pointer.usable()
     }
 
-    /// The key hover needs in this session: none where held keys cannot be read system-wide
-    /// (no `GlobalPointer`) or this key cannot be (`modifier_readable`).
+    /// The key hover needs in this session: none where held keys cannot be read system-wide (no
+    /// [`toolcrab_platform::Capability::GlobalPointer`]) or this key cannot be
+    /// ([`toolcrab_platform::modifier_readable`]).
     pub fn hover_key(&self, capabilities: &toolcrab_platform::Capabilities) -> Option<ModifierKey> {
         self.hover_modifier().filter(|key| {
             capabilities.global_pointer.usable() && toolcrab_platform::modifier_readable(*key)
@@ -118,8 +121,8 @@ impl IslandSettings {
         service::tuning::clamp_strip_thickness(self.strip_thickness)
     }
 
-    /// Whether `notice` shows: its `island_switch` is on, or it names none. A switch that is
-    /// no notice switch here is a mistake of its feature; the notice shows, with a message.
+    /// Whether `notice` shows: its [`Notice::island_switch()`] is on, or it names none. A switch
+    /// that is no notice switch here is a mistake of its feature; the notice shows, with a message.
     pub fn allows(&self, notice: &Notice) -> bool {
         let Some(key) = notice.island_switch else {
             return true;
@@ -140,7 +143,7 @@ impl IslandSettings {
     }
 }
 
-/// The `[island]` keys a notice may name as its `island_switch`.
+/// The `[island]` keys a notice may name as its [`Notice::island_switch()`].
 pub const NOTICE_SWITCHES: [&str; 2] = ["notify_copy", "notify_volume"];
 
 /// The `[island]` settings of this crate for the settings registry; the app adds the island's
@@ -296,7 +299,7 @@ fn modifier_of(word: &str) -> Option<ModifierKey> {
     }
 }
 
-/// The `HOVER_MODIFIER_CHOICES` this system can read (`modifier_readable`).
+/// The [`HOVER_MODIFIER_CHOICES`] this system can read ([`toolcrab_platform::modifier_readable`]).
 pub fn readable_hover_modifier_choices() -> Vec<(&'static str, &'static str)> {
     HOVER_MODIFIER_CHOICES
         .into_iter()
@@ -307,8 +310,8 @@ pub fn readable_hover_modifier_choices() -> Vec<(&'static str, &'static str)> {
 /// The `[island] sections` default of the settings spec, on every OS.
 pub const DEFAULT_SECTIONS: &[&str] = &["dictation", "agent_hub", "clipboard", "audio"];
 
-/// The sections the island shows when `[island] sections` is absent: the `DEFAULT_SECTIONS`
-/// of `available` (the running sections) in that list's order, else the first of `available`.
+/// The sections the island shows when `[island] sections` is absent: the [`DEFAULT_SECTIONS`] of
+/// `available` (the running sections) in that list's order, else the first of `available`.
 pub fn default_sections<'a>(available: &[&'a str]) -> Vec<&'a str> {
     let chosen: Vec<&str> = DEFAULT_SECTIONS
         .iter()
@@ -321,7 +324,7 @@ pub fn default_sections<'a>(available: &[&'a str]) -> Vec<&'a str> {
 }
 
 /// The sections the island shows: those of `available` (the running sections) that
-/// `[island] sections` names, in the order of that list (or `default_sections` when the key is
+/// `[island] sections` names, in the order of that list (or [`default_sections`] when the key is
 /// absent). Unknown ids and stopped features are skipped here and stay in the config.
 pub fn shown_sections<'a>(configured: Option<&[String]>, available: &[&'a str]) -> Vec<&'a str> {
     let Some(chosen) = configured else {
@@ -339,7 +342,7 @@ pub fn shown_sections<'a>(configured: Option<&[String]>, available: &[&'a str]) 
 }
 
 /// The configured list after turning section `id` on (appended at the end) or off (removed).
-/// Starts, when the key is absent, from `DEFAULT_SECTIONS` and what `default_sections` shows,
+/// Starts, when the key is absent, from [`DEFAULT_SECTIONS`] and what [`default_sections`] shows,
 /// so the defaults stay first; other ids, also unknown ones, stay.
 pub fn toggle_section(
     configured: Option<&[String]>,
@@ -373,7 +376,7 @@ pub fn reordered_sections(
     (configured != Some(next.as_slice())).then_some(next)
 }
 
-/// `configured`, or for an absent key `DEFAULT_SECTIONS` followed by what `default_sections`
+/// `configured`, or for an absent key [`DEFAULT_SECTIONS`] followed by what [`default_sections`]
 /// shows besides them.
 fn saved_or_default(configured: Option<&[String]>, available: &[&str]) -> Vec<String> {
     if let Some(list) = configured {
@@ -397,7 +400,13 @@ pub fn closed_shape_is_strip(top: &toolcrab_platform::TopOfScreen) -> bool {
 #[derive(Default)]
 pub struct IslandFeature {
     /// Where the debug command posts its notice.
-    #[cfg_attr(not(debug_assertions), allow(dead_code))]
+    #[cfg_attr(
+        not(debug_assertions),
+        allow(
+            dead_code,
+            reason = "only the debug command reads it, and release builds have no such command"
+        )
+    )]
     notifier: Notifier,
 }
 
@@ -475,7 +484,6 @@ impl Feature for IslandFeature {
     }
 
     fn description(&self) -> &'static str {
-        // The per-OS text of the UI's locale (`features.island.description`).
         toolcrab_ui::i18n::english(
             "Opens the clipboard and the mixer from the notch (or a thin strip at the top edge).",
             "Opens the clipboard and the mixer from the top of the screen (or a capsule in the \

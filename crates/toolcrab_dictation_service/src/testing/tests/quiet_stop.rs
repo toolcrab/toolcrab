@@ -74,7 +74,6 @@ fn nothing_heard_leaves_no_entry_and_no_audio() {
     assert!(!path.exists(), "the audio is deleted");
     nothing_happened(&rig, &handle, "empty");
 
-    // A plain stop of the same leaves its entry.
     let id = rig.dictate(&handle, &silence);
     wait_state(&handle, &id, State::Done);
     handle.shutdown();
@@ -494,7 +493,6 @@ fn a_waiting_dictation_from_a_file_without_the_quiet_field_is_handed_on() {
 
 #[test]
 fn a_continuation_is_never_deleted_and_its_plain_stop_ends_the_quiet() {
-    // Without a panel a continuation is delivered as a new dictation is.
     let (rig, handle) = ready("quiet-continue-no-panel", AfterStop::Paste);
     *lock(&rig.outlet.no_panel) = true;
     let silence = audio(&[(2_000, None)]);
@@ -600,7 +598,6 @@ fn a_saved_note_turns_to_nothing_heard_when_the_late_decode_finds_no_words() {
 
         let settings = with(AfterStop::Paste);
         tick(&rig, &handle, 3_000, &settings);
-        // Its text actions would open a review, which keeps the note silent.
         handle.delete(&held).unwrap();
         rig.release_decode();
         if heard {
@@ -684,7 +681,6 @@ fn a_quiet_dictation_that_failed_stays_quiet_when_it_is_retried() {
 
 #[test]
 fn a_quiet_dictation_without_words_is_kept_once_retried() {
-    // Alone, and with the others that failed: both retries are asked for.
     for all in [false, true] {
         let what = format!("all: {all}");
         let (rig, handle) = ready(&format!("quiet-retried-empty-{all}"), AfterStop::Paste);
@@ -847,7 +843,6 @@ fn nothing_heard_is_not_said_over_the_review_of_another_dictation_nor_once_it_cl
     handle.apply_settings(settings.clone()).unwrap();
     rig.clock.advance(1_000);
     let empty = stopped_quietly(&rig, &handle, &audio(&[(2_000, None)]));
-    // Its review alone, its text done: a continuation given up.
     handle.review_continue(&words, None, None).unwrap();
     handle.discard().unwrap();
     assert_eq!(find(&handle, &words).state, State::Done);

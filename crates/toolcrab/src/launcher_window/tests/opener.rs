@@ -84,7 +84,6 @@ impl Fresh {
             let uis = &mut cx.global_mut::<UiRegistry>().0;
             uis.push(Rc::new(OtherTool(EVERYWHERE)));
         });
-        // The offer of the real folders, which `install` made, is done.
         cx.run_until_parked();
         let dir = TempDir::new(name);
         let folder = |name: &str| {
@@ -287,7 +286,6 @@ fn an_agent_that_brings_the_launcher_into_an_open_window_chooses_nothing(cx: &mu
 
     cx.update(|cx| popover::toggle_app(None, Some(EVERYWHERE), cx));
     fresh.assert_nothing_chosen("another tab", cx);
-    // The popover goes to its first tab when the shown one stops.
     let off = json!({ "key": format!("features.{EVERYWHERE}"), "value": false });
     run("settings.set", off, Caller::Mcp, cx);
     assert_eq!(cx.update(|cx| popover::shown_section(cx)), Some(ID));

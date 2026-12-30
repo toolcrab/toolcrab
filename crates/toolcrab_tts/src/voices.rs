@@ -38,9 +38,9 @@ pub struct Voice {
     pub rvq: &'static [u8],
     /// What is spoken in the reference, the engine's `voice_text`; no trailing whitespace.
     pub text: &'static str,
-    /// The voice reading its language's sample (`toolcrab_read_aloud_service`), recorded with
-    /// the model: a chained Ogg Vorbis, one logical stream per unit of the sample, stereo with
-    /// both channels equal, at [`crate::SAMPLE_RATE`].
+    /// The voice reading its language's sample, recorded with the model: a chained Ogg Vorbis, one
+    /// logical stream per unit of the sample, stereo with both channels equal, at
+    /// [`crate::SAMPLE_RATE`].
     pub sample: &'static [u8],
 }
 
@@ -112,7 +112,6 @@ fn all() -> impl Iterator<Item = &'static Voice> {
         .flatten()
 }
 
-/// The voice with this id.
 pub fn voice(id: &str) -> Option<&'static Voice> {
     all().find(|v| v.id == id)
 }
@@ -128,6 +127,8 @@ impl Voice {
     /// holds exactly these bytes, and returns the engine's voice for a request. Safe for several
     /// writers at once (threads or processes), atomically (temporary file + rename, none left
     /// behind); `Ok` whenever `<id>.rvq` holds these bytes on return.
+    ///
+    /// Decision record: `docs/adr/0102-tts-helper-process.md`.
     pub fn write_to(&self, dir: &Path) -> io::Result<engine::Voice> {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let path = dir.join(format!("{}.rvq", self.id));
@@ -139,7 +140,6 @@ impl Voice {
             if let Err(e) = fs::write(&partial, self.rvq).and_then(|()| fs::rename(&partial, &path))
             {
                 let _ = fs::remove_file(&partial);
-                // Another writer may have put the bytes in place (Windows refuses renaming over an open file).
                 if !is_right() {
                     return Err(e);
                 }
@@ -444,8 +444,6 @@ mod tests {
                     s.spawn(move || {
                         let mut failures = Vec::new();
                         for round in 0..ROUNDS {
-                            // Half the threads write one voice and half the other, into a fresh
-                            // folder each round, so every round races on a missing file.
                             let v = pair[t % 2];
                             barrier.wait();
                             match v

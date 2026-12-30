@@ -1,7 +1,7 @@
 //! Countdown timers: several at once, kept on wall-clock time across sleep and restarts,
 //! shown on the closed island and signalled with a notice (a system notification when no
-//! island shows it) and a sound. Stored under `<app data>/timer/`. `service` holds the logic
-//! and must not import gpui; `ui` holds the section and the quick-strip item.
+//! island shows it, except on Windows) and a sound. Stored under `<app data>/timer/`. [`service`]
+//! holds the logic and must not import gpui; [`ui`] holds the section and the quick-strip item.
 
 pub mod service;
 pub mod ui;
@@ -47,7 +47,7 @@ pub struct TimerSettings {
     pub default_minutes: i64,
     /// The preset buttons, in minutes.
     pub presets: Vec<i64>,
-    /// A `KeepDone` word: how long a finished timer stays in the list. A value that is not a
+    /// A [`KeepDone`] word: how long a finished timer stays in the list. A value that is not a
     /// string reads as an unknown word.
     #[serde(deserialize_with = "any_word")]
     pub keep_done: String,
@@ -77,7 +77,7 @@ impl Default for TimerSettings {
 }
 
 impl TimerSettings {
-    /// The presets within 1–1440 minutes, each once, at most `MAX_PRESETS`; the default
+    /// The presets within 1–1440 minutes, each once, at most [`MAX_PRESETS`]; the default
     /// presets when none is left.
     pub fn presets(&self) -> Vec<u64> {
         let mut presets: Vec<u64> = Vec::new();
@@ -102,7 +102,7 @@ impl TimerSettings {
         Duration::from_secs(self.default_minutes.clamp(1, 1440) as u64 * 60)
     }
 
-    /// `keep_done`; `Forever` for an unknown word, so a typo removes nothing.
+    /// `keep_done`; [`KeepDone::Forever`] for an unknown word, so a typo removes nothing.
     pub fn keep_done(&self) -> KeepDone {
         KeepDone::from_config(&self.keep_done).unwrap_or_else(|| {
             if !UNKNOWN_KEEP_LOGGED.swap(true, Ordering::Relaxed) {
@@ -125,8 +125,8 @@ impl TimerSettings {
         self
     }
 
-    /// Writes into `raw` the `keep_done` that `keep_unless_chosen(false, raw)` applies when
-    /// `raw` lacks it, so a file saved from `raw` keeps applying it once it loads.
+    /// Writes into `raw` the `keep_done` that [`Self::keep_unless_chosen`] applies after a failed
+    /// load when `raw` lacks it, so a file saved from `raw` keeps applying it once it loads.
     pub fn fill_unchosen(raw: &mut toolcrab_core::Settings) {
         raw.set_key_if_missing(ID, "keep_done", KeepDone::Forever.as_config());
     }
@@ -229,7 +229,8 @@ impl TimerHandle {
         self.shared.set_on_change(Arc::new(callback));
     }
 
-    /// Gets each "Timer done" notice that no island showed, on the waiter's thread.
+    /// Gets each "Timer done" notice that no island showed, on the thread that ended the timers:
+    /// the waiter's, or the one that called [`Shared::change`].
     pub fn on_unshown(&self, callback: impl Fn(Notice) + Send + Sync + 'static) {
         self.shared.set_on_unshown(Arc::new(callback));
     }
@@ -295,7 +296,6 @@ fn specs() -> Vec<CommandSpec> {
             rules: Default::default(),
         }
         .logs(LogArgs::All),
-        // Throws away the time already run.
         id_spec(
             RESTART,
             "Run a timer again from its full time.",
@@ -516,7 +516,6 @@ mod tests {
         let dir = TempDir::new("timer-id-range");
         let (mut registry, _rig) = registry(&dir);
         run(&mut registry, START, json!({ "duration": "25" })).unwrap();
-        // 2^32 + 1 wrapped to 1 before.
         for name in [PAUSE, RESUME, RESTART, CANCEL, DISMISS, PIN, UNPIN] {
             for id in [json!(4_294_967_297_u64), json!(4_294_967_296_u64)] {
                 let error = run(&mut registry, name, json!({ "id": id })).unwrap_err();
@@ -535,7 +534,6 @@ mod tests {
             let error = run(&mut registry, CANCEL, json!({ "id": id })).unwrap_err();
             assert_eq!(error.code, ErrorCode::InvalidArgs, "{id}");
         }
-        // The largest valid id passes the checks and is just unknown.
         let error = run(&mut registry, CANCEL, json!({ "id": 4_294_967_295_u64 })).unwrap_err();
         assert_eq!(error.code, ErrorCode::Failed, "{}", error.message);
         let list = run(&mut registry, LIST, json!({})).unwrap();
@@ -623,7 +621,7 @@ mod tests {
             (unpinned["state"].as_str(), unpinned["pinned"].as_bool()),
             (Some("done"), Some(false))
         );
-        std::thread::sleep(Duration::from_millis(50));
+        service::tests::settle(&rig.shared);
         let list = run(&mut registry, LIST, json!({})).unwrap();
         assert_eq!(list["timers"][0]["id"], 1, "still listed after the unpin");
     }
@@ -734,6 +732,7 @@ mod tests {
 
     #[test]
     fn fallback_settings_and_an_unknown_word_remove_nothing_and_a_chosen_period_does() {
+        use service::tests::{settle, wait_for};
         use service::timers::tests::at;
         let dir = TempDir::new("timer-keep-fallback");
         let (mut registry, rig) = registry(&dir);
@@ -745,27 +744,23 @@ mod tests {
         run(&mut registry, START, json!({ "duration": "5s" })).unwrap();
         rig.clock.set(at(5));
         handle.apply(&unchosen);
-        let ended = || !rig.notices.lock().unwrap().is_empty();
-        let deadline = std::time::Instant::now() + Duration::from_secs(3);
-        while !ended() {
-            assert!(std::time::Instant::now() < deadline, "the end");
-            std::thread::sleep(Duration::from_millis(5));
-        }
+        wait_for("the end", || !rig.notices.lock().unwrap().is_empty());
         rig.clock.set(at(5 + 30 * 86_400));
         let listed = |registry: &mut Registry| {
-            std::thread::sleep(Duration::from_millis(50));
             run(registry, LIST, json!({})).unwrap()["timers"]
                 .as_array()
                 .unwrap()
                 .len()
         };
         handle.apply(&unchosen);
+        settle(&rig.shared);
         assert_eq!(listed(&mut registry), 1, "fallback settings");
         let typo = TimerSettings {
             keep_done: "Forever".into(),
             ..TimerSettings::default()
         };
         handle.apply(&typo);
+        settle(&rig.shared);
         assert_eq!(listed(&mut registry), 1, "an unknown word");
         let mut chosen = fallback.clone();
         chosen.set_key(ID, "keep_done", "1h");
@@ -774,6 +769,7 @@ mod tests {
             ..TimerSettings::default()
         };
         handle.apply(&hour.keep_unless_chosen(false, &chosen));
+        wait_for("the sweep", || rig.shared.timers().is_empty());
         assert_eq!(listed(&mut registry), 0, "a period the user set");
     }
 

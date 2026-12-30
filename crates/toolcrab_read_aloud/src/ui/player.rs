@@ -1,13 +1,12 @@
-//! The player: a bar in the one panel place (`toolcrab_ui::panel`) from the moment a reading
+//! The player: a bar in the one panel place ([`toolcrab_ui::panel`]) from the moment a reading
 //! other than a sample is accepted until it ends, with the language and the whole text in a
 //! scrolling area that marks the unit spoken and follows it (a click on a unit goes to it), a
 //! line of the place in the text (a click goes to the unit under it) with its counter, and the
 //! buttons Previous, Repeat, Speed (a menu of the speeds), then Pause / Resume and Stop at the
 //! right edge; Close sits at the right end of a row over the text, as in the dictation panel. A
-//! reading that ends by itself or by Stop while the pointer is over the window
-//! leaves the bar up, ended (`Stay`): its text stays, Repeat reads it again, and it goes
-//! `ENDED_STAY` after the pointer left. While its window shows, Escape pressed anywhere does
-//! what Close does.
+//! reading that ends by itself or by Stop while the pointer is over the window leaves the bar up,
+//! ended ([`Stay`]): its text stays, Repeat reads it again, and it goes [`ENDED_STAY`] after the
+//! pointer left. While its window shows, Escape pressed anywhere does what Close does.
 //! Its text stays in the UI: the bar has no title and nothing of it reaches a command, a log or
 //! the status.
 
@@ -22,7 +21,7 @@ use gpui::{
     Role, ScrollHandle, SharedString, StyledText, Task, TextLayout, Window, canvas, div, point, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
-use gpui_component::menu::{DropdownMenu, PopupMenuItem};
+use gpui_component::menu::PopupMenuItem;
 use gpui_component::progress::Progress;
 use gpui_component::scroll::ScrollableElement;
 use gpui_component::spinner::Spinner;
@@ -30,6 +29,7 @@ use gpui_component::{ActiveTheme, Disableable, Sizable, h_flex, v_flex};
 use serde_json::json;
 use toolcrab_core::Command;
 use toolcrab_platform::{BlockKind, HotkeyRegistration, TextBlock};
+use toolcrab_ui::clicks::{MenuOnFirstClick, OnEachClick, OnFirstClick, text_on_first_click};
 use toolcrab_ui::escape::EscapeHold;
 use toolcrab_ui::panel::{Firmness, Occupant, PanelWindow, Wanted};
 use toolcrab_ui::seek::SeekTrack;
@@ -49,10 +49,10 @@ const SIZE: (f64, f64) = (660.0, 284.0);
 const MENU_ROOM: f64 = 280.0;
 const TEXT_SIZE: f32 = 15.0;
 const LINE_HEIGHT: f32 = 22.0;
-/// A heading's text size: gpui's `text_lg` at the default rem, fixed as `TEXT_SIZE` is.
+/// A heading's text size: gpui's `text_lg` at the default rem, fixed as [`TEXT_SIZE`] is.
 const HEADING_SIZE: f32 = 18.0;
 /// The least width of a list item's marker column, in points: a bullet or a one-digit label
-/// ("1.") and a gap after it at `TEXT_SIZE`; wider markers push the text.
+/// ("1.") and a gap after it at [`TEXT_SIZE`]; wider markers push the text.
 const MARKER_WIDTH: f32 = 22.0;
 /// The height of the "Preparing speech…" line, in points: its spinner's.
 const STATUS_HEIGHT: f32 = 26.0;
@@ -68,7 +68,7 @@ pub(crate) const FIRMNESS: Firmness = Firmness::Holds;
 /// How long an ended bar stays after the pointer left its window.
 const ENDED_STAY: Duration = Duration::from_secs(2);
 
-/// What the bar shows; it is up only while there is one (`bar`).
+/// What the bar shows; it is up only while there is one ([`bar`]).
 #[derive(Clone, PartialEq, Eq)]
 #[cfg_attr(test, derive(Debug))]
 pub(crate) struct Bar {
@@ -85,7 +85,7 @@ pub(crate) struct Bar {
     /// The place in the text; `None` before the text is prepared.
     pub at: Option<At>,
     pub paused: bool,
-    /// The reading ended under the pointer (`Stay`): the text stays without a mark, and only
+    /// The reading ended under the pointer ([`Stay`]): the text stays without a mark, and only
     /// Repeat (which reads it again), Speed and Close work.
     pub ended: bool,
 }
@@ -122,7 +122,7 @@ impl At {
         Some((unit.max(0.0) as usize).min(self.units - 1))
     }
 
-    /// Whether a line `width` wide shows one segment per unit, each at least `MIN_SEGMENT`; not
+    /// Whether a line `width` wide shows one segment per unit, each at least [`MIN_SEGMENT`]; not
     /// before the line is laid out (`width` 0).
     fn segmented(self, width: f32) -> bool {
         self.units > 0 && width / self.units as f32 >= MIN_SEGMENT
@@ -176,7 +176,7 @@ pub(crate) struct Stay {
 }
 
 impl Stay {
-    /// The bar to show while `running` is the bar of reading `number` that runs (`bar`): that
+    /// The bar to show while `running` is the bar of reading `number` that runs ([`bar`]): that
     /// one; once it ended, its last bar with a text, ended, while the pointer is over the window
     /// when it ended and Close did not end it; else none.
     fn next(&mut self, running: Option<Bar>, number: Option<u64>) -> Option<Bar> {
@@ -185,7 +185,6 @@ impl Stay {
             if !running.texts.is_empty() {
                 self.last = Some((number, running.clone()));
             } else if self.last.as_ref().is_some_and(|(of, _)| *of != number) {
-                // A new reading before its text: an earlier one's never shows as its end.
                 self.last = None;
             }
             return Some(running);
@@ -211,8 +210,9 @@ impl Stay {
     }
 }
 
-/// The text and blocks that read `texts` again as they show (`ReadAloudService::read_text`): each
-/// paragraph a block of its own, with a list item's marker before its words.
+/// The text and blocks that read `texts` again as they show
+/// ([`crate::service::ReadAloudService::read_text`]): each paragraph a block of its own, with a
+/// list item's marker before its words.
 fn text_of(texts: &[UnitText]) -> (String, Vec<TextBlock>) {
     let flow = Flow::new(texts);
     let mut text = String::new();
@@ -335,7 +335,7 @@ pub(crate) enum Control {
 }
 
 impl Control {
-    /// The button row from the left edge; the last `FIXED` sit at the right edge, as in the
+    /// The button row from the left edge; the last [`Self::FIXED`] sit at the right edge, as in the
     /// dictation panel.
     pub(crate) const ALL: [Control; 5] = [
         Control::Previous,
@@ -485,7 +485,7 @@ struct Player {
     /// The window is sized for the speed menu open (`true`) or the bar alone.
     window: PanelWindow<bool>,
     stay: Stay,
-    /// Takes the ended bar away once `ENDED_STAY` passed; dropping it drops that.
+    /// Takes the ended bar away once [`ENDED_STAY`] passed; dropping it drops that.
     leave: Option<Task<()>>,
 }
 
@@ -513,14 +513,15 @@ impl DerefMut for Escape {
     }
 }
 
-/// Makes the Escape watch of `open` (`toolcrab_platform::watch_escape`; a fake in tests)
-/// global, unheld; a press while it is held runs Close.
+/// Makes the Escape watch of `open` ([`toolcrab_platform::watch_escape`]; a fake in
+/// tests) global, unheld; a press while it is held runs Close.
+///
+/// Decision record: `docs/adr/0095-read-aloud-status-and-player.md`.
 fn install_escape(open: OpenEscape, cx: &mut App) {
     let hold = EscapeHold::new(
         move |press| open(press),
         "Escape cannot close the read aloud player",
         |cx| {
-            // A press queued before the window hid is dropped.
             if cx.global::<Escape>().held.is_some() {
                 run(Click::Close, cx);
             }
@@ -571,8 +572,10 @@ fn place(cx: &mut App) {
     toolcrab_ui::panel::place(window, wanted, Some(view), "read aloud player", cx);
 }
 
-/// Claims the place as `place` does, holds Escape while the window is to show, times an ended
+/// Claims the place as [`place`] does, holds Escape while the window is to show, times an ended
 /// bar out while the pointer is away, and gives what the window is to be.
+///
+/// Decision record: `docs/adr/0095-read-aloud-status-and-player.md`.
 fn settle(cx: &mut App) -> Wanted<bool> {
     let (running, number) = (shown(cx), running_number(cx));
     let up = cx
@@ -591,7 +594,6 @@ fn settle(cx: &mut App) -> Wanted<bool> {
     };
     cx.global_mut::<Escape>().set(wanted.visible);
     let stay = &mut cx.global_mut::<Player>().stay;
-    // A hidden window tells no leave, and its speed menu went with it unclosed.
     stay.hovered &= wanted.visible;
     stay.menu_open &= wanted.visible;
     time_out(cx);
@@ -644,6 +646,10 @@ impl PlayerView {
 
     /// The text area: every paragraph, the unit `spoken` marked, and a click on a unit going to
     /// it. When the mark moved, the area scrolls to it once its text is laid out.
+    ///
+    /// Decision record: `docs/adr/0040-launcher-double-click.md`.
+    ///
+    /// Decision record: `docs/adr/0095-read-aloud-status-and-player.md`.
     fn text_area(&mut self, bar: &Bar, cx: &App) -> impl IntoElement + use<> {
         if !Arc::ptr_eq(&self.texts, &bar.texts) {
             self.texts = bar.texts.clone();
@@ -678,19 +684,21 @@ impl PlayerView {
                 layouts.push(text.layout().clone());
                 let flow = self.flow.clone();
                 let seeks = !bar.ended;
-                let text = InteractiveText::new(("read-aloud-player-paragraph", at), text)
-                    .on_click(paragraph.ranges.clone(), move |range, _, cx| {
+                let text = text_on_first_click(
+                    InteractiveText::new(("read-aloud-player-paragraph", at), text),
+                    paragraph.ranges.clone(),
+                    move |range, _, cx| {
                         if let Some(unit) = flow.unit_at(at, range).filter(|_| seeks) {
                             run(Click::Seek(unit), cx);
                         }
-                    });
+                    },
+                );
                 match paragraph.kind {
                     BlockKind::Text => div().child(text),
                     BlockKind::Heading => div()
                         .text_size(px(HEADING_SIZE))
                         .font_weight(gpui::FontWeight::BOLD)
                         .child(text),
-                    // The text is its own column, so its wrapped lines start after the marker.
                     BlockKind::ListItem => div().flex().items_start().children([
                         div()
                             .flex_none()
@@ -703,7 +711,6 @@ impl PlayerView {
                 }
             })
             .collect::<Vec<_>>();
-        // Runs after the paragraphs are laid out in this frame; the offset is set on the next.
         let follow = follow.map(|(paragraph, range)| {
             let scroll = self.scroll.clone();
             canvas(
@@ -784,7 +791,6 @@ impl Render for PlayerView {
                 .font_weight(gpui::FontWeight::BOLD)
                 .child(text)
         };
-        // Paused, nothing is awaited: the line says so without the spinner and its status role.
         let spinning = bar.preparing && !bar.paused;
         let preparing = bar.preparing.then(|| {
             let line =
@@ -831,7 +837,6 @@ impl Render for PlayerView {
                 .into()))
             });
         let filled = theme.progress_bar;
-        // As `Progress` rounds its line: a pill, square when the theme has no radius.
         let radius = if theme.radius == px(0.) {
             px(0.)
         } else {
@@ -906,22 +911,30 @@ impl Render for PlayerView {
                     _ => button.outline().label(text),
                 };
                 let element = match click(control, bar.paused, bar.ended) {
+                    Some(clicked) if control == Control::Previous => button
+                        .on_each_click(move |_, _, cx| run(clicked, cx))
+                        .into_any_element(),
                     Some(clicked) => button
-                        .on_click(move |_, _, cx| run(clicked, cx))
+                        .on_first_click(move |_, _, cx| run(clicked, cx))
                         .into_any_element(),
                     None => button
                         .dropdown_caret(true)
-                        .dropdown_menu_with_anchor(gpui::Anchor::BottomLeft, move |menu, _, _| {
-                            let menu = menu.max_h(px(MENU_ROOM as f32)).scrollable(true);
-                            SPEEDS.into_iter().fold(menu, |menu, offered| {
-                                menu.item(
-                                    PopupMenuItem::new(speed_label(offered))
-                                        .checked(offered == speed)
-                                        .on_click(move |_, _, cx| run(Click::Speed(offered), cx)),
-                                )
-                            })
-                        })
-                        .on_open_change(|open, _, cx| speed_menu(*open, cx))
+                        .told_menu_on_first_click(
+                            gpui::Anchor::BottomLeft,
+                            move |menu, _, _| {
+                                let menu = menu.max_h(px(MENU_ROOM as f32)).scrollable(true);
+                                SPEEDS.into_iter().fold(menu, |menu, offered| {
+                                    menu.item(
+                                        PopupMenuItem::new(speed_label(offered))
+                                            .checked(offered == speed)
+                                            .on_first_click(move |_, _, cx| {
+                                                run(Click::Speed(offered), cx);
+                                            }),
+                                    )
+                                })
+                            },
+                            |open, _, cx| speed_menu(*open, cx),
+                        )
                         .into_any_element(),
                 };
                 div()
@@ -938,7 +951,9 @@ impl Render for PlayerView {
                         .tooltip(toolcrab_ui::tooltip::text(close))
                         .when_some(
                             click(Control::Close, bar.paused, bar.ended),
-                            |button, clicked| button.on_click(move |_, _, cx| run(clicked, cx)),
+                            |button, clicked| {
+                                button.on_first_click(move |_, _, cx| run(clicked, cx))
+                            },
                         ),
                 ),
         );

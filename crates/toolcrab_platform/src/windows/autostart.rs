@@ -1,6 +1,6 @@
-//! Launch at login on Windows: the value `ENTRY_NAME` under
-//! `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`. Task Manager and Settings switch it off
-//! in `...\Explorer\StartupApproved\Run`, which is read here and only removed with the value.
+//! Launch at login on Windows: the value [`ENTRY_NAME`] under
+//! `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`. Task Manager and Settings switch it off in
+//! `...\Explorer\StartupApproved\Run`, which is read here and only removed with the value.
 
 use ::windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_MORE_DATA, ERROR_PATH_NOT_FOUND};
 use ::windows::Win32::System::Registry::{
@@ -13,15 +13,16 @@ use anyhow::{Context, Result};
 
 use super::run_key;
 use crate::login_item::{ENTRY_NAME, LoginCommand, LoginEntry};
+use crate::os_entry::EntryProgram;
 
 const RUN: PCWSTR = w!(r"Software\Microsoft\Windows\CurrentVersion\Run");
 const APPROVED: PCWSTR =
     w!(r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run");
 
-pub(crate) fn read() -> Result<Option<LoginEntry>> {
-    let name = HSTRING::from(ENTRY_NAME);
+/// The command line of the value; `None` when there is none.
+fn command_line() -> Result<Option<String>> {
     let text = RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ | RRF_NOEXPAND;
-    let Some(bytes) = value(RUN, &name, text)? else {
+    let Some(bytes) = value(RUN, &HSTRING::from(ENTRY_NAME), text)? else {
         return Ok(None);
     };
     let units: Vec<u16> = bytes
@@ -31,9 +32,20 @@ pub(crate) fn read() -> Result<Option<LoginEntry>> {
         .map(|&pair| u16::from_le_bytes(pair))
         .take_while(|&unit| unit != 0)
         .collect();
-    let record = value(APPROVED, &name, RRF_RT_REG_BINARY)?;
+    Ok(Some(String::from_utf16_lossy(&units)))
+}
+
+pub(crate) fn read_program() -> Result<Option<EntryProgram>> {
+    Ok(command_line()?.as_deref().map(run_key::program))
+}
+
+pub(crate) fn read() -> Result<Option<LoginEntry>> {
+    let Some(line) = command_line()? else {
+        return Ok(None);
+    };
+    let record = value(APPROVED, &HSTRING::from(ENTRY_NAME), RRF_RT_REG_BINARY)?;
     Ok(Some(LoginEntry {
-        command: run_key::parse_command_line(&String::from_utf16_lossy(&units)),
+        command: run_key::parse_command_line(&line),
         enabled: record
             .as_deref()
             .and_then(run_key::approved)
@@ -64,13 +76,14 @@ pub(crate) fn write(command: &LoginCommand) -> Result<()> {
 }
 
 /// Removes the value and its `StartupApproved` record, so a stale "switched off" record never
-/// shadows a later write.
+/// shadows a later write. The value goes last, so after a failure it is still there to be removed
+/// by another try.
 pub(crate) fn remove() -> Result<()> {
-    delete(RUN).context("cannot remove the Run value")?;
-    delete(APPROVED).context("cannot remove the Startup apps record")
+    delete(APPROVED).context("cannot remove the Startup apps record")?;
+    delete(RUN).context("cannot remove the Run value")
 }
 
-/// Deletes the value `ENTRY_NAME` of `HKCU\<subkey>`; none there is no error.
+/// Deletes the value [`ENTRY_NAME`] of `HKCU\<subkey>`; none there is no error.
 fn delete(subkey: PCWSTR) -> Result<()> {
     // SAFETY: `subkey` is a NUL-terminated constant and the name outlives the call.
     let status =
@@ -104,7 +117,6 @@ fn value(subkey: PCWSTR, name: &HSTRING, flags: REG_ROUTINE_FLAGS) -> Result<Opt
         if status == ERROR_FILE_NOT_FOUND {
             return Ok(None);
         }
-        // The first call only asks for the size, or the value grew meanwhile.
         if status == ERROR_MORE_DATA || (buffer.is_none() && size > 0 && status.is_ok()) {
             continue;
         }

@@ -26,11 +26,9 @@ pub(crate) fn png(image: &[u8]) -> Result<Vec<u8>> {
     let source = decode(&factory, image)?;
     let (width, height) = size(&source)?;
     ensure!(convertible(width, height), "the image is too large");
-    // `image` outlives `source`, which reads from it.
     encode(&factory, &source, width, height)
 }
 
-/// `image` as PNG bytes.
 pub(crate) fn png_of_pixels(image: &Bgra) -> Result<Vec<u8>> {
     let stride = image
         .width
@@ -84,7 +82,6 @@ fn encode(
     read_all(&stream)
 }
 
-/// The pixels of `png`.
 pub(crate) fn bgra(png: &[u8]) -> Result<Bgra> {
     let _com = Com::init()?;
     let factory = factory()?;
@@ -106,10 +103,10 @@ pub(crate) fn bgra(png: &[u8]) -> Result<Bgra> {
 pub(super) struct Com(bool);
 
 impl Com {
+    /// Decision record: `docs/adr/0004-background-thread-setup.md`.
     pub(super) fn init() -> Result<Self> {
         // SAFETY: no reserved pointer; a success is balanced by `CoUninitialize` in `drop`.
         let result = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
-        // The thread is already in a single-threaded apartment (a UI thread), which WIC serves too.
         if result == RPC_E_CHANGED_MODE {
             return Ok(Com(false));
         }

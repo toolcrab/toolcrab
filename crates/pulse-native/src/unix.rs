@@ -327,7 +327,7 @@ impl ReadTimeout for UnixStream {
 /// Shuts a connection's socket down from any thread, which wakes a reader blocked on it.
 ///
 /// After [`ShutdownHandle::shutdown`] the blocked call returns an error (typically
-/// [`Error::Io`] with `UnexpectedEof`) and every later call on the connection fails.
+/// [`Error::Io`] with `UnexpectedEof`) and every later request on the connection fails.
 #[derive(Debug)]
 pub struct ShutdownHandle(UnixStream);
 

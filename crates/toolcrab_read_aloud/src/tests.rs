@@ -3,6 +3,7 @@ use std::time::{Duration, Instant};
 
 use std::path::PathBuf;
 
+use toolcrab_core::fault::Fault;
 use toolcrab_core::setting::validate;
 use toolcrab_core::testing::{capture_logs, logged};
 use toolcrab_engine_kit::Budget;
@@ -255,6 +256,144 @@ fn a_voice_word_that_is_no_voice_of_its_language_reads_as_auto() {
 }
 
 #[test]
+fn the_country_of_portuguese_follows_the_tag_as_cldr_groups_them() {
+    use Portuguese::{Brazil, Portugal};
+    for (tag, want) in [
+        ("pt-BR", Brazil),
+        ("pt_BR", Brazil),
+        ("PT-br", Brazil),
+        ("pt_BR.UTF-8", Brazil),
+        ("pt-Latn-BR", Brazil),
+        ("pt-BR-u-nu-latn", Brazil),
+        ("pt", Brazil),
+        ("pt-Latn", Brazil),
+        ("pt-u-nu-latn", Brazil),
+        ("pt-PT", Portugal),
+        ("PT-pt", Portugal),
+        ("pt_PT.UTF-8", Portugal),
+        ("pt_PT@euro", Portugal),
+        ("pt-Latn-PT", Portugal),
+        ("pt-PT-u-ca-gregory", Portugal),
+        ("pt_ao", Portugal),
+        ("PT-mz", Portugal),
+        ("pt-Latn-CH", Portugal),
+        ("pt-US", Brazil),
+        ("pt_US.UTF-8", Brazil),
+        ("pt-GB", Brazil),
+        ("pt-ES", Brazil),
+        ("pt-ZZ", Brazil),
+        ("pt-419", Brazil),
+        ("pt-US-u-rg-ptzzzz", Brazil),
+        ("en-US", Brazil),
+        ("es-PT", Brazil),
+        ("fr-CH", Brazil),
+        ("ptx-PT", Brazil),
+        ("C", Brazil),
+        ("C.UTF-8", Brazil),
+        ("POSIX", Brazil),
+        ("", Brazil),
+        ("-", Brazil),
+    ] {
+        assert_eq!(portuguese_of(&[tag]), want, "{tag:?}");
+    }
+    let children_of_pt_pt = [
+        "AO", "CH", "CV", "FR", "GQ", "GW", "LU", "MO", "MZ", "ST", "TL",
+    ];
+    for region in children_of_pt_pt {
+        assert_eq!(
+            portuguese_of(&[format!("pt-{region}")]),
+            Portugal,
+            "{region}"
+        );
+    }
+}
+
+#[test]
+fn the_first_portuguese_of_the_systems_languages_decides() {
+    use Portuguese::{Brazil, Portugal};
+    for (languages, want) in [
+        (&[][..], Brazil),
+        (&["en-US", "de-DE"], Brazil),
+        (&["en-US", "pt-PT"], Portugal),
+        (&["en-US", "pt-BR"], Brazil),
+        (&["en-US", "pt-AO"], Portugal),
+        (&["en-US", "uk-UA", "de-DE", "pt-PT"], Portugal),
+        (&["pt-PT", "pt-BR"], Portugal),
+        (&["pt-BR", "pt-PT"], Brazil),
+        (&["en-US", "pt-PT", "pt-BR"], Portugal),
+        (&["en-US", "pt-BR", "pt-PT"], Brazil),
+        (&["pt", "pt-PT"], Brazil),
+        (&["pt-PT", "pt"], Portugal),
+        (&["pt-US", "pt-PT"], Brazil),
+        (&["es-PT", "pt-BR"], Brazil),
+        (&["fr-CH", "pt-BR"], Brazil),
+        (&["C", "pt_PT.UTF-8"], Portugal),
+        (&["POSIX", "", "PT-latn-pt"], Portugal),
+    ] {
+        assert_eq!(portuguese_of(languages), want, "{languages:?}");
+    }
+}
+
+#[test]
+fn a_stored_country_wins_over_the_system_and_an_unknown_word_follows_it() {
+    use Portuguese::{Brazil, Portugal};
+    for (stored, system, want) in [
+        (None, &["pt-BR"][..], Brazil),
+        (None, &["pt-PT"], Portugal),
+        (None, &["pt-MZ"], Portugal),
+        (None, &["pt"], Brazil),
+        (None, &["en-US"], Brazil),
+        (None, &["en-US", "pt-PT"], Portugal),
+        (None, &["pt-PT", "pt-BR"], Portugal),
+        (None, &[], Brazil),
+        (Some("auto"), &["pt-PT"], Portugal),
+        (Some("brazil"), &["pt-PT"], Brazil),
+        (Some("brazil"), &["en-US", "pt-PT"], Brazil),
+        (Some("portugal"), &["pt-BR"], Portugal),
+        (Some("portugal"), &[], Portugal),
+        (Some("angola"), &["pt-PT"], Portugal),
+        (Some("angola"), &["pt-BR"], Brazil),
+        (Some("Brazil"), &["pt-PT"], Portugal),
+        (Some(""), &["pt-PT"], Portugal),
+    ] {
+        let value = match stored {
+            Some(word) => json!({ "portuguese_numbers": word }),
+            None => json!({}),
+        };
+        let settings: ReadAloudSettings = serde_json::from_value(value).unwrap();
+        assert_eq!(
+            settings.portuguese(system),
+            want,
+            "{stored:?} on {system:?}"
+        );
+    }
+}
+
+#[test]
+fn the_portuguese_numbers_take_their_words_only() {
+    let spec = spec("portuguese_numbers");
+    assert_eq!(spec.name(), "read_aloud.portuguese_numbers");
+    assert_eq!(spec.default, json!(AUTO));
+    let Kind::Enum(words) = &spec.kind else {
+        panic!("a choice of words");
+    };
+    assert_eq!(words, &["auto", "brazil", "portugal"]);
+    for word in ["auto", "brazil", "portugal"] {
+        assert!(validate(&spec, &json!(word)).is_ok(), "{word}");
+    }
+    for word in [json!("pt-PT"), json!("Brazil"), json!(""), json!(1)] {
+        assert!(validate(&spec, &word).is_err(), "{word}");
+    }
+    for portuguese in [Portuguese::Brazil, Portuguese::Portugal] {
+        let settings = ReadAloudSettings {
+            portuguese_numbers: portuguese_word(portuguese).into(),
+            ..ReadAloudSettings::default()
+        };
+        assert_eq!(settings.chosen_portuguese(), Some(portuguese));
+    }
+}
+
+#[test]
 fn each_language_has_its_voice_setting_in_its_order() {
     for (i, (code, _)) in LANGUAGES.into_iter().enumerate() {
         assert_eq!(VOICE_SETTINGS[i].key, format!("voice_{code}"));
@@ -491,7 +630,6 @@ fn a_keep_changed_after_the_start_reaches_the_holder() {
         keep: "at_once".into(),
         ..ReadAloudSettings::default()
     });
-    // The unloading thread may hold the turn and unload, so the change can land just after.
     let deadline = Instant::now() + Duration::from_secs(5);
     while holder.state().loaded.is_some() {
         assert!(Instant::now() < deadline, "an idle model goes at once");
@@ -600,8 +738,8 @@ fn the_status_answers_every_reason_and_names_no_path() {
         detail: "connection reset".into(),
     };
     let undeleted = DeleteFailure {
+        cause: FailureCause::Disk,
         kind: std::io::ErrorKind::PermissionDenied,
-        detail: "/Users/someone/models/voice/codec.gguf: permission denied".into(),
     };
     let helper = PathBuf::from("/Users/someone/Toolcrab.app/Contents/MacOS/toolcrab-tts");
     let downloading = |done, total| ModelState::Downloading { done, total };
@@ -631,7 +769,9 @@ fn the_status_answers_every_reason_and_names_no_path() {
             }),
         ),
         (
-            State::Unready(Reason::EngineFailed("speech engine I/O: no threads".into())),
+            State::Unready(Reason::EngineFailed(Fault::other(
+                "speech engine I/O: no threads",
+            ))),
             ModelState::Failed(failure.clone()),
             json!({
                 "reason": "engine_failed",
@@ -833,6 +973,28 @@ fn the_read_commands_are_the_users_only_and_only_the_stop_is_offered_to_agents()
     ] {
         assert_eq!(needs(name), None, "{name}");
     }
+}
+
+/// The click number `click_count` of a row of clicks, at `position`.
+pub(crate) fn click_at(
+    position: gpui::Point<gpui::Pixels>,
+    click_count: usize,
+    window: &mut gpui::VisualTestContext,
+) {
+    let button = gpui::MouseButton::Left;
+    window.simulate_event(gpui::MouseDownEvent {
+        button,
+        position,
+        click_count,
+        ..Default::default()
+    });
+    window.simulate_event(gpui::MouseUpEvent {
+        button,
+        position,
+        click_count,
+        ..Default::default()
+    });
+    window.run_until_parked();
 }
 
 /// A model that reads reading 7 until it is stopped, and keeps what it was told to `refuse`.
@@ -1417,6 +1579,31 @@ fn a_reading_uses_the_voices_stored_when_it_is_asked_for() {
 }
 
 #[test]
+fn a_reading_and_a_sample_ask_for_the_stored_countrys_portuguese() {
+    let model = Arc::new(ReadsSeven::default());
+    let mut feature = seven_over(model.clone(), Arc::default());
+    for word in ["portugal", "brazil"] {
+        feature.shared.set_settings(ReadAloudSettings {
+            portuguese_numbers: word.into(),
+            ..ReadAloudSettings::default()
+        });
+        run(&mut feature, READ_CLIPBOARD).unwrap();
+        let sample = json!({ "language": "pt", "voice": AUTO });
+        feature.handle(Command::new(PLAY_SAMPLE, sample)).unwrap();
+    }
+    let asked: Vec<Portuguese> = lock(&model.readings).iter().map(|r| r.portuguese).collect();
+    assert_eq!(
+        asked,
+        [
+            Portuguese::Portugal,
+            Portuguese::Portugal,
+            Portuguese::Brazil,
+            Portuguese::Brazil
+        ]
+    );
+}
+
+#[test]
 fn a_read_command_of_an_unready_model_is_refused_with_its_reason() {
     let (mut feature, dir) = reading_feature("feature-unready", false, Arc::default());
     wait_for_state(&mut feature, "no_model");
@@ -1490,7 +1677,7 @@ fn every_read_error_is_translated_in_every_language() {
     let errors = [
         ReadError::Unready(Reason::Starting),
         ReadError::Unready(Reason::HelperMissing("/app/toolcrab-tts".into())),
-        ReadError::Unready(Reason::EngineFailed("boom".into())),
+        ReadError::Unready(Reason::EngineFailed(Fault::other("boom"))),
         ReadError::Unready(Reason::NoModel),
         ReadError::Unready(Reason::Downloading { done: 1, total: 2 }),
         ReadError::Unready(Reason::DownloadFailed(failure)),
@@ -1500,7 +1687,7 @@ fn every_read_error_is_translated_in_every_language() {
         ReadError::CopyFirst,
         ReadError::Recording,
         ReadError::FocusStayed,
-        ReadError::Failed("boom".into()),
+        ReadError::Failed(Failure::NoOutput),
     ];
     for error in &errors {
         let english = read_error_text("en", error);
@@ -1518,6 +1705,179 @@ fn every_read_error_is_translated_in_every_language() {
             );
         }
     }
+}
+
+#[test]
+fn an_engine_that_did_not_start_keeps_its_raw_reason_for_the_answer_only() {
+    let raw = "speech engine I/O: cannot start a thread (os error 35)";
+    let error = ReadError::Unready(Reason::EngineFailed(Fault::other(raw)));
+    assert_eq!(
+        read_error_text("en", &error),
+        "The speech engine did not start. Quit Toolcrab and open it again; the log says why."
+    );
+    for language in toolcrab_ui::i18n::LANGUAGES {
+        let text = read_error_text(language.code, &error);
+        assert!(!text.contains("os error"), "{}: {text}", language.code);
+        assert!(!text.contains("speech engine I/O"), "{text}");
+        assert!(text.contains("Toolcrab"), "{}: {text}", language.code);
+        assert!(text.ends_with(['.', '。']), "{}: {text}", language.code);
+    }
+    let answer = outcome_json(1, Outcome::Failed(error)).unwrap_err();
+    assert_eq!(
+        answer.to_string(),
+        format!("The speech engine did not start: {raw}")
+    );
+}
+
+/// Every failure of a reading, its faults with `raw` as the reason.
+fn failures(raw: &str) -> Vec<Failure> {
+    let other = || Fault::other(raw);
+    let caused = |cause| Fault {
+        cause,
+        reason: raw.into(),
+    };
+    let mut all = vec![
+        Failure::NotRunning,
+        Failure::Clipboard(other()),
+        Failure::Selection(other()),
+        Failure::NeedsAccessibility,
+        Failure::NoOutput,
+        Failure::Output(other()),
+        Failure::EngineNotStarted(caused(Cause::NoPermission)),
+        Failure::EngineNotStarted(other()),
+        Failure::ModelNotLoaded(other()),
+        Failure::EngineStopped(other()),
+        Failure::Refused,
+        Failure::Internal(other()),
+    ];
+    all.extend(
+        Cause::ALL
+            .into_iter()
+            .filter(|cause| *cause != Cause::Other)
+            .map(|cause| Failure::VoiceFile(caused(cause))),
+    );
+    all
+}
+
+#[test]
+fn each_failure_of_a_reading_says_why_in_each_language_and_its_raw_reason_to_the_caller_only() {
+    let raw = "raw detail (os error 13)";
+    let all = failures(raw);
+    let english: Vec<String> = all
+        .iter()
+        .map(|why| read_error_text("en", &ReadError::Failed(why.clone())))
+        .collect();
+    assert_eq!(
+        english[3],
+        "Reading aloud failed: Toolcrab is not allowed to read the selected text. Allow it in \
+         System Settings → Privacy & Security → Accessibility, then try again."
+    );
+    for language in toolcrab_ui::i18n::LANGUAGES {
+        let code = language.code;
+        let mut seen: Vec<String> = Vec::new();
+        for (why, english) in all.iter().zip(&english) {
+            let error = ReadError::Failed(why.clone());
+            let text = read_error_text(code, &error);
+            assert!(!text.contains("raw detail"), "{code}: {text}");
+            assert!(!text.contains("os error"), "{code}: {text}");
+            assert!(!text.contains("%{"), "{code}: {text}");
+            assert!(!text.contains("read_aloud."), "{code}: {text}");
+            assert!(text.ends_with(['.', '。']), "{code}: {text}");
+            assert!(!seen.contains(&text), "{code}: {text} twice");
+            let said = failure_text(code, why);
+            assert!(text.ends_with(&said), "{code}: {text}");
+            assert!(
+                code == "en" || !english.ends_with(&said),
+                "{why:?} untranslated in {code}"
+            );
+            seen.push(text);
+        }
+    }
+    for why in all {
+        let detail = why.detail().to_owned();
+        assert!(!detail.is_empty(), "{why:?}");
+        let answer = outcome_json(1, Outcome::Failed(ReadError::Failed(why))).unwrap_err();
+        assert_eq!(
+            answer.to_string(),
+            format!("Reading aloud failed: {detail}")
+        );
+    }
+}
+
+#[test]
+fn a_reading_that_failed_logs_its_raw_reason_once_and_answers_with_it() {
+    capture_logs();
+    let raw = "the clipboard's owner of this test is gone (os error 32)";
+    let sources = Arc::new(FakeSources::default());
+    *sources.clipboard.lock().unwrap() = Err(Failure::Clipboard(Fault::other(raw)));
+    let (mut feature, dir) = reading_feature("feature-unread", true, sources);
+    wait_for_state(&mut feature, "ready");
+    let answer = run(&mut feature, READ_CLIPBOARD).and_then(|begun| follow(&mut feature, begun));
+    assert_eq!(
+        answer.unwrap_err().to_string(),
+        format!("Reading aloud failed: {raw}")
+    );
+    let lines: Vec<String> = logged()
+        .into_iter()
+        .filter(|line| line.contains(raw))
+        .collect();
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    feature.stop();
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_reading_refused_before_it_started_is_logged_too() {
+    capture_logs();
+    let sources = Arc::new(FakeSources::default());
+    let (mut feature, dir) = reading_feature("feature-refused", true, sources);
+    wait_for_state(&mut feature, "ready");
+    let model = feature.service().model().unwrap();
+    feature.stop();
+    let refused = read(
+        &*model,
+        reading(&ReadAloudSettings::default(), Source::Clipboard),
+    )
+    .unwrap_err();
+    assert_eq!(
+        refused.to_string(),
+        "Reading aloud failed: Read aloud is not running"
+    );
+    let lines = toolcrab_core::testing::logged_here();
+    let told = |line: &&String| line.contains("a reading did not start: NotRunning");
+    assert_eq!(lines.iter().filter(told).count(), 1, "{lines:?}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_failed_deletion_logs_the_error_once_with_its_file_and_answers_without_it() {
+    capture_logs();
+    let (mut feature, dir) =
+        reading_feature("feature-undeleted", true, Arc::new(FakeSources::default()));
+    wait_for_state(&mut feature, "ready");
+    let codec = dir.join(service::testing::SET.codec.name);
+    std::fs::remove_file(&codec).unwrap();
+    std::fs::create_dir(&codec).unwrap();
+    run(&mut feature, MODEL_DELETE).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let answer = loop {
+        let answer = run(&mut feature, STATUS).unwrap();
+        if answer.get("delete_error").is_some() {
+            break answer;
+        }
+        assert!(Instant::now() < deadline, "no failure: {answer}");
+        std::thread::sleep(Duration::from_millis(1));
+    };
+    let path = codec.display().to_string();
+    assert!(!answer.to_string().contains(&path), "{answer}");
+    let lines: Vec<String> = logged()
+        .into_iter()
+        .filter(|line| line.contains(&path))
+        .collect();
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(lines[0].contains("was not deleted"), "{lines:?}");
+    feature.stop();
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]
@@ -1583,7 +1943,6 @@ fn a_given_text_is_read_and_never_shows_in_an_answer_a_status_or_a_log() {
     assert_eq!(replaced["state"], "replaced", "{replaced}");
     let model = Arc::downgrade(&service.model().unwrap());
     feature.stop();
-    // Each reading's thread holds the model until it has ended and logged its end.
     until("the readings' threads", || model.strong_count() == 0);
 
     let said = [
@@ -1620,7 +1979,6 @@ fn a_given_text_is_not_read_while_the_voice_model_is_not_ready_or_the_module_is_
 #[test]
 fn what_a_refused_reading_tells_may_take_the_settings() {
     let (done, wait) = std::sync::mpsc::channel();
-    // On a thread of its own: a deadlock fails the test and does not hang the run.
     std::thread::spawn(move || {
         let dir = folder("feature-hooks-settings");
         let at = dir.clone();

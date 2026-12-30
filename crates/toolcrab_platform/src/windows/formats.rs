@@ -1,7 +1,7 @@
-//! The portable rules of the Windows clipboard: which formats decide a read (the `Kinds` table
+//! The portable rules of the Windows clipboard: which formats decide a read (the [`Kinds`] table
 //! and the markers of a secret copy), what a write puts on the clipboard, and the byte layouts of
 //! `CF_UNICODETEXT`, `CF_HDROP` (`DROPFILES`), "HTML Format" (CF_HTML) and `CF_DIB` / `CF_DIBV5`.
-//! Pure, so it builds and is tested on every OS; `clipboard` and `imaging` do the Win32 calls.
+//! Pure, so it builds and is tested on every OS.
 
 use std::path::{Path, PathBuf};
 
@@ -40,7 +40,7 @@ pub const HISTORY_REFUSED: &str = "CanIncludeInClipboardHistory=0";
 /// The image formats read, best first: PNG keeps transparency, `CF_DIBV5` may, `CF_DIB` does not.
 pub const IMAGES: [&str; 4] = [PNG, PNG_MIME, DIBV5, DIB];
 
-/// The clipboard format names for each decision of `read_offer`.
+/// The clipboard format names for each decision of [`crate::pasteboard_kind::read_offer`].
 pub const KINDS: Kinds = Kinds {
     file_url: &[HDROP],
     other_files: &FILE_DESCRIPTORS,
@@ -52,8 +52,8 @@ pub const KINDS: Kinds = Kinds {
 
 /// The most pixel bytes a DIB is read or built with: an 8K screen at 32 bits per pixel.
 pub const MAX_PIXEL_BYTES: usize = 128 * 1024 * 1024;
-/// The bytes of a 32-bit pixel buffer for a `width` by `height` image; `None` when empty or
-/// over `MAX_PIXEL_BYTES`. Checked before such a buffer is filled or built.
+/// The bytes of a 32-bit pixel buffer for a `width` by `height` image; `None` when empty or over
+/// [`MAX_PIXEL_BYTES`]. Checked before such a buffer is filled or built.
 pub fn pixel_bytes(width: u32, height: u32) -> Option<usize> {
     usize::try_from(width)
         .ok()?
@@ -64,13 +64,13 @@ pub fn pixel_bytes(width: u32, height: u32) -> Option<usize> {
 /// The largest `CF_DIB` / `CF_DIBV5` block read: the pixels, a header, masks and colour table.
 pub const MAX_DIB_BYTES: usize = MAX_PIXEL_BYTES + 2048;
 /// The most pixels a clipboard image is converted to PNG with: as many as a 24-bit DIB within
-/// `MAX_DIB_BYTES` holds (about 44.7 million: a 42 MP photo, an 8K screen). WIC converts in
+/// [`MAX_DIB_BYTES`] holds (about 44.7 million: a 42 MP photo, an 8K screen). WIC converts in
 /// strips, so the cost grows with the pixels, not with a 32-bit buffer of them.
 pub const MAX_CONVERTED_PIXELS: u64 = MAX_DIB_BYTES as u64 / 3;
 
-/// Whether a `width` by `height` image is converted: not empty and within
-/// `MAX_CONVERTED_PIXELS`. Checked before any conversion, as a few header bytes can claim a size
-/// that takes minutes to convert.
+/// Whether a `width` by `height` image is converted: not empty and within [`MAX_CONVERTED_PIXELS`].
+/// Checked before any conversion, as a few header bytes can claim a size that takes minutes to
+/// convert.
 pub fn convertible(width: u32, height: u32) -> bool {
     let pixels = u64::from(width) * u64::from(height);
     pixels > 0 && pixels <= MAX_CONVERTED_PIXELS
@@ -78,7 +78,8 @@ pub fn convertible(width: u32, height: u32) -> bool {
 /// The largest `CF_HDROP` block read.
 pub const MAX_DROPFILES_BYTES: usize = 4 * 1024 * 1024;
 
-/// The type-list name of the standard format `id`; `None` for one `read_offer` never decides on.
+/// The type-list name of the standard format `id`; `None` for one
+/// [`crate::pasteboard_kind::read_offer`] never decides on.
 pub fn standard_name(id: u32) -> Option<&'static str> {
     match id {
         CF_UNICODETEXT => Some(UNICODE_TEXT),
@@ -94,9 +95,11 @@ pub fn decides_by_value(name: &str) -> bool {
     name == CAN_INCLUDE_IN_HISTORY
 }
 
-/// The type list `read_offer` gets for the offered formats: each name, with the value of a
-/// format that `decides_by_value` (`None` when it could not be read). Next to text and without a
-/// PNG, the DIBs are left out, so the offer reads as text.
+/// The type list [`crate::pasteboard_kind::read_offer`] gets for the offered formats: each name,
+/// with the value of a format that [`decides_by_value`] (`None` when it could not be read). Next to
+/// text and without a PNG, the DIBs are left out, so the offer reads as text.
+///
+/// Decision record: `docs/adr/0005-clipboard-formats.md`.
 pub fn offered_types<'a>(formats: impl IntoIterator<Item = (&'a str, Option<u32>)>) -> Vec<String> {
     let mut types: Vec<String> = formats
         .into_iter()
@@ -109,7 +112,6 @@ pub fn offered_types<'a>(formats: impl IntoIterator<Item = (&'a str, Option<u32>
         })
         .collect();
     let offers = |name: &str| types.iter().any(|offered| offered == name);
-    // Windows synthesizes DIBs from any CF_BITMAP, such as the one a spreadsheet adds to cells.
     if offers(UNICODE_TEXT) && !offers(PNG) && !offers(PNG_MIME) {
         types.retain(|name| name != DIB && name != DIBV5);
     }
@@ -354,7 +356,6 @@ pub fn bmp_file(dib: &[u8]) -> Option<Vec<u8>> {
         return None;
     }
     let header_size = u32_at(dib, 0)?;
-    // A negative height is a top-down image.
     let height = i32::from_le_bytes(u32_at(dib, 8)?.to_le_bytes()).unsigned_abs();
     if !convertible(u32_at(dib, 4)?, height) {
         return None;
@@ -392,8 +393,9 @@ pub fn bmp_file(dib: &[u8]) -> Option<Vec<u8>> {
 }
 
 /// Sets every alpha byte of the 32-bit `pixels` to 0xFF when all are 0.
+///
+/// Decision record: `docs/adr/0005-clipboard-formats.md`.
 fn opaque_if_alpha_unset(pixels: &mut [u8]) {
-    // GDI captures and system-made CF_DIBV5 blocks carry alpha 0 on opaque pixels.
     if pixels.as_chunks::<4>().0.iter().all(|pixel| pixel[3] == 0) {
         for pixel in pixels.as_chunks_mut::<4>().0 {
             pixel[3] = 0xFF;
@@ -413,6 +415,8 @@ pub enum Format {
 /// apps that read no PNG; files as `CF_HDROP` and their paths as text. `concealed` puts first the
 /// markers that keep it out of Windows' clipboard history, its cloud clipboard, other monitors and
 /// older clipboard viewers.
+///
+/// Decision record: `docs/adr/0005-clipboard-formats.md`.
 pub fn offer(
     content: &PasteboardContent,
     rich: &RichText,
@@ -421,7 +425,6 @@ pub fn offer(
 ) -> Vec<(Format, Vec<u8>)> {
     let mut entries = Vec::new();
     if concealed {
-        // First, so a write that fails part-way never leaves the secret unmarked.
         for marker in [
             EXCLUDE_FROM_MONITOR,
             CAN_INCLUDE_IN_HISTORY,
@@ -1137,7 +1140,6 @@ mod tests {
 
     #[test]
     fn every_24_bit_dib_the_block_cap_lets_in_is_converted() {
-        // The most pixels a 24-bit DIB fits in `MAX_DIB_BYTES`: rows of 4 pixels need no padding.
         let (width, stride) = (4u32, 12usize);
         let rows = (MAX_DIB_BYTES - 40) / stride;
         assert!(convertible(width, u32::try_from(rows).unwrap()));
@@ -1171,7 +1173,6 @@ mod tests {
 
     #[test]
     fn a_small_dib_claiming_a_huge_image_makes_no_bmp() {
-        // A 1-bit block of a few bytes may claim far more pixels than it holds.
         let at_cap = i32::try_from(MAX_CONVERTED_PIXELS).unwrap();
         assert!(bmp_file(&sized(1, at_cap, 1)).is_some(), "at the cap");
         assert!(

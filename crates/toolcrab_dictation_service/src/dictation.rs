@@ -5,14 +5,16 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 use toolcrab_platform::AppId;
+use toolcrab_speech::SAMPLE_RATE;
 use toolcrab_speech::filter;
 use toolcrab_speech::language::Source;
 use toolcrab_speech::pipeline::ChunkText;
 
 use super::replacements::Replacement;
 use super::voice::{Command, StopWith};
+use super::worker::Failure;
 
-/// Where a dictation is. `Dictation::recovered` is a flag beside it, not a state.
+/// Where a dictation is. [`Dictation::recovered`] is a flag beside it, not a state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum State {
@@ -23,7 +25,7 @@ pub enum State {
     /// The worker decodes it.
     Transcribing,
     Done,
-    /// Decoding failed; the audio is kept and `retry` queues it again.
+    /// Decoding failed; the audio is kept and [`Dictation::retry`] queues it again.
     Failed,
 }
 
@@ -44,7 +46,7 @@ pub enum Audio {
     Expired,
 }
 
-/// How a chunk's language was chosen (`toolcrab_speech::language::Source`).
+/// How a chunk's language was chosen ([`Source`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ChunkSource {
@@ -71,10 +73,10 @@ impl From<Source> for ChunkSource {
     }
 }
 
-/// One decoded chunk, as `toolcrab_speech::pipeline::ChunkText` gave it.
+/// One decoded chunk, as [`ChunkText`] gave it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Chunk {
-    /// First sample of the dictation's audio, at `toolcrab_speech::SAMPLE_RATE`.
+    /// First sample of the dictation's audio, at [`toolcrab_speech::SAMPLE_RATE`].
     pub start: u32,
     /// The sample after the last one.
     pub end: u32,
@@ -84,7 +86,7 @@ pub struct Chunk {
     pub p: Option<f32>,
     pub source: ChunkSource,
     /// Never empty; the recognition, also for a marked chunk; the text an own command inserts
-    /// in place of its phrase (`voice::Effect::Insert`).
+    /// in place of its phrase ([`crate::voice::Effect::Insert`]).
     pub text: String,
     /// A stock phrase was dropped from the text.
     pub dropped_stock: bool,
@@ -98,9 +100,10 @@ pub struct Chunk {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Mark {
-    /// Said as a voice command: gives its break (`Command::NewLine`, `NewParagraph`) or nothing.
+    /// Said as a voice command: gives its break ([`Command::NewLine`],
+    /// [`Command::NewParagraph`]) or nothing.
     Command(Command),
-    /// Taken out by a later `Command::DeleteLast`.
+    /// Taken out by a later [`Command::DeleteLast`].
     Deleted,
 }
 
@@ -129,7 +132,7 @@ enum Piece<'a> {
     Break(&'static str),
 }
 
-/// The text `chunks` give (`Dictation::joined`).
+/// The text `chunks` give ([`Dictation::joined`]).
 fn join(chunks: &[Chunk]) -> String {
     let mut out = String::new();
     let mut words: Vec<&str> = Vec::new();
@@ -163,7 +166,7 @@ impl From<ChunkText> for Chunk {
     }
 }
 
-/// Audio missing from the file: the recorder's `RecEvent::Gap`.
+/// Audio missing from the file: the recorder's [`toolcrab_speech::recorder::RecEvent::Gap`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Gap {
     /// The sample of the file where it is missing.
@@ -173,111 +176,115 @@ pub struct Gap {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Dictation {
-    /// The session folder's name (`store::new_id`).
+    /// The session folder's name ([`crate::store::new_id`]).
     pub id: String,
     /// Unix milliseconds.
     pub started_at: u64,
     /// Length of the recording; set at `stop`.
     pub duration_ms: u64,
     pub state: State,
-    /// Only with `State::Pending`.
+    /// Only with [`State::Pending`].
     pub waiting: Option<Waiting>,
-    /// Interrupted by a quit or a crash and picked up at the next start: never delivered. Stays
-    /// until a continuation of it is stopped (`stop`).
+    /// Interrupted by a quit or a crash and picked up at the next start, or by a delete that
+    /// failed: never delivered. Stays until a continuation of it is stopped
+    /// ([`Dictation::stop`]).
     pub recovered: bool,
     /// Samples already decoded; the next job starts here.
     pub consumed: u32,
     pub chunks: Vec<Chunk>,
-    /// The chunks joined (`Dictation::joined`), or the user's text once `edited_at` is set;
-    /// what copy, paste, search and snippets use.
+    /// The chunks joined ([`Dictation::joined`]), or the user's text once `edited_at` is set.
     pub text: String,
-    /// Unix ms of the last `edit`; `None` while `text` is the recognized one. The chunks keep
-    /// the recognition, so joining them gives the original back.
+    /// Unix ms of the last [`Dictation::edit`]; `None` while `text` is the recognized one. The
+    /// chunks keep the recognition, so joining them gives the original back.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub edited_at: Option<u64>,
     /// The language code a translation wrote `text` in; `None`: the chunks tell, as after a
     /// continuation put its words into `text`. An edit keeps it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text_lang: Option<String>,
-    /// The id of the model that decoded it, from its first `take`.
+    /// The id of the model that decoded it, from its first [`Dictation::take`].
     pub model: Option<String>,
     /// The app in front at the start; `None` when unknown or when it was Toolcrab itself.
     pub app: Option<AppId>,
-    /// The ids of its tags (`tags::Tag::id`), each once, in the order they were added.
+    /// The ids of its tags ([`crate::tags::Tag::id`]), each once, in the order they were added.
     #[serde(default)]
     pub labels: Vec<String>,
     pub audio: Audio,
     pub gaps: Vec<Gap>,
-    /// Why it failed.
+    /// Why it failed, in English.
     pub error: Option<String>,
-    /// The texts before each text action and each edit after one, oldest first; `undo` steps
-    /// back through them. The first is the text before the first action, kept when the
-    /// stack is capped (`MAX_VERSIONS`).
+    /// What it failed on; `None` too for a failure from before this was kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failure: Option<Failure>,
+    /// The texts before each text action or continuation and each edit after one, oldest first;
+    /// [`Dictation::undo`] steps back through them. The first is the text before the first of
+    /// them, kept when the stack is capped ([`MAX_VERSIONS`]).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub versions: Vec<Version>,
     /// A recording that goes on after the dictation was Done, from its start until its words
     /// are in `text` or it is cancelled; `None` otherwise. Meanwhile `text` stays as it was.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub continued: Option<Continuation>,
-    /// How its recording was stopped: the action of an own Stop command (`voice::Effect::Stop`)
-    /// and the ending its delivery follows, decided at the stop, never `Ending::AsSet`. The last
-    /// stop's: a continuation's replaces it. `None` or `AsSet` in a file from before the ending
-    /// was always kept: the setting at the delivery decides.
+    /// How its recording was stopped: the action of an own Stop command
+    /// ([`crate::voice::Effect::Stop`]) and the ending its delivery follows, decided at the stop,
+    /// never [`crate::voice::Ending::AsSet`]. The last stop's: a continuation's replaces it.
+    /// `None` or that ending in a file from before the ending was always kept: the setting at the
+    /// delivery decides.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stopped_by: Option<StopWith>,
     /// Set when its text is never handed on once decoded; the last stop's, as `stopped_by`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quiet: Option<Quiet>,
     /// The pairs its text actions' results taught the user's replacements
-    /// (`replacements::learned_names`), oldest first.
+    /// ([`crate::replacements::learned_names`]), oldest first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub learned: Vec<Replacement>,
-    /// Unix ms of its last paste into another app that tagged it `tags::PROMPT`; `None` for a
-    /// record from before this was kept, or never pasted so.
+    /// Unix ms of its last paste into another app that tagged it [`crate::tags::PROMPT`] or found
+    /// it tagged so; `None` for a record from before this was kept, or never pasted so.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pasted_at: Option<u64>,
 }
 
-/// Why the text of a dictation is not handed on (`Dictation::quiet`).
+/// Why the text of a dictation is not handed on ([`Dictation::quiet`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Quiet {
-    /// Stopped quietly (`DictationHandle::stop_quietly`): a new one without words is deleted
-    /// once decoded.
+    /// Stopped quietly ([`crate::DictationHandle::stop_quietly`]): a new one without words is
+    /// deleted once decoded.
     Stopped,
     /// Its review was closed before its text was done, or it was retried after a quiet stop:
     /// kept, also without words.
     ReviewClosed,
 }
 
-/// More words recorded into a Done dictation (`Dictation::resume`): appended to its audio and
-/// chunks, they go into the kept text at `at` once decoded (`insert`).
+/// More words recorded into a Done dictation ([`Dictation::resume`]): appended to its audio and
+/// chunks, they go into the kept text at `at` once decoded ([`insert`]).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Continuation {
     /// The first sample of the new audio; the chunks from here on are the new words.
     pub from: u32,
     /// The text the new words go into: the dictation's text at the start, or empty when the
-    /// user emptied the field (then `Dictation::text` keeps the one before).
+    /// user emptied the field (then [`Dictation::text`] keeps the one before).
     pub text: String,
     /// A byte offset in `text` on a char boundary.
     pub at: usize,
 }
 
-/// The most entries of `Dictation::versions`.
+/// The most entries of [`Dictation::versions`].
 pub const MAX_VERSIONS: usize = 20;
 
 /// A text of a dictation that a later step replaced.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Version {
     pub text: String,
-    /// `Dictation::edited_at` with that text.
+    /// [`Dictation::edited_at`] with that text.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub edited_at: Option<u64>,
-    /// `Dictation::text_lang` with that text.
+    /// [`Dictation::text_lang`] with that text.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lang: Option<String>,
-    /// The id of the text action (`actions::Action::id`) whose result replaced it; `None` when
-    /// an edit did.
+    /// The id of the text action ([`crate::actions::Action::id`]) whose result replaced it;
+    /// `None` when an edit or a continuation did.
     pub action: Option<String>,
     /// Unix ms of the replacement.
     pub at: u64,
@@ -292,11 +299,11 @@ pub enum Refusal {
     IdTaken,
     /// `action` does not apply to a dictation in `state`.
     Wrong { action: Action, state: State },
-    /// A chunk starts, or `advance` goes, before the samples already consumed.
+    /// A chunk starts, or [`Dictation::advance`] goes, before the samples already consumed.
     Backwards { consumed: u32, at: u32 },
-    /// A chunk that ends before it starts or has no text.
+    /// A chunk that does not end after its start or has no text.
     BadChunk,
-    /// A retry or playback of a dictation whose audio is gone.
+    /// A retry, continuation or playback of a dictation whose audio is gone.
     NoAudio,
     /// An edit to a text that is empty or only whitespace.
     EmptyText,
@@ -304,7 +311,7 @@ pub enum Refusal {
     NothingToUndo,
 }
 
-/// The changes `Refusal::Wrong` names.
+/// The changes [`Refusal::Wrong`] names.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Action {
     Stop,
@@ -379,6 +386,7 @@ pub fn start(
         audio: Audio::Kept,
         gaps: Vec::new(),
         error: None,
+        failure: None,
         versions: Vec::new(),
         continued: None,
         stopped_by: None,
@@ -388,7 +396,7 @@ pub fn start(
     })
 }
 
-/// `text` trimmed at both ends as an edit is (`Dictation::edit`), with byte offset `at` in
+/// `text` trimmed at both ends as an edit is ([`Dictation::edit`]), with byte offset `at` in
 /// `text` moved into it: an `at` past the end or off a char boundary is the end, one in the
 /// trimmed whitespace the nearer end, one strictly inside a word the end of that word.
 pub fn caret(text: &str, at: usize) -> (&str, usize) {
@@ -438,10 +446,10 @@ const SENTENCE_END: &[char] = &['.', '!', '?', '…'];
 /// `words` (trimmed) put into `text` at byte offset `at` (the end when past it or off a char
 /// boundary). The spaces and tabs around `at` give way to one space on each side, but none at
 /// an end of `text`, after a line break or an opening bracket or quote, or before a line break
-/// or punctuation. `words` come as a sentence: in the middle of one (`mid_sentence`) their
-/// first letter goes lower case unless the first word `keeps_capital`; before punctuation or a
-/// sentence that `goes_on` their sentence end goes. A proper name first is lower-cased too.
-/// Words that come to nothing leave `text` as it is.
+/// or punctuation. `words` come as a sentence: in the middle of one their first letter goes lower
+/// case unless the first word is an acronym or the English "I"; before punctuation, a lower-case
+/// letter or a digit their sentence end goes. A proper name first is lower-cased too. Words that
+/// come to nothing leave `text` as it is.
 pub fn insert(text: &str, at: usize, words: &str) -> String {
     let at = if text.is_char_boundary(at) {
         at
@@ -576,9 +584,9 @@ impl Dictation {
         }
     }
 
-    /// Adds a chunk said as `command`, as `append` does; it gives the text only its break.
-    /// `Command::DeleteLast` also marks the nearest earlier chunk that gives anything `Deleted`
-    /// (none: nothing more); in a continuation only among its own chunks.
+    /// Adds a chunk said as `command`, as [`Dictation::append`] does; it gives the text only its
+    /// break. [`Command::DeleteLast`] also marks the nearest earlier chunk that gives anything
+    /// [`Mark::Deleted`] (none: nothing more); in a continuation only among its own chunks.
     pub fn command(&mut self, mut chunk: Chunk, command: Command) -> Result<(), Refusal> {
         chunk.mark = Some(Mark::Command(command));
         self.push(chunk)?;
@@ -598,13 +606,14 @@ impl Dictation {
     }
 
     /// The text the chunks give: the words of a run of chunks joined as the engine joins
-    /// segments (`toolcrab_speech::filter::join`), a break with no space on either side, breaks
+    /// segments ([`toolcrab_speech::filter::join`]), a break with no space on either side, breaks
     /// at either end left out.
     pub fn joined(&self) -> String {
         join(&self.chunks)
     }
 
-    /// The words of the continuation so far, joined as `joined` does; empty without one.
+    /// The words of the continuation so far, joined as [`Dictation::joined`] does; empty without
+    /// one.
     pub fn added(&self) -> String {
         match self.continued {
             Some(_) => join(&self.chunks[self.new_chunks_at()..]),
@@ -657,14 +666,15 @@ impl Dictation {
         Ok(())
     }
 
-    /// Transcribing → Done. A continuation ends here: its words (`added`) go into its text
-    /// (`insert`) as an edit at unix ms `at`, the text before kept in `versions` for `undo`;
-    /// without words the text stays as it was.
+    /// Transcribing → Done. A continuation ends here: its words ([`Dictation::added`]) go into its
+    /// text ([`insert`]) as an edit at unix ms `at`, the text before kept in `versions` for
+    /// [`Dictation::undo`]; without words the text stays as it was.
     pub fn done(&mut self, at: u64) -> Result<(), Refusal> {
         self.only_in(Action::Done, &[State::Transcribing])?;
         let words = self.added();
         self.state = State::Done;
         self.error = None;
+        self.failure = None;
         if let Some(c) = self.continued.take() {
             let merged = insert(&c.text, c.at, &words);
             if merged != c.text {
@@ -675,8 +685,16 @@ impl Dictation {
         Ok(())
     }
 
+    /// The most samples its audio can hold, by [`Self::duration_ms`] (whole milliseconds). What a
+    /// file holds after them is the part of a cancelled continuation that could not be cut off.
+    pub fn audio_end(&self) -> u32 {
+        let per_ms = u64::from(SAMPLE_RATE) / 1000;
+        let end = self.duration_ms.saturating_add(1).saturating_mul(per_ms) - 1;
+        u32::try_from(end).unwrap_or(u32::MAX)
+    }
+
     /// Done → Recording again: more audio goes after the first `samples` samples of its file,
-    /// and once decoded its words go into `text` at byte offset `at` (as `caret` takes them).
+    /// and once decoded its words go into `text` at byte offset `at` (as [`caret`] takes them).
     /// `text` is the text in review, which the caller saved as the edit; `text` itself stays
     /// until then. Refused without audio.
     pub fn resume(&mut self, text: &str, at: usize, samples: u32) -> Result<(), Refusal> {
@@ -696,7 +714,7 @@ impl Dictation {
     }
 
     /// Recording → Done for a continuation given up: its chunks and gaps go, the rest is as
-    /// before it. The caller cuts the audio back to `Continuation::from`.
+    /// before it. The caller cuts the audio back to where the continuation began.
     pub fn cancel(&mut self) -> Result<(), Refusal> {
         let wrong = Refusal::Wrong {
             action: Action::Cancel,
@@ -714,11 +732,12 @@ impl Dictation {
         Ok(())
     }
 
-    /// Transcribing → Failed with `error`; the chunks so far stay.
-    pub fn fail(&mut self, error: String) -> Result<(), Refusal> {
+    /// Transcribing → Failed on `failure` with `error`; the chunks so far stay.
+    pub fn fail(&mut self, error: String, failure: Failure) -> Result<(), Refusal> {
         self.only_in(Action::Fail, &[State::Transcribing])?;
         self.state = State::Failed;
         self.error = Some(error);
+        self.failure = Some(failure);
         Ok(())
     }
 
@@ -731,13 +750,14 @@ impl Dictation {
         self.state = State::Pending;
         self.waiting = None;
         self.error = None;
+        self.failure = None;
         Ok(())
     }
 
     /// Replaces the text of a Done dictation with `text` trimmed at both ends, at unix ms `at`;
     /// whether it changed (the same text changes nothing). Refused for any other state: a
     /// Failed one is retried, which rebuilds its text from the chunks.
-    /// Once a text action ran, the text it replaces is kept in `versions` for `undo`.
+    /// While `versions` is not empty, the text it replaces is kept there for [`Dictation::undo`].
     pub fn edit(&mut self, text: &str, at: u64) -> Result<bool, Refusal> {
         self.only_in(Action::Edit, &[State::Done])?;
         let keep = !self.versions.is_empty();
@@ -799,7 +819,8 @@ impl Dictation {
         Ok(true)
     }
 
-    /// Gives a Done dictation the text before its last text action or edit after one back.
+    /// Gives a Done dictation the text before its last text action, continuation or edit after one
+    /// back.
     pub fn undo(&mut self) -> Result<(), Refusal> {
         self.only_in(Action::Undo, &[State::Done])?;
         let last = self.versions.pop().ok_or(Refusal::NothingToUndo)?;
@@ -809,7 +830,7 @@ impl Dictation {
         Ok(())
     }
 
-    /// At start: an interrupted dictation (Recording or Transcribing) → Pending and
+    /// At start, or after a delete that failed: an interrupted dictation (Recording or Transcribing) → Pending and
     /// `recovered`, its chunks kept.
     pub fn recover(&mut self) -> Result<(), Refusal> {
         self.only_in(Action::Recover, &[State::Recording, State::Transcribing])?;
@@ -916,7 +937,9 @@ mod tests {
         });
         only_in(Action::Gap, &[Recording], |d| d.gap(Gap { at: 1, ms: 2 }));
         only_in(Action::Done, &[Transcribing], |d| d.done(0));
-        only_in(Action::Fail, &[Transcribing], |d| d.fail("x".into()));
+        only_in(Action::Fail, &[Transcribing], |d| {
+            d.fail("x".into(), Failure::Decoder)
+        });
         only_in(Action::Retry, &[Failed], |d| d.retry());
         only_in(Action::Recover, &[Recording, Transcribing], |d| d.recover());
         only_in(Action::Edit, &[Done], |d| d.edit("New.", 5).map(drop));
@@ -1198,16 +1221,21 @@ mod tests {
     fn a_failed_dictation_keeps_its_chunks_and_retries_from_where_it_stopped() {
         let mut d = in_state(State::Transcribing);
         d.append(chunk(0, 10, "Kept.")).unwrap();
-        d.fail("whisper: out of memory".into()).unwrap();
+        d.fail("whisper: out of memory".into(), Failure::Decoder)
+            .unwrap();
         assert_eq!(
-            (d.state, d.error.as_deref()),
-            (State::Failed, Some("whisper: out of memory"))
+            (d.state, d.error.as_deref(), d.failure),
+            (
+                State::Failed,
+                Some("whisper: out of memory"),
+                Some(Failure::Decoder)
+            )
         );
         assert_eq!((d.text.as_str(), d.consumed), ("Kept.", 10));
         d.retry().unwrap();
         assert_eq!(
-            (d.state, d.error.clone(), d.waiting),
-            (State::Pending, None, None)
+            (d.state, d.error.clone(), d.failure, d.waiting),
+            (State::Pending, None, None, None)
         );
         d.take("turbo").unwrap();
         assert_eq!(
@@ -1416,7 +1444,6 @@ mod tests {
         );
         assert_eq!(caret("  Hi there \n", 1), ("Hi there", 0), "in the lead");
         assert_eq!(caret("  Hi there \n", 11), ("Hi there", 8), "in the tail");
-        // "Привіт": two bytes a letter.
         assert_eq!(caret("Привіт", 4), ("Привіт", 12), "between letters");
         assert_eq!(
             caret("Привіт", 3),

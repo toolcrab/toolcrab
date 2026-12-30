@@ -1,16 +1,16 @@
-//! The row's painting: its labels measured in a window (`Measured`), the buttons of its left
-//! group (`action_group`), whose clicks go to the window (`GroupClick`), and the content of the
-//! line over it (`line_content`).
+//! The row's painting: its labels measured in a window ([`Measured`]), the buttons of its left
+//! group ([`action_group`]), whose clicks go to the window ([`GroupClick`]), and the content of the
+//! line over it ([`line_content`]).
 
 use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    AnyElement, App, Context, ElementId, InteractiveElement, IntoElement, ParentElement,
-    SharedString, Styled, Window, div, px,
+    AnyElement, App, ClickEvent, Context, ElementId, InteractiveElement, IntoElement,
+    ParentElement, RenderOnce, SharedString, Styled, Window, div, px,
 };
 use gpui_component::button::{Button, DropdownButton};
-use gpui_component::menu::{DropdownMenu, PopupMenu, PopupMenuItem};
+use gpui_component::menu::{PopupMenu, PopupMenuItem};
 use gpui_component::spinner::Spinner;
 use gpui_component::{Disableable, IconName, Sizable};
 
@@ -20,6 +20,9 @@ use super::{
     Translate, button_width, failure_text, fitting, is_cut, label, translate_label,
     translate_width,
 };
+use crate::attention::Tone;
+use crate::clicks::{MenuOnFirstClick, OnEachClick, OnFirstClick, SplitMenuOnFirstClick};
+use crate::failure_line::failure_line;
 use crate::i18n::{label_text, speech_language_name};
 use crate::{labelled_icon_button, languages_icon, named, t};
 
@@ -34,7 +37,7 @@ pub fn label_width(text: &str, window: &Window) -> f64 {
     ))
 }
 
-/// A click in the group of text actions (`action_group`).
+/// A click in the group of text actions ([`action_group`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum GroupClick {
     /// The action with this id.
@@ -42,15 +45,24 @@ pub enum GroupClick {
     /// Translate into this language.
     Translate(String),
     /// Translate into this language of the menu; the caller makes it the one Translate targets
-    /// unless it is the button's target (`stores_target`).
+    /// unless it is the button's target ([`stores_target`](super::stores_target)).
     TranslateTo(String),
     Undo,
     /// Cancel the action at work.
     Cancel,
 }
 
-/// Takes the clicks of `action_group`.
+/// Takes the clicks of [`action_group`].
 pub type OnGroupClick = Rc<dyn Fn(GroupClick, &mut Window, &mut App)>;
+
+/// Sends `click` to `on_click`.
+fn sends(
+    click: GroupClick,
+    on_click: &OnGroupClick,
+) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
+    let on_click = on_click.clone();
+    move |_, window, cx| on_click(click.clone(), window, cx)
+}
 
 /// The width of the "More" button labelled `label`, in points.
 pub fn more_width(label: &str, window: &Window) -> f64 {
@@ -61,11 +73,11 @@ pub fn more_width(label: &str, window: &Window) -> f64 {
 pub struct Measured {
     labels: Vec<String>,
     widths: Vec<f64>,
-    /// Per label, whether its button cuts it (`is_cut`).
+    /// Per label, whether its button cuts it ([`is_cut`]).
     cut: Vec<bool>,
     more_label: String,
     more_width: f64,
-    /// The Translate button's width; 0 without one (`translate_width`).
+    /// The Translate button's width; 0 without one ([`translate_width`]).
     translate_width: f64,
 }
 
@@ -103,7 +115,7 @@ impl Measured {
         self.translate_width
     }
 
-    /// How many action buttons show in `room` (`fitting`).
+    /// How many action buttons show in `room` ([`fitting`]).
     pub fn fit(&self, room: f64) -> usize {
         fitting(&self.widths, self.more_width, room)
     }
@@ -122,9 +134,12 @@ impl Measured {
 /// The buttons of `left` for `actions` labelled by `measured`: the action buttons, "More" with
 /// the rest in a menu opening at `menu` (its anchor and the most height it takes), the Translate
 /// button for `translate` with its menu opening there too, Undo; or Cancel while one runs.
-/// `prefix` makes the element ids; a click, Cancel's too, goes to `on_click`. `tip` shows a
-/// button's tooltip.
-#[allow(clippy::too_many_arguments)]
+/// `prefix` makes the element ids; a click, Cancel's too, goes to `on_click`, but the later clicks
+/// of a double click that began on an action, Translate or Cancel do nothing. `tip` shows a button's tooltip.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the row's content comes from the caller's model, while the ids, the menu's place and the callbacks differ in each window"
+)]
 pub fn action_group(
     left: &Left,
     actions: &[Named],
@@ -149,7 +164,7 @@ pub fn action_group(
                     .label(label)
                     .disabled(*cancelling)
                     .debug_selector(move || cancel.to_string())
-                    .on_click(move |_, window, cx| on_click(GroupClick::Cancel, window, cx))
+                    .on_first_click(sends(GroupClick::Cancel, &on_click))
                     .into_any_element(),
             ]
         }
@@ -173,15 +188,12 @@ pub fn action_group(
                 .zip(labels.iter().zip(&cut))
                 .map(|(action, (label, &cut))| {
                     let holder = id(&format!("{}-tip", action.id));
-                    let (action, on_click) = (action.id.clone(), on_click.clone());
-                    let button = Button::new(id(&action))
+                    let button = Button::new(id(&action.id))
                         .small()
                         .max_w(max_w)
                         .label(label.clone())
                         .disabled(!enabled)
-                        .on_click(move |_, window, cx| {
-                            on_click(GroupClick::Run(action.clone()), window, cx)
-                        });
+                        .on_first_click(sends(GroupClick::Run(action.id.clone()), &on_click));
                     tip(
                         holder,
                         cut.then(|| label.clone().into()),
@@ -206,11 +218,11 @@ pub fn action_group(
                     let (anchor, room) = menu;
                     let on_click = on_click.clone();
                     button
-                        .dropdown_menu_with_anchor(anchor, move |menu, _, _| {
+                        .menu_on_first_click(anchor, move |menu, _, _| {
                             let menu = menu.max_h(px(room)).scrollable(true);
                             rest.iter().fold(menu, |menu, (action, label)| {
                                 let (action, on_click) = (action.clone(), on_click.clone());
-                                menu.item(PopupMenuItem::new(label.clone()).on_click(
+                                menu.item(PopupMenuItem::new(label.clone()).on_first_click(
                                     move |_, window, cx| {
                                         on_click(GroupClick::Run(action.clone()), window, cx)
                                     },
@@ -239,7 +251,7 @@ pub fn action_group(
                 };
                 let button = labelled_icon_button(id("undo"), IconName::Undo2, tooltip.clone())
                     .disabled(!undo.enabled)
-                    .on_click(move |_, window, cx| on_click(GroupClick::Undo, window, cx));
+                    .on_each_click(sends(GroupClick::Undo, &on_click));
                 tip(
                     id("undo-tip"),
                     Some(tooltip.into()),
@@ -263,7 +275,7 @@ fn language_items(
         menu.item(
             PopupMenuItem::new(speech_language_name(code).to_string())
                 .checked(target == Some(code))
-                .on_click(move |_, window, cx| {
+                .on_first_click(move |_, window, cx| {
                     on_click(GroupClick::TranslateTo(to.clone()), window, cx)
                 }),
         )
@@ -271,8 +283,8 @@ fn language_items(
 }
 
 /// The Translate menu's groups of languages, a separator between two, and the languages of its
-/// "Other language" submenu (none when empty): `own` then `other` in the submenu, or both in
-/// the menu when `flat`; `other` alone without `own`.
+/// "Other language" submenu (none when empty): [`Translate::own`] then [`Translate::other`] in the
+/// submenu, or both in the menu when it is flat; the others alone without own ones.
 fn menu_groups(translate: &Translate) -> (Vec<&[String]>, &[String]) {
     let Translate {
         own, other, flat, ..
@@ -294,38 +306,53 @@ fn menu_groups(translate: &Translate) -> (Vec<&[String]>, &[String]) {
 }
 
 /// What `line` shows inside the host's box (its height, padding, text size and colour): for
-/// `GetModel` its text cut to the room and the small Settings button `button`, whose click goes
-/// to `on_get_model`; for `Failed` the sentence in the current locale (`failure_text`), cut to
-/// the room when `cut`, else wrapping.
+/// [`Line::GetModel`] its text cut to the room and the small Settings button `button`, whose click
+/// goes to `on_get_model`; for [`Line::Failed`] the whole sentence in the current locale
+/// ([`failure_text`]) as the [`failure_line`] [`FAILED_LINE`]. `tip`'s holder, which may shrink,
+/// has the given id and shows the whole of the cut text.
 pub fn line_content(
     line: &Line,
     button: impl Into<ElementId>,
     on_get_model: impl Fn(&mut App) + 'static,
-    cut: bool,
+    (id, tip): (SharedString, Tip),
 ) -> Vec<AnyElement> {
     match line {
-        Line::GetModel => vec![
-            div()
-                .flex_1()
-                .min_w_0()
-                .truncate()
-                .child(t!(GET_MODEL))
-                .into_any_element(),
-            Button::new(button)
-                .xsmall()
-                .outline()
-                .label(t!(GET_MODEL_SETTINGS))
-                .on_click(move |_, _, cx| on_get_model(cx))
-                .into_any_element(),
-        ],
+        Line::GetModel => {
+            let whole = SharedString::from(t!(GET_MODEL));
+            let shown = div().truncate().child(whole.clone()).into_any_element();
+            vec![
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .child(tip(id, Some(whole), shown))
+                    .into_any_element(),
+                Button::new(button)
+                    .xsmall()
+                    .outline()
+                    .label(t!(GET_MODEL_SETTINGS))
+                    .on_first_click(move |_, _, cx| on_get_model(cx))
+                    .into_any_element(),
+            ]
+        }
         Line::Failed(error) => {
             let text = failure_text(&crate::i18n::locale(), error).unwrap_or_default();
-            vec![if cut {
-                div().min_w_0().truncate().child(text).into_any_element()
-            } else {
-                text.into_any_element()
-            }]
+            vec![FailedLine(text.into()).into_any_element()]
         }
+    }
+}
+
+/// The id of the [`failure_line`] that [`line_content`] gives.
+pub const FAILED_LINE: &str = "text-action-failure";
+
+#[derive(IntoElement)]
+struct FailedLine(SharedString);
+
+impl RenderOnce for FailedLine {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        failure_line(FAILED_LINE, Tone::Error, self.0, cx)
+            .flex_1()
+            .min_w_0()
     }
 }
 
@@ -380,7 +407,6 @@ fn translate_button(
     let holder = SharedString::from(format!("{id}-tip"));
     match &translate.target {
         Some(code) => {
-            let (to, on_click) = (code.clone(), on_click.clone());
             let tooltip: SharedString =
                 t!(TRANSLATE_TOOLTIP, language = speech_language_name(code)).into();
             let label = translate_label(code);
@@ -391,12 +417,10 @@ fn translate_button(
                         .icon(languages_icon())
                         .accessibility_label(named(&label, &tooltip))
                         .label(label)
-                        .on_click(move |_, window, cx| {
-                            on_click(GroupClick::Translate(to.clone()), window, cx)
-                        }),
+                        .on_first_click(sends(GroupClick::Translate(code.clone()), on_click)),
                 )
                 .menu_accessibility_label(t!(TRANSLATE_CHOOSE_TOOLTIP))
-                .dropdown_menu_with_anchor(anchor, items);
+                .split_menu_on_first_click(anchor, items);
             tip(holder, Some(tooltip), split.into_any_element())
         }
         None => {
@@ -407,14 +431,15 @@ fn translate_button(
                 .icon(languages_icon())
                 .dropdown_caret(true)
                 .accessibility_label(tooltip.clone())
-                .dropdown_menu_with_anchor(anchor, items);
+                .menu_on_first_click(anchor, items);
             tip(holder, Some(tooltip), button.into_any_element())
         }
     }
 }
 
-/// Shows the tooltip of a button: the element in a holder `id` with the tooltip's text as
-/// written (`None`: no tooltip), such as `PopupTips::tipped` or GPUI's own tooltip.
+/// Shows the tooltip of an element: the element in a holder `id` with the tooltip's text as
+/// written (`None`: no tooltip), such as [`PopupTips::tipped`](crate::popup_tip::PopupTips::tipped)
+/// or GPUI's own tooltip.
 pub type Tip<'a> =
     &'a dyn Fn(SharedString, Option<SharedString>, gpui::AnyElement) -> gpui::AnyElement;
 
@@ -422,12 +447,16 @@ pub type Tip<'a> =
 mod tests {
     use std::cell::RefCell;
 
-    use gpui::{Modifiers, Render, TestAppContext, VisualTestContext};
+    use gpui::{
+        Entity, Modifiers, Pixels, Point, Render, TestAppContext, VisualTestContext, point,
+    };
     use toolcrab_core::notice::Label;
 
     use super::*;
-    use crate::action_row::{UndoButton, left};
+    use crate::action_row::{RewriteError, UndoButton, left};
+    use crate::failure_line::{FAILURE_LINE_HEIGHT, failure_height};
     use crate::popup_tip::PopupTips;
+    use crate::testing::click_at;
 
     /// The group of `left` for `actions`, its clicks kept in `clicks`.
     struct Group {
@@ -489,6 +518,45 @@ mod tests {
         }
     }
 
+    /// The line of an action that failed so, as a block in a row this many points wide.
+    struct Failed(RewriteError, f32);
+
+    impl Render for Failed {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            use gpui::ParentElement as _;
+            gpui_component::h_flex()
+                .w(px(self.1))
+                .children(line_content(
+                    &Line::Failed(self.0.clone()),
+                    "get-model",
+                    |_| {},
+                    ("tip".into(), &|_, _, _| {
+                        panic!("a whole text needs no tooltip")
+                    }),
+                ))
+        }
+    }
+
+    #[gpui::test]
+    fn a_failed_action_is_drawn_whole_and_as_tall_as_measured(cx: &mut TestAppContext) {
+        cx.update(gpui_component::init);
+        for (error, width, wraps) in [
+            (RewriteError::OutOfMemory, 180.0, true),
+            (RewriteError::OutOfMemory, 2_000.0, false),
+            (RewriteError::Empty, 90.0, true),
+        ] {
+            let text = failure_text(&crate::i18n::locale(), &error).unwrap();
+            let (_, window) = cx.add_window_view(|_, _| Failed(error, width));
+            window.run_until_parked();
+            let line = window.debug_bounds(FAILED_LINE).unwrap();
+            let words = window.debug_bounds("text-action-failure-text").unwrap();
+            let whole = window.update(|_, cx| failure_height(&text, width, cx));
+            assert_eq!(line.size, gpui::size(px(width), px(whole)), "{text}");
+            assert_eq!(words.size.height, line.size.height, "{text}");
+            assert_eq!(whole > FAILURE_LINE_HEIGHT, wraps, "{text}");
+        }
+    }
+
     #[test]
     fn the_menu_puts_other_languages_in_a_submenu_unless_flat() {
         let translate = translate();
@@ -516,10 +584,23 @@ mod tests {
         cx: &mut TestAppContext,
         left: Left,
     ) -> (&mut VisualTestContext, Rc<RefCell<Vec<GroupClick>>>) {
+        let (_, window, clicks) = drawn_group(cx, left);
+        (window, clicks)
+    }
+
+    /// [`drawn`], with the group, whose `left` a test can change.
+    fn drawn_group(
+        cx: &mut TestAppContext,
+        left: Left,
+    ) -> (
+        Entity<Group>,
+        &mut VisualTestContext,
+        Rc<RefCell<Vec<GroupClick>>>,
+    ) {
         cx.update(gpui_component::init);
         let clicks: Rc<RefCell<Vec<GroupClick>>> = Rc::default();
         let kept = clicks.clone();
-        let (_, window) = cx.add_window_view(|_, _| Group {
+        let (group, window) = cx.add_window_view(|_, _| Group {
             left,
             actions: actions(),
             translate: translate(),
@@ -527,7 +608,138 @@ mod tests {
             clicks: kept,
         });
         window.run_until_parked();
-        (window, clicks)
+        (group, window, clicks)
+    }
+
+    fn show(group: &Entity<Group>, left: &Left, window: &mut VisualTestContext) {
+        group.update(window, |group, cx| {
+            group.left = left.clone();
+            cx.notify();
+        });
+        window.run_until_parked();
+    }
+
+    /// The buttons with `shown` of the actions, and Cancel, which takes their place.
+    fn both(shown: usize) -> (Left, Left) {
+        let actions = Left::Actions {
+            shown,
+            more: false,
+            translate: true,
+            enabled: true,
+            undo: None,
+        };
+        let running = Left::Running {
+            action: Label::Plain("A".into()),
+            cancelling: false,
+        };
+        (actions, running)
+    }
+
+    /// A point near the left edge of `selector`.
+    fn left_in(selector: &'static str, window: &mut VisualTestContext) -> Point<Pixels> {
+        let bounds = window.debug_bounds(selector).expect(selector);
+        point(bounds.left() + px(8.0), bounds.center().y)
+    }
+
+    #[gpui::test]
+    fn the_later_clicks_of_a_double_click_on_an_action_do_not_cancel_it(cx: &mut TestAppContext) {
+        for (shown, button, run) in [
+            (1, "p-a-tip", GroupClick::Run("a".into())),
+            (0, "p-translate-tip", GroupClick::Translate("fr".into())),
+        ] {
+            let (actions, running) = both(shown);
+            let (group, window, clicks) = drawn_group(cx, actions);
+            let at = left_in(button, window);
+            click_at(at, 1, window);
+            assert_eq!(*clicks.borrow(), std::slice::from_ref(&run));
+
+            show(&group, &running, window);
+            let cancel = window.debug_bounds("p-cancel").expect("cancel");
+            assert!(cancel.contains(&at), "Cancel is under the pointer");
+            for click_count in [2, 3] {
+                click_at(at, click_count, window);
+                assert_eq!(
+                    *clicks.borrow(),
+                    std::slice::from_ref(&run),
+                    "{click_count}"
+                );
+            }
+            click_at(at, 1, window);
+            assert_eq!(*clicks.borrow(), [run, GroupClick::Cancel]);
+        }
+    }
+
+    #[gpui::test]
+    fn the_later_clicks_of_a_double_click_on_cancel_start_no_action(cx: &mut TestAppContext) {
+        for (shown, button, run) in [
+            (1, "p-a-tip", GroupClick::Run("a".into())),
+            (0, "p-translate-tip", GroupClick::Translate("fr".into())),
+        ] {
+            let (actions, running) = both(shown);
+            let (group, window, clicks) = drawn_group(cx, running);
+            let at = left_in("p-cancel", window);
+            for click_count in [1, 2] {
+                click_at(at, click_count, window);
+                assert_eq!(*clicks.borrow(), [GroupClick::Cancel], "{click_count}");
+            }
+
+            show(&group, &actions, window);
+            let action = window.debug_bounds(button).expect(button);
+            assert!(action.contains(&at), "the action is under the pointer");
+            click_at(at, 3, window);
+            assert_eq!(*clicks.borrow(), [GroupClick::Cancel]);
+            click_at(at, 1, window);
+            assert_eq!(*clicks.borrow(), [GroupClick::Cancel, run]);
+        }
+    }
+
+    #[gpui::test]
+    fn each_click_of_a_row_on_undo_takes_a_step_back(cx: &mut TestAppContext) {
+        let (mut actions, _) = both(1);
+        if let Left::Actions { undo, .. } = &mut actions {
+            *undo = Some(UndoButton {
+                action: None,
+                enabled: true,
+            });
+        }
+        let (window, clicks) = drawn(cx, actions);
+        let at = window.debug_bounds("p-undo-tip").expect("undo").center();
+        for click_count in [1, 2, 3] {
+            click_at(at, click_count, window);
+        }
+        assert_eq!(*clicks.borrow(), vec![GroupClick::Undo; 3]);
+    }
+
+    #[gpui::test]
+    fn the_later_clicks_of_a_double_click_on_cancel_take_no_step_back(cx: &mut TestAppContext) {
+        let (_, running) = both(0);
+        let ended = Left::Actions {
+            shown: 0,
+            more: false,
+            translate: false,
+            enabled: true,
+            undo: Some(UndoButton {
+                action: None,
+                enabled: true,
+            }),
+        };
+        let (group, window, clicks) = drawn_group(cx, running);
+        let at = left_in("p-cancel", window);
+        click_at(at, 1, window);
+        show(&group, &ended, window);
+        let undo = window.debug_bounds("p-undo-tip").expect("undo");
+        assert!(undo.contains(&at), "Undo is under the pointer");
+        for click_count in [2, 3] {
+            click_at(at, click_count, window);
+            assert_eq!(*clicks.borrow(), [GroupClick::Cancel], "{click_count}");
+        }
+        for click_count in [1, 2] {
+            click_at(at, click_count, window);
+        }
+        assert_eq!(
+            *clicks.borrow(),
+            [GroupClick::Cancel, GroupClick::Undo, GroupClick::Undo]
+        );
     }
 
     fn click(window: &mut VisualTestContext, selector: &'static str) {
@@ -577,6 +789,60 @@ mod tests {
             *clicks.borrow(),
             [GroupClick::Run("b".into()), GroupClick::Undo]
         );
+    }
+
+    #[gpui::test]
+    fn a_double_click_on_a_menu_button_leaves_its_menu_open(cx: &mut TestAppContext) {
+        let actions = Left::Actions {
+            shown: 2,
+            more: true,
+            translate: true,
+            enabled: true,
+            undo: None,
+        };
+        let french = Some("fr".to_string());
+        for (button, target, first_line) in [
+            ("p-more", french.clone(), GroupClick::Run("c".into())),
+            (
+                "p-translate-tip",
+                french,
+                GroupClick::TranslateTo("de".into()),
+            ),
+            (
+                "p-translate-tip",
+                None,
+                GroupClick::TranslateTo("de".into()),
+            ),
+        ] {
+            let case = format!("{button}, target {target:?}");
+            let (group, window, clicks) = drawn_group(cx, actions.clone());
+            group.update(window, |group, cx| {
+                group.translate.target = target;
+                cx.notify();
+            });
+            window.run_until_parked();
+            let bounds = window.debug_bounds(button).expect(button);
+            let caret = point(bounds.right() - px(8.0), bounds.center().y);
+            let line = point(caret.x, bounds.bottom() + px(20.0));
+            for (row, opens) in [
+                (&[2, 3][..], false),
+                (&[1, 2], true),
+                (&[1, 2, 3], true),
+                (&[1, 2, 1, 2], false),
+            ] {
+                for &click_count in row {
+                    click_at(caret, click_count, window);
+                }
+                assert!(clicks.borrow().is_empty(), "{case}: clicks {row:?}");
+                click_at(line, 1, window);
+                let expected = opens.then(|| first_line.clone());
+                assert_eq!(
+                    clicks.take(),
+                    Vec::from_iter(expected),
+                    "{case}: the first line after clicks {row:?}"
+                );
+            }
+        }
     }
 
     #[gpui::test]

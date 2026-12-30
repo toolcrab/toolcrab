@@ -5,7 +5,8 @@
 //! Contract:
 //! - For the shipped rule text the words equal ICU's: compared with ICU on about two million
 //!   numbers, every base value times k ± 1 among them, and pinned by the per-language tables in
-//!   the tests.
+//!   the tests. One rule of pt-PT is not CLDR's: 10^9 is "mil milhões", where ICU says "um mil
+//!   milhões".
 //! - The loader accepts only a small closed grammar, the constructs the shipped data uses, and
 //!   rejects a language whole on anything else (its rule sets use each other), so new syntax in a
 //!   data update fails the test that loads every shipped language instead of reaching a user. Rule
@@ -31,11 +32,12 @@ use std::sync::LazyLock;
 
 use icu_plurals::{PluralCategory, PluralRules, PluralRulesPreferences};
 
-const SOURCES: [(&str, &str); 6] = [
+const SOURCES: [(&str, &str); 7] = [
     ("es", include_str!("../../../data/rbnf/es.txt")),
     ("fr", include_str!("../../../data/rbnf/fr.txt")),
     ("it", include_str!("../../../data/rbnf/it.txt")),
     ("pt", include_str!("../../../data/rbnf/pt.txt")),
+    ("pt-PT", include_str!("../../../data/rbnf/pt_PT.txt")),
     ("tr", include_str!("../../../data/rbnf/tr.txt")),
     ("ja", include_str!("../../../data/rbnf/ja.txt")),
 ];
@@ -51,7 +53,7 @@ static LANGUAGES: LazyLock<Vec<(&str, Result<Rules, String>)>> = LazyLock::new(|
         .collect()
 });
 
-/// The words for `n` in `language` (a CLDR code: es, fr, it, pt, tr, ja) by the public rule set
+/// The words for `n` in `language` (es, fr, it, pt, pt-PT, tr, ja) by the public rule set
 /// `set` (a CLDR name without `%`, such as `spellout-cardinal-feminine`), or `None`; see the module
 /// doc for when.
 pub(super) fn spell(language: &str, set: &str, n: u64) -> Option<String> {
@@ -235,6 +237,8 @@ impl Rules {
 /// it, a `>` substitution and room after the base value; a `>` substitution in a rule whose base
 /// value is no multiple needs a range with no multiple; `>>>` needs a rule before it, one without
 /// brackets; a plural needs a quotient below 2^31.
+///
+/// Decision record: `docs/adr/0092-rbnf-refuses-where-icu-differs.md`.
 fn check(rules: &[Rule]) -> Result<(), String> {
     let bracket = |rule: &Rule| rule.body.iter().any(|p| matches!(p, Part::Optional(..)));
     for (i, rule) in rules.iter().enumerate() {
@@ -255,7 +259,6 @@ fn check(rules: &[Rule]) -> Result<(), String> {
         if previous && bracket(&rules[i - 1]) {
             return Err(format!("{}: >>> into […]", rule.base));
         }
-        // ICU picks the plural form of the quotient cut to 32 bits.
         let plural = all(&rule.body).iter().any(|p| matches!(p, Part::Plural(_)));
         if plural && end / rule.divisor > i32::MAX as u64 {
             return Err(format!("{}: plural of a quotient beyond 2^31", rule.base));
@@ -287,13 +290,14 @@ fn subs(parts: &[Part]) -> Vec<(Take, Use)> {
 }
 
 /// One line `base[/radix]: body;` of rule set `set`; `names` are all rule set names with their `%`.
+///
+/// Decision record: `docs/adr/0092-rbnf-refuses-where-icu-differs.md`.
 fn rule(line: &str, set: usize, names: &[&str]) -> Result<Rule, String> {
     let (head, body) = line.split_once(':').ok_or("no colon")?;
     let body = body
         .strip_suffix(';')
         .ok_or("no closing semicolon")?
         .trim_start_matches(|c: char| c.is_ascii_whitespace());
-    // ICU skips Pattern_White_Space here, a set Rust's ASCII trim covers only part of.
     if body.starts_with(|c: char| c.is_whitespace() || matches!(c, '\u{200E}' | '\u{200F}')) {
         return Err("after the colon only space, tab, form feed or line breaks".into());
     }
@@ -314,7 +318,6 @@ fn rule(line: &str, set: usize, names: &[&str]) -> Result<Rule, String> {
     while let Some(next) = divisor.checked_mul(radix).filter(|&next| next <= base) {
         divisor = next;
     }
-    // ICU finds the exponent in floating point, which goes wrong for other base values this large.
     if base >= 10u64.pow(15) && (base != divisor || base > 10u64.pow(18)) {
         return Err("a base value from 10^15 on that is no power of the radix up to 10^18".into());
     }
@@ -467,7 +470,7 @@ mod tests {
     use super::{LANGUAGES, Rules, SOURCES, spell};
 
     /// The public rule sets shipped per language; every one covers 0 to 10^18 − 1.
-    const SETS: [(&str, &[&str]); 6] = [
+    const SETS: [(&str, &[&str]); 7] = [
         (
             "es",
             &[
@@ -497,6 +500,15 @@ mod tests {
         ),
         (
             "pt",
+            &[
+                "spellout-numbering-year",
+                "spellout-numbering",
+                "spellout-cardinal-masculine",
+                "spellout-cardinal-feminine",
+            ],
+        ),
+        (
+            "pt-PT",
             &[
                 "spellout-numbering-year",
                 "spellout-numbering",
@@ -602,7 +614,7 @@ mod tests {
         1_000_000_000_000_000,
     ];
     #[rustfmt::skip]
-    const MAIN: [(&str, &str, [&str; 52]); 6] = [
+    const MAIN: [(&str, &str, [&str; 52]); 7] = [
         ("es", "spellout-cardinal-masculine", [
             "cero", "un", "dos", "diez", "once", "quince", "dieciséis", "diecisiete", "diecinueve",
             "veinte", "veintiún", "veintidós", "veintitrés", "veintiocho", "treinta",
@@ -653,6 +665,19 @@ mod tests {
             "novecentos e noventa e nove mil novecentos e noventa e nove", "um milhão",
             "um milhão e um", "um milhão e duzentos mil", "dois milhões", "um bilhão",
             "dois bilhões", "um trilhão", "um quatrilhão",
+        ]),
+        ("pt-PT", "spellout-cardinal-masculine", [
+            "zero", "um", "dois", "dez", "onze", "quinze", "dezasseis", "dezassete", "dezanove",
+            "vinte", "vinte e um", "vinte e dois", "vinte e três", "vinte e oito", "trinta",
+            "trinta e um", "setenta", "setenta e um", "setenta e sete", "oitenta", "oitenta e um",
+            "noventa", "noventa e um", "noventa e nove", "cem", "cento e um", "cento e dez",
+            "cento e oitenta", "cento e noventa e nove", "duzentos", "duzentos e um", "quinhentos",
+            "novecentos e noventa e nove", "mil", "mil e um", "mil e três", "mil e cem",
+            "mil novecentos e oitenta e quatro", "dois mil", "dois mil e vinte e um", "dez mil",
+            "vinte e um mil", "cem mil",
+            "novecentos e noventa e nove mil novecentos e noventa e nove", "um milhão",
+            "um milhão e um", "um milhão e duzentos mil", "dois milhões", "mil milhões",
+            "dois mil milhões", "um bilião", "um mil biliões",
         ]),
         ("tr", "spellout-cardinal", [
             "sıfır", "bir", "iki", "on", "on bir", "on beş", "on altı", "on yedi", "on dokuz",
@@ -793,6 +818,24 @@ mod tests {
             ),
             ("pt", "spellout-numbering", 2, "dois"),
             (
+                "pt-PT",
+                "spellout-numbering-year",
+                1_916,
+                "mil novecentos e dezasseis",
+            ),
+            (
+                "pt-PT",
+                "spellout-cardinal-feminine",
+                1_000_000_002,
+                "mil milhões e duas",
+            ),
+            (
+                "pt-PT",
+                "spellout-cardinal-feminine",
+                2_000_000_000,
+                "dois mil milhões",
+            ),
+            (
                 "pt",
                 "spellout-numbering-year",
                 2_021,
@@ -827,6 +870,66 @@ mod tests {
                 Some(want),
                 "{code} {set} {n}"
             );
+        }
+    }
+
+    #[test]
+    fn the_two_portuguese_at_the_edges_of_their_scales() {
+        let cases = [
+            (14, "catorze", "catorze"),
+            (15, "quinze", "quinze"),
+            (16, "dezesseis", "dezasseis"),
+            (17, "dezessete", "dezassete"),
+            (18, "dezoito", "dezoito"),
+            (19, "dezenove", "dezanove"),
+            (20, "vinte", "vinte"),
+            (116, "cento e dezesseis", "cento e dezasseis"),
+            (1_016, "mil e dezesseis", "mil e dezasseis"),
+            (16_000, "dezesseis mil", "dezasseis mil"),
+            (
+                19_017,
+                "dezenove mil e dezessete",
+                "dezanove mil e dezassete",
+            ),
+            (
+                999_999_999,
+                "novecentos e noventa e nove milhões novecentos e noventa e nove mil novecentos e \
+                 noventa e nove",
+                "novecentos e noventa e nove milhões novecentos e noventa e nove mil novecentos e \
+                 noventa e nove",
+            ),
+            (1_000_000_000, "um bilhão", "mil milhões"),
+            (1_000_000_001, "um bilhão e um", "mil milhões e um"),
+            (
+                1_016_000_000,
+                "um bilhão e dezesseis milhões",
+                "mil milhões e dezasseis milhões",
+            ),
+            (
+                1_999_999_999,
+                "um bilhão novecentos e noventa e nove milhões novecentos e noventa e \
+                 nove mil novecentos e noventa e nove",
+                "mil milhões novecentos e noventa e nove \
+                 milhões novecentos e noventa e nove mil novecentos e noventa e nove",
+            ),
+            (2_000_000_000, "dois bilhões", "dois mil milhões"),
+            (
+                21_000_000_000,
+                "vinte e um bilhões",
+                "vinte e um mil milhões",
+            ),
+            (1_000_000_000_000, "um trilhão", "um bilião"),
+            (
+                1_001_000_000_000,
+                "um trilhão e um bilhão",
+                "um bilião e mil milhões",
+            ),
+            (2_000_000_000_000, "dois trilhões", "dois biliões"),
+        ];
+        for (n, brazil, portugal) in cases {
+            let said = |code| spell(code, "spellout-cardinal-masculine", n);
+            assert_eq!(said("pt").as_deref(), Some(brazil), "{n}");
+            assert_eq!(said("pt-PT").as_deref(), Some(portugal), "{n}");
         }
     }
 
@@ -880,7 +983,6 @@ mod tests {
             state
         };
         for _ in 0..20_000 {
-            // Every magnitude alike: a random number shifted right by a random amount.
             let n = next() >> (next() % 64);
             for (code, set) in all_sets() {
                 let words = spell(code, set, n);

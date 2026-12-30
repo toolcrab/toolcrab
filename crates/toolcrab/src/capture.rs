@@ -1,6 +1,6 @@
-//! Hiding Toolcrab's windows from screenshots, recordings and screen sharing:
-//! `[general] hide_from_capture`, app-wide. Each window works out whether it shows clipboard
-//! content now and keeps its platform flag in step (`Flag`).
+//! Hiding Toolcrab's windows from screenshots, recordings and screen sharing: `[general]
+//! hide_from_capture`, app-wide. Each window works out whether it shows clipboard content now and
+//! keeps its platform flag in step ([`Flag`]).
 
 use gpui::App;
 use serde_json::json;

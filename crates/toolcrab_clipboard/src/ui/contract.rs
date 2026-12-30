@@ -1,7 +1,7 @@
-//! The clipboard's `FeatureUi`: its model global, its section, the privacy quick item, the
-//! likely-password and agent-delete attention items, its settings page and what applies a stored change.
-//! It owns a second section, `[selection]`: its settings, their live apply, and the groups
-//! (`selection_groups`) of the Selection page the binary declares.
+//! The clipboard's [`FeatureUi`]: its model global, its section, the privacy quick item, the
+//! likely-password and agent-delete attention items, its settings page and what applies a stored
+//! change. It owns a second section, `[selection]`: its settings, their live apply, and the groups
+//! ([`selection_groups`]) of the Selection page the binary declares.
 
 use std::rc::Rc;
 
@@ -14,6 +14,7 @@ use gpui_component::{Disableable, Sizable, v_flex};
 use toolcrab_core::Settings;
 use toolcrab_ui::attention::{Item, Target, Tone};
 use toolcrab_ui::capture::{CaptureMode, mode_of};
+use toolcrab_ui::clicks::OnFirstClick;
 use toolcrab_ui::feature::{
     FeatureUi, HasUi, OnChange, QuickSpec, SectionContext, SectionSpec, read_given,
 };
@@ -23,7 +24,7 @@ use toolcrab_ui::settings_page::{
 use toolcrab_ui::{Lucide, QuickItem, Section, ShowSection, host, key, t, tn};
 
 use super::app_rules::{rules_list, select_apps_list};
-use super::apps_logic::Banner;
+use super::apps_logic::{Banner, deletion_text};
 use super::secret_logic::{password_mode_choices, password_mode_texts};
 use super::{ClipboardModel, PRIVACY_QUICK_ID, privacy_quick_item, section, section_height};
 use crate::service::{LoadDamage, PasswordMode};
@@ -36,7 +37,7 @@ use crate::{
 
 const ID: &str = "clipboard";
 
-/// The clipboard history as a GPUI entity, for the sections, the settings page and attention.
+/// The clipboard history as a GPUI entity.
 #[derive(Clone)]
 pub struct ClipboardUi(pub Entity<ClipboardModel>);
 
@@ -56,7 +57,7 @@ impl HasUi for ClipboardFeature {
 }
 
 /// `[clipboard]` with each key that does not fit at its default, so one bad key never drops
-/// the app rules (and see `ClipboardSettings::private_unless_chosen`).
+/// the app rules (and see [`ClipboardSettings::private_unless_chosen`]).
 fn clipboard_settings(cx: &App) -> ClipboardSettings {
     host::section::<ClipboardSettings>(cx, ID)
         .private_unless_chosen(host::loaded_at_start(cx), host::settings(cx))
@@ -66,7 +67,7 @@ fn model(cx: &App) -> Entity<ClipboardModel> {
     cx.global::<ClipboardUi>().0.clone()
 }
 
-/// Whether choosing an entry pastes it here (`toolcrab_ui::paste::wants_paste`).
+/// Whether choosing an entry pastes it here ([`toolcrab_ui::paste::wants_paste`]).
 fn pastes_on_select(cx: &App) -> bool {
     toolcrab_ui::paste::wants_paste(
         clipboard_settings(cx).paste_on_select,
@@ -74,7 +75,7 @@ fn pastes_on_select(cx: &App) -> bool {
     )
 }
 
-/// Tells the popover whether choosing an entry pastes it (`pastes_on_select`).
+/// Tells every history view whether choosing an entry pastes it.
 fn apply_paste_on_select(cx: &mut App) {
     let on = pastes_on_select(cx);
     let model = model(cx);
@@ -114,8 +115,7 @@ fn apply_secret_settings(cx: &mut App) {
     cx.refresh_windows();
 }
 
-/// Saves each change of a clipboard app rule (from the UI or a command) to
-/// `[clipboard.apps]`, then fetches the app's look and redraws.
+/// Saves each change of a clipboard app rule (from the UI or a command) to `[clipboard.apps]`.
 fn watch_app_rules(clipboard: &ClipboardHandle, cx: &mut App) {
     let (sender, mut changes) = mpsc::unbounded();
     clipboard.on_app_rule_change(move |app, rule| {
@@ -140,15 +140,14 @@ fn selection_settings(cx: &App) -> SelectionSettings {
     host::section::<SelectionSettings>(cx, SELECTION)
 }
 
-/// Gives the clipboard the saved `[selection]` switches: what applies a stored change of
-/// `selection.quick_action`, `selection.read_only` or `selection.fields`.
+/// Gives the clipboard the saved `[selection]` switches.
 fn apply_select_switches(cx: &mut App) {
     let switches = selection_settings(cx).select_switches();
     model(cx).read(cx).handle().set_select_switches(switches);
 }
 
 /// Saves each change of a per-app quick-action rule (from the UI or a command) to
-/// `[selection.apps]`, then fetches the app's look and redraws.
+/// `[selection.apps]`.
 fn watch_select_apps(clipboard: &ClipboardHandle, cx: &mut App) {
     let (sender, mut changes) = mpsc::unbounded();
     clipboard.on_select_app_change(move |app, rule| {
@@ -169,7 +168,7 @@ fn watch_select_apps(clipboard: &ClipboardHandle, cx: &mut App) {
 }
 
 /// The clipboard's item while `likely` entries are marked as likely passwords and `signal`
-/// (`SecretSettings::signals_attention`): a count, never their text.
+/// ([`crate::service::SecretSettings::signals_attention`]): a count, never their text.
 pub fn clipboard_items(likely: usize, signal: bool) -> Vec<Item> {
     if !signal || likely == 0 {
         return Vec::new();
@@ -190,7 +189,7 @@ pub fn clipboard_items(likely: usize, signal: bool) -> Vec<Item> {
     }]
 }
 
-/// The id of the item `agent_delete_items` makes.
+/// The id of the item [`agent_delete_items`] makes.
 pub const AGENT_DELETE_ITEM: &str = "clipboard.agent_delete";
 
 /// The clipboard's item while `count` entries agent `agent` (its settings key) deleted can be
@@ -357,10 +356,21 @@ impl FeatureUi for ClipboardFeatureUi {
             clipboard_settings(cx).secret_settings().signals_attention(),
         );
         if let Some(Banner::AgentDelete {
-            agent, name, count, ..
+            agent,
+            name,
+            count,
+            saving_off,
+            ..
         }) = model.and_then(ClipboardModel::agent_bar)
         {
-            items.extend(agent_delete_items(*count, agent, name.as_deref()));
+            items.extend(
+                agent_delete_items(*count, agent, name.as_deref())
+                    .into_iter()
+                    .map(|item| Item {
+                        text: deletion_text(item.text, *saving_off),
+                        ..item
+                    }),
+            );
         }
         items.extend(damage_items(self.handle.load_damage().as_ref()));
         items
@@ -406,10 +416,9 @@ impl FeatureUi for ClipboardFeatureUi {
     }
 }
 
-/// The `[clipboard]` settings: paste on choose (a switch) and the rest read-only, which are
-/// edited in `config.toml`. A row names the capability it needs beyond the page's, so it is
-/// not shown where the session lacks it (capture hiding, the app rules that need the app a
-/// copy came from, the synthetic paste and its permission, the hotkey).
+/// The `[clipboard]` settings. A row names the capability it needs beyond the page's, so it is not
+/// shown where the session lacks it (capture hiding, the app rules that need the app a copy came
+/// from, the synthetic paste and its permission, the hotkey).
 fn page_groups(settings: &Settings) -> Vec<Group> {
     let section = host::read_section::<ClipboardSettings>(settings, ID).0;
     let current = section.hotkey.clone();
@@ -435,7 +444,7 @@ fn page_groups(settings: &Settings) -> Vec<Group> {
                         .label(t!("settings.clipboard.reveal_config"))
                         .small()
                         .disabled(path.is_none())
-                        .on_click(move |_, _, _| {
+                        .on_first_click(move |_, _, _| {
                             if let Some(path) = &path
                                 && let Err(error) = toolcrab_platform::reveal_in_file_manager(path)
                             {
@@ -575,10 +584,10 @@ pub fn selection_groups(settings: &Settings, read_aloud: Readiness, buttons: boo
 }
 
 /// The quick action: its choice (Read aloud only while it is offered: not `no_read_aloud`), and
-/// while one is chosen the kinds of text (text that cannot be edited only where the system tells
-/// it apart: `tells_editability`) and the per-app list; then the permission that reading the
-/// selection needs, while an action is chosen or the buttons at a selection are on (`buttons`).
-/// While the chosen action is not `Ready`, its description says what it waits for instead of
+/// while one is chosen the kinds of text (text that cannot be edited only where the system tells it
+/// apart: `tells_editability`) and the per-app list; then the permission that reading the selection
+/// needs, while an action is chosen or the buttons at a selection are on (`buttons`). While the
+/// chosen action is not [`Readiness::Ready`], its description says what it waits for instead of
 /// what it does.
 fn quick_action_group(
     action: QuickAction,
@@ -838,7 +847,8 @@ mod tests {
         assert_eq!(
             reset[0].text,
             "The clipboard history could not be read and was reset; the old file is kept at \
-             /data/clipboard/history.json.broken.1"
+             /data/clipboard/history.json.broken.1. It may still hold text you deleted; \
+             “Clear all” deletes it"
         );
         assert!(reset[0].dismissible);
         assert_eq!(reset[0].version.as_deref(), reset[0].file.as_deref());
@@ -864,7 +874,27 @@ mod tests {
                 (items[0].id, items[0].count),
                 ("clipboard.history_damaged", Some(dropped as u64))
             );
-            assert_eq!(items[0].text, format!("{text} kept at {}", kept.display()));
+            let told = format!(
+                "{text} kept at {}. This file may still hold text you deleted; “Clear all” deletes it",
+                kept.display()
+            );
+            assert_eq!(items[0].text, told);
+        }
+    }
+
+    #[test]
+    fn the_item_names_the_clear_button_as_the_button_reads_in_every_language() {
+        for locale in toolcrab_ui::i18n::available() {
+            let button = toolcrab_ui::i18n::text_in(locale, "clipboard.section.clear", &[]);
+            let args: &[(&str, &dyn std::fmt::Display)] = &[("file", &"/f")];
+            let reset =
+                toolcrab_ui::i18n::text_in(locale, "attention.clipboard.history_reset", args);
+            assert!(reset.contains(&button), "{locale}: {reset}");
+            for count in [1, 2, 5] {
+                let key = "attention.clipboard.history_damaged";
+                let damaged = toolcrab_ui::i18n::plural_in(locale, key, count, args);
+                assert!(damaged.contains(&button), "{locale}: {damaged}");
+            }
         }
     }
 
@@ -1157,7 +1187,6 @@ mod tests {
                         .into_iter()
                         .flatten()
                     {
-                        // A terminal's own "copy on select" may be named, not a copy of ours.
                         let text = text.text().to_lowercase();
                         assert!(!text.contains("copied"), "{readiness:?}: {text}");
                         assert!(!text.contains("to the clipboard"), "{readiness:?}: {text}");

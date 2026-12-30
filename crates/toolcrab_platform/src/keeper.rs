@@ -1,8 +1,7 @@
-//! The paste keeper: copies a text for a paste, concealed, keeping what the pasteboard held
-//! before, and puts that back once pasted. Two keepers at once (on different threads) keep the
-//! user's content too: each kept copy is recorded with what it stands for
-//! (`Pasteboard::keep_earlier`), so a second keeper reading the first one's copy keeps the
-//! user's content instead of nothing.
+//! The paste keeper: copies a text for a paste, concealed, keeping what the pasteboard held before,
+//! and puts that back once pasted. Two keepers at once (on different threads) keep the user's
+//! content too: each kept copy is recorded with what it stands for ([`Pasteboard::keep_earlier`]),
+//! so a second keeper reading the first one's copy keeps the user's content instead of nothing.
 
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
@@ -29,14 +28,14 @@ pub struct Kept {
     earlier: Earlier,
     /// The text copied.
     text: String,
-    /// `Pasteboard::change_count` right before that copy.
+    /// [`Pasteboard::change_count`] right before that copy.
     found: i64,
-    /// `Pasteboard::change_count` right after that copy.
+    /// [`Pasteboard::change_count`] right after that copy.
     count: i64,
 }
 
 impl Kept {
-    /// What the pasteboard held before this copy: what `put_back` writes back.
+    /// What the pasteboard held before this copy: what [`put_back`] writes back.
     pub fn earlier(&self) -> &Earlier {
         &self.earlier
     }
@@ -55,12 +54,12 @@ impl Kept {
     }
 }
 
-/// The longest the read of what the pasteboard held may hold up a paste: 500 ms. A slow
-/// owner on X11 could take 3 s, long after the user stopped. Ours.
+/// The longest the read of what the pasteboard held may hold up a paste. A slow owner on X11 could
+/// take 3 s, long after the user stopped. Ours.
 pub const KEEP_READ_LIMIT: Duration = Duration::from_millis(500);
 
-/// From the paste keys to the `put_back`: 1 s, so that the app has read the pasted text (some
-/// read it a moment later). Ours.
+/// From the paste keys to the [`put_back`], so that the app has read the pasted text (some read it
+/// a moment later). Ours.
 pub const RESTORE_DELAY: Duration = Duration::from_secs(1);
 
 /// Held across each keeper call, so no other keeper reads or writes between a copy and its
@@ -72,9 +71,10 @@ fn keeping() -> MutexGuard<'static, ()> {
 }
 
 /// What the pasteboard holds before a copy for a paste, to put back after it. A put-back of
-/// Toolcrab's (a keeper's or copy on select's) reads as concealed: `put_back_content` tells it
-/// from another app's secret, as `kept_earlier` tells a keeper's own copy. An empty read is
-/// `Nothing` only where the pasteboard says it holds no type at all (`Pasteboard::is_empty`).
+/// Toolcrab's (a keeper's or copy on select's) reads as concealed: [`Pasteboard::put_back_content`]
+/// tells it from another app's secret, as [`Pasteboard::kept_earlier`] tells a keeper's own copy.
+/// An empty read is [`Earlier::Nothing`] only where the pasteboard says it holds no type at all
+/// ([`Pasteboard::is_empty`]).
 fn earlier(pasteboard: &dyn Pasteboard, count: i64) -> Earlier {
     match pasteboard.read_within(KEEP_READ_LIMIT) {
         Ok(PasteboardRead::Content { content, rich, .. }) => Earlier::Content(content, rich),
@@ -93,9 +93,9 @@ fn earlier(pasteboard: &dyn Pasteboard, count: i64) -> Earlier {
     }
 }
 
-/// Puts `text` on the pasteboard, concealed so no clipboard history records it, and keeps what
-/// the pasteboard held before, to `put_back` once pasted. A write that fails after it may have
-/// cleared the pasteboard writes the content read before back (as `Pasteboard::put_back`) and
+/// Puts `text` on the pasteboard, concealed so no clipboard history records it, and keeps what the
+/// pasteboard held before, to [`put_back`] once pasted. A write that fails after it may have
+/// cleared the pasteboard writes the content read before back (as [`Pasteboard::put_back`]) and
 /// still returns its own error.
 pub fn copy_keeping(pasteboard: &dyn Pasteboard, text: &str) -> Result<Kept> {
     let _keeping = keeping();
@@ -120,10 +120,10 @@ pub fn copy_keeping(pasteboard: &dyn Pasteboard, text: &str) -> Result<Kept> {
     })
 }
 
-/// Unless the pasteboard changed since the copy of `kept`: writes what it held before back,
-/// marked concealed, or clears it when it held nothing to keep (empty, concealed, transient);
-/// leaves the copy when what it held could not be read (`Earlier::Unreadable`), which from then
-/// on stands for nothing: a later copy over it keeps `Earlier::Nothing`.
+/// Unless the pasteboard changed since the copy of `kept`: writes what it held before back, marked
+/// concealed, or clears it when it held nothing to keep (empty, concealed, transient); leaves the
+/// copy when what it held could not be read ([`Earlier::Unreadable`]), which from then on stands
+/// for nothing: a later copy over it keeps [`Earlier::Nothing`].
 pub fn put_back(pasteboard: &dyn Pasteboard, kept: &Kept) -> Result<()> {
     let _keeping = keeping();
     let earlier = match &kept.earlier {

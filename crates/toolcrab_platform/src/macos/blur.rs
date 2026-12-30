@@ -32,7 +32,6 @@ pub(crate) fn set_blur_mask(
         return Ok(());
     };
     let size = view.bounds().size;
-    // An outline is drawn for one size and would stretch with the window.
     let fits = |image: &NSImage| !matches!(mask, BlurMask::Outlines(_)) || image.size() == size;
     let image = match mask {
         BlurMask::Hidden => {

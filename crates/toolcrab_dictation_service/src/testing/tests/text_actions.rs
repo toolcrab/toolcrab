@@ -205,6 +205,24 @@ fn a_failure_in_a_chain_stops_it_and_keeps_the_steps_before() {
 }
 
 #[test]
+fn an_action_deleted_before_its_step_of_the_chain_fails_as_unknown() {
+    let (rig, handle) = started("action-gone");
+    let own = handle.action_add("Formal", "Make it formal.").unwrap();
+    answer(&rig, blocked(Ok("Step one.".into())));
+    handle
+        .action_run(ID, &ids(&[CLEAN_UP, &own.id]), None, None)
+        .unwrap();
+    waiting(&rig);
+    handle.action_remove(&own.id).unwrap();
+    rig.clock.advance(60_000);
+    wait_for("the failure", || handle.snapshot().action_failure.is_some());
+    let failure = handle.snapshot().action_failure.unwrap();
+    assert_eq!(failure.error, RewriteError::UnknownAction(own.id));
+    assert_eq!(find(&handle, ID).text, "Step one.");
+    assert_eq!(calls(&rig).len(), 1);
+}
+
+#[test]
 fn a_cancel_drops_the_step_at_work_and_keeps_the_steps_before() {
     let (rig, handle) = started("action-cancel");
     assert_eq!(handle.action_cancel(), Ok(false), "nothing runs");
@@ -340,7 +358,6 @@ fn runs_that_cannot_start_are_refused_and_start_nothing() {
     let rig = rig("action-refusals");
     let failed = "20261120T000000-0002";
     saved(&rig.store(), ID, State::Done, None);
-    // Without its audio it is found Failed.
     saved(&rig.store(), failed, State::Pending, None);
     let handle = rig.start();
     let snapshot = handle.snapshot();

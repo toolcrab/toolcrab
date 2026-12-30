@@ -46,9 +46,9 @@ pub struct Server {
 impl Server {
     /// Listens on `endpoint`. A Unix socket file gets mode 0600 and its directory is created;
     /// a file left by a crashed run is replaced. A named pipe is open only to the current user.
-    /// If a live instance answers there, the error is an `AlreadyRunning`. A peer that is not this
-    /// program counts as an unnamed agent; the user is checked by the server on a socket (another
-    /// user is closed out) and by the access list on a pipe.
+    /// If a live instance answers there, the error is an [`AlreadyRunning`]. A peer that is not
+    /// this program counts as an unnamed agent; the user is checked by the server on a socket
+    /// (another user is closed out) and by the access list on a pipe.
     pub fn start(endpoint: &Endpoint, handler: Handler) -> Result<Server> {
         Self::start_checked(endpoint, handler, Arc::new(transport::checker()))
     }
@@ -146,6 +146,8 @@ fn accept_loop(listener: Listener, handler: Handler, check: Check, stop: &Stop) 
 
 /// Closes, or answers every request line of one connection as `check` trusts its peer, until
 /// it closes or goes quiet.
+///
+/// Decision record: `docs/adr/0059-ipc-request-lines.md`.
 fn serve(stream: Stream, handler: &Handler, check: &Check) {
     let trust = check(&stream);
     if trust == Trust::Close {
@@ -174,8 +176,6 @@ fn serve(stream: Stream, handler: &Handler, check: &Check) {
         let (response, keep_open) = match read_line(&mut reader, MAX_REQUEST_BYTES) {
             Ok(Line::Request(line)) => (answer(&line, handler), true),
             Ok(Line::TooLong) => {
-                // The client may still be writing; read past its line so it can finish and
-                // read our answer.
                 let line_ended = skip_rest_of_line(&mut reader);
                 let message = format!("a request line may have at most {MAX_REQUEST_BYTES} bytes");
                 (
@@ -335,7 +335,6 @@ mod tests {
             })
         };
         let _server = Server::start_checked(&endpoint, handler, check).unwrap();
-        // The close can reach the client before, during or after its write: any error will do.
         assert!(send(&endpoint, &Request::new("x", json!({}))).is_err());
         assert_eq!(*calls.lock().unwrap(), 0, "the handler never ran");
     }
@@ -475,7 +474,6 @@ mod tests {
         let mut answers: Vec<i64> = clients.into_iter().map(|c| c.join().unwrap()).collect();
         answers.sort();
         assert_eq!(answers, (0..20).collect::<Vec<_>>());
-        // 20 × 300 ms one after another would take 6 s.
         assert!(
             started.elapsed() < Duration::from_secs(3),
             "{:?}",
@@ -677,7 +675,6 @@ mod tests {
                 response.unwrap().error.unwrap().code,
                 codes::REQUEST_TOO_LARGE
             );
-            // The server still serves others.
             assert!(send(&endpoint, &Request::new("x", json!({}))).unwrap().ok);
         }
 
@@ -696,7 +693,6 @@ mod tests {
         fn stale_socket_file_is_replaced() {
             let (_dir, endpoint) = endpoint("stale");
             let path = socket_path(&endpoint);
-            // A bound socket whose listener is gone: what a crashed run leaves behind.
             drop(UnixListener::bind(path).unwrap());
             assert!(path.exists());
             assert!(

@@ -24,7 +24,6 @@ impl AppRule {
         }
     }
 
-    /// The word in the config.
     pub fn as_config(self) -> &'static str {
         match self {
             Self::Never => "never",
@@ -33,10 +32,9 @@ impl AppRule {
     }
 }
 
-/// App → rule.
 pub type AppRules = BTreeMap<AppId, AppRule>;
 
-/// The rules of a `[clipboard] apps` table, keyed by `AppId` text (a bare bundle id on macOS).
+/// The rules of a `[clipboard] apps` table, keyed by [`AppId`] text (a bare bundle id on macOS).
 /// A word this version does not know is left out, so that app is saved as usual (and the word
 /// stays in the file).
 pub fn rules_from_config(apps: &BTreeMap<String, String>) -> AppRules {
@@ -45,8 +43,8 @@ pub fn rules_from_config(apps: &BTreeMap<String, String>) -> AppRules {
         .collect()
 }
 
-/// The rule for a copy that any of `apps` may have made: the strictest of their rules, `Never`
-/// over `Passwords` over none. An unknown app (`None`) has no rule.
+/// The rule for a copy that any of `apps` may have made: the strictest of their rules,
+/// [`AppRule::Never`] over [`AppRule::Passwords`] over none. An unknown app (`None`) has no rule.
 pub fn strictest_rule(rules: &AppRules, apps: &[Option<&AppId>]) -> Option<AppRule> {
     let any = |rule| {
         apps.iter()
@@ -61,7 +59,7 @@ pub fn strictest_rule(rules: &AppRules, apps: &[Option<&AppId>]) -> Option<AppRu
 /// The rule for a copy from `apps` on a system that tells (`sources_known`) or not which app
 /// made a copy. Where it cannot tell, the app rules cannot pick out an app, so they fail
 /// closed: the strictest rule of the table applies to every copy whose app is unknown (one
-/// `Never` rule keeps every such copy out of the history).
+/// [`AppRule::Never`] rule keeps every such copy out of the history).
 pub fn rule_for_copy(
     rules: &AppRules,
     apps: &[Option<&AppId>],

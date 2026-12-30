@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use super::procfs::{self, PF_KTHREAD, ProcFs};
 use crate::{AppGroup, AppId, AppIdKind, AppInfo, Pid};
 
-/// How many processes `owning_app` asks, the process itself and its parents.
+/// How many processes [`owning_app`] asks, the process itself and its parents.
 pub const MAX_DEPTH: usize = 6;
 /// The subdirectory levels below an `applications` folder that are scanned.
 const MAX_SUBDIRS: usize = 4;
@@ -447,6 +447,8 @@ impl Index {
     /// the same program, the one with the fewest arguments wins (the plain launch over, say, a
     /// private window), then the earlier file; hidden (`NoDisplay`) entries are never matched by
     /// program, as they are not apps a user starts.
+    ///
+    /// Decision record: `docs/adr/0002-app-identity.md`.
     pub fn build(
         files: &[DesktopFile],
         locale: &Locale,
@@ -483,7 +485,6 @@ impl Index {
                 .into_iter()
                 .chain(entry.try_exec.as_deref());
             for program in programs {
-                // `/snap/bin/firefox` resolves to `/usr/bin/snap`, which runs every snap.
                 let mut paths: Vec<String> = resolve(program)
                     .filter(|path| exec_program(std::slice::from_ref(path)).is_some())
                     .into_iter()
@@ -725,7 +726,6 @@ pub fn app_group(fs: &impl ProcFs, index: &Index, pid: Pid) -> Option<AppGroup> 
     })
 }
 
-/// The parent of `pid` from its `stat`.
 pub fn parent(fs: &impl ProcFs, pid: Pid) -> Option<Pid> {
     procfs::parse_stat(&fs.read(&format!("{pid}/stat"))?).map(|stat| stat.ppid)
 }
@@ -939,7 +939,7 @@ mod tests {
         assert_eq!(program(""), None);
     }
 
-    // XDG and Linux paths are Unix paths: `/…` is absolute and `/`-joined only there.
+    /// Decision record: `docs/adr/0019-unix-only-path-tests.md`.
     #[cfg(unix)]
     #[test]
     fn data_dirs_put_the_home_first_and_skip_relative_and_repeated_ones() {

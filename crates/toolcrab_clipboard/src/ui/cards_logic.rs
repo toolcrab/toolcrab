@@ -12,7 +12,7 @@ use crate::service::{Entry, EntryKind};
 
 use super::secret_logic::shown_text;
 
-/// Resting on an image card this long shows the large preview.
+/// Resting on an image or file card this long shows the large preview.
 pub const PREVIEW_DELAY: Duration = Duration::from_millis(150);
 /// The clipboard island's width: three full cards and a hint of the fourth.
 pub const ISLAND_WIDTH: f32 = 532.0;
@@ -66,7 +66,7 @@ pub fn card_content(entry: &Entry, revealed: bool) -> CardContent {
     }
 }
 
-/// The first `max` lines of `text`, each cut to its first `PREVIEW_CHARS` characters, with tabs
+/// The first `max` lines of `text`, each cut to its first [`PREVIEW_CHARS`] characters, with tabs
 /// as spaces and trailing spaces removed (leading spaces stay, for code), and whether more lines
 /// followed. Leading and trailing blank lines are skipped.
 pub fn card_lines(text: &str, max: usize) -> (Vec<String>, bool) {
@@ -74,7 +74,7 @@ pub fn card_lines(text: &str, max: usize) -> (Vec<String>, bool) {
     (lines.into_iter().map(|(line, _)| line).collect(), more)
 }
 
-/// Like `card_lines`, with `spans` (byte ranges over `text`) moved onto each shown line:
+/// Like [`card_lines`], with `spans` (byte ranges over `text`) moved onto each shown line:
 /// shifted by the tab expansion and cut at the removed trailing spaces.
 pub fn card_lines_styled(
     text: &str,
@@ -93,12 +93,10 @@ pub fn card_lines_styled(
         count += 1;
         if lines.len() < max {
             let line = raw.strip_suffix('\r').unwrap_or(raw);
-            // A card shows a few dozen characters: the rest of a long line is never drawn.
             let cut = (line.len() > PREVIEW_CHARS)
                 .then(|| line.char_indices().nth(PREVIEW_CHARS))
                 .flatten();
             let line = cut.map_or(line, |(at, _)| &line[..at]);
-            // (source offset, shown offset) at every character start, and at the end.
             let mut map: Vec<(usize, usize)> = Vec::with_capacity(line.len() + 1);
             let mut shown = String::with_capacity(line.len());
             for (at, c) in line.char_indices() {
@@ -130,7 +128,7 @@ pub fn pixel_size(size: (u32, u32)) -> String {
 }
 
 /// The size to show content `width` × `height` at inside a box `box_width` × `box_height`:
-/// as large as fits with its aspect ratio kept, at most `MAX_UPSCALE` times its own size.
+/// as large as fits with its aspect ratio kept, at most [`MAX_UPSCALE`] times its own size.
 /// `None` for an empty image or box.
 pub fn fit(width: f32, height: f32, box_width: f32, box_height: f32) -> Option<(f32, f32)> {
     if !(width > 0.0 && height > 0.0 && box_width > 0.0 && box_height > 0.0) {
@@ -155,13 +153,13 @@ pub fn preview_size(size: Option<(u32, u32)>) -> (f32, f32) {
     .unwrap_or((tokens::PREVIEW_MAX_WIDTH, tokens::PREVIEW_MAX_HEIGHT))
 }
 
-/// When the large preview shows: after the pointer rested on one image card for
-/// `PREVIEW_DELAY`. It stays while the pointer stays on that card and goes when the pointer
-/// leaves the cards or moves to a card without an image. Moving to another image card while a
-/// preview shows switches to it at once (the user is already looking at previews).
-/// The caller reports the card under the pointer from the pointer position against the row,
-/// not from element hover, and shows the preview below the row, so showing it never moves or
-/// covers the card under the pointer.
+/// When the large preview shows: after the pointer rested on one card with a picture (an image or
+/// files) for [`PREVIEW_DELAY`]. It stays while the pointer stays on that card and goes when the
+/// pointer leaves the cards or moves to a card without one. Moving to another such card while a
+/// preview shows switches to it at once (the user is already looking at previews). The caller
+/// reports the card under the pointer from the pointer position against the row, not from element
+/// hover, and shows the preview below the row, so showing it never moves or covers the card under
+/// the pointer.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct PreviewTimer {
     resting: Option<(String, Instant)>,
@@ -169,7 +167,7 @@ pub struct PreviewTimer {
 }
 
 impl PreviewTimer {
-    /// The pointer is on image card `id` (or on no image card) at `now`.
+    /// The pointer is on card `id`, an image or files (or on no such card) at `now`.
     pub fn hover(&mut self, id: Option<&str>, now: Instant) {
         match id {
             Some(id)
@@ -331,7 +329,7 @@ pub fn built_cards(offset: f32, viewport: f32, count: usize) -> Range<usize> {
     first.saturating_sub(1).min(count)..(end + 1).min(count)
 }
 
-/// The whole cards a viewport `viewport` wide shows, at least one: what a page button moves.
+/// The whole cards a viewport `viewport` wide shows, at least one.
 pub fn page_size(viewport: f32) -> usize {
     let step = tokens::CARD_WIDTH + tokens::CARD_GAP;
     (((viewport + tokens::CARD_GAP + EDGE_SLACK) / step).floor() as usize).max(1)
@@ -353,7 +351,7 @@ pub struct Glide {
 }
 
 impl Glide {
-    /// The scroll distance at `now` (ease-out cubic over `GLIDE`).
+    /// The scroll distance at `now` (ease-out cubic over [`GLIDE`]).
     pub fn at(&self, now: Instant) -> f32 {
         let t = (now.saturating_duration_since(self.start).as_secs_f32() / GLIDE.as_secs_f32())
             .clamp(0.0, 1.0);
@@ -381,7 +379,7 @@ pub fn open_target(entry: &Entry, image_path: Option<std::path::PathBuf>) -> Opt
     open_target_where(toolcrab_platform::REVEALS_FILES, entry, image_path)
 }
 
-/// `open_target` on an OS that opens and shows files (`opens`) or not.
+/// [`open_target`] on an OS that opens and shows files (`opens`) or not.
 fn open_target_where(
     opens: bool,
     entry: &Entry,
@@ -515,16 +513,17 @@ pub fn file_key(
 pub enum FilePreview {
     /// The file is gone: the "missing" placeholder.
     Missing,
-    /// Quick Look is working: the file names meanwhile.
+    /// The preview is being made: the file names meanwhile.
     Loading,
-    /// The preview (a thumbnail, or the type icon when Quick Look cannot render the file).
+    /// The preview: a thumbnail, or on macOS the type icon when the file cannot be rendered.
     Ready,
     /// Not even an icon came: the file names.
     Names,
 }
 
-/// The preview state of a file card from whether the file exists and what the cache holds
-/// (`None`: nothing asked yet, `Some(true)`: a preview, `Some(false)`: it failed).
+/// The preview state of a file card from whether the file exists and what the cache holds (`None`:
+/// nothing asked yet, `Some(None)`: on its way, `Some(Some(true))`: a preview, `Some(Some(false))`:
+/// it failed).
 pub fn file_preview(exists: bool, cached: Option<Option<bool>>) -> FilePreview {
     match (exists, cached) {
         (false, _) => FilePreview::Missing,
@@ -570,7 +569,7 @@ pub fn png_size(bytes: &[u8]) -> Option<(u32, u32)> {
     (width > 0 && height > 0).then_some((width, height))
 }
 
-/// The card's dim hint of what a click does (the same rule as the popover's row tooltip).
+/// The card's dim hint of what a click does.
 pub fn click_hint(paste: bool) -> String {
     if paste {
         t!("clipboard.card.click_paste")
@@ -642,7 +641,6 @@ mod tests {
         let key = file_key(file.clone()).expect("the file is there");
         assert_eq!(key.path, file);
         assert!(key.modified.is_some_and(|secs| secs > 0));
-        // A folder is a file entry too.
         assert_eq!(file_key(dir.clone()).map(|key| key.path), Some(dir.clone()));
         std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(file_key(file), None);
@@ -852,7 +850,6 @@ mod tests {
     #[test]
     fn spans_follow_tabs_and_line_starts_and_stop_at_the_last_line() {
         let text = "\n\ta\tb  \nПри👋\nhidden";
-        // "a", "b" with its trailing spaces, "ри👋" on line 2, all of line 3.
         let a = text.find('a').unwrap();
         let b = text.find('b').unwrap();
         let r = text.find('р').unwrap();
@@ -1136,7 +1133,6 @@ mod tests {
 
     #[test]
     fn a_shown_preview_stays_while_the_pointer_stays() {
-        // The 6c loop: shown, the pointer did not move, next tick → it must still show.
         let mut timer = PreviewTimer::default();
         let start = Instant::now();
         timer.hover(Some("a"), start);
@@ -1514,7 +1510,6 @@ mod tests {
                 .to_look_at(&open, at + FILE_CHECK_FRESH / 2)
                 .is_empty()
         );
-        // A clock read before the answer came (another view's) is not a stale answer.
         assert!(checks.to_look_at(&open, at - FILE_CHECK_FRESH).is_empty());
     }
 
@@ -1535,13 +1530,11 @@ mod tests {
         let at = Instant::now();
         let later = at + FILE_CHECK_FRESH * 3;
         let open = OpenTarget::Open("/a".into());
-        // A file deleted since.
         let mut checks = answered(true, at);
         assert_eq!(checks.to_look_at(&open, later), [PathBuf::from("/a")]);
         assert!(!checks.missing(&open), "the old answer holds meanwhile");
         checks.found("/a".into(), false, later);
         assert!(checks.missing(&open));
-        // A drive plugged back.
         let mut checks = answered(false, at);
         assert_eq!(checks.to_look_at(&open, later), [PathBuf::from("/a")]);
         assert!(checks.missing(&open), "the old answer holds meanwhile");
@@ -1598,13 +1591,11 @@ mod tests {
         let targets = paths.clone().map(OpenTarget::Open);
         let mut checks = FileChecks::default();
         let mut now = start;
-        // The draw that opened the view looks at both.
         let mut running: Vec<(PathBuf, Instant)> = targets
             .iter()
             .flat_map(|target| checks.to_look_at(target, now))
             .map(|path| (path, now + slow))
             .collect();
-        // The second answer comes when the first is stale already.
         running[1].1 += slow;
         let mut redraws = 0;
         while let Some(index) = (0..running.len()).min_by_key(|&i| running[i].1) {
@@ -1678,23 +1669,18 @@ mod tests {
         };
         let mut entries = vec![text("1", "apple pie"), text("2", "banana")];
         assert_eq!(ids(&entries, ""), ["1", "2"]);
-        // Added at the front, as a new copy is.
         entries.insert(0, text("3", "apple tart"));
         assert_eq!(ids(&entries, ""), ["3", "1", "2"]);
         assert_eq!(ids(&entries, "apple"), ["3", "1"]);
-        // Pinned: it moves first, also within a query.
         entries[1].pinned = true;
         assert_eq!(ids(&entries, ""), ["1", "3", "2"]);
         assert_eq!(ids(&entries, "apple"), ["1", "3"]);
-        // Removed: the indexes after it shift and still name the right entries.
         entries.remove(0);
         assert_eq!(shown_cards(&entries, ""), [0, 1]);
         assert_eq!(ids(&entries, ""), ["1", "2"]);
-        // The query changes: a narrower one, one that matches nothing, none.
         assert_eq!(ids(&entries, "banana"), ["2"]);
         assert!(ids(&entries, "cherry").is_empty());
         assert_eq!(ids(&entries, "  "), ["1", "2"]);
-        // The last entry removed.
         entries.clear();
         assert!(shown_cards(&entries, "apple").is_empty());
     }
@@ -1731,37 +1717,29 @@ mod tests {
 
     #[test]
     fn built_cards_are_those_in_view_and_one_more_at_each_side() {
-        // No cards, one card, all fit.
         assert_eq!(built_cards(0.0, ISLAND_WIDTH, 0), 0..0);
         assert_eq!(built_cards(0.0, ISLAND_WIDTH, 1), 0..1);
         assert_eq!(built_cards(0.0, fits(3.0), 3), 0..3);
         assert_eq!(built_cards(0.0, ISLAND_WIDTH, 3), 0..3);
-        // At the start: the cards in view (3 whole, a hint of the 4th) and one after.
         assert_eq!(built_cards(0.0, ISLAND_WIDTH, 50), 0..5);
-        // A view ending exactly on a card's leading edge does not show that card.
         assert_eq!(built_cards(0.0, 2.0 * STEP, 50), 0..3);
-        // Middle, on a card edge and mid-glide between two edges.
         assert_eq!(built_cards(10.0 * STEP, fits(3.0), 50), 9..14);
         assert_eq!(built_cards(10.5 * STEP, fits(3.0), 50), 9..15);
         assert_eq!(built_cards(10.0 * STEP + 0.25, fits(3.0), 50), 9..14);
-        // In the gap after card 9, card 9 is out of view but kept as the margin.
         assert_eq!(
             built_cards(9.0 * STEP + tokens::CARD_WIDTH + 1.0, fits(3.0), 50),
             8..14
         );
-        // At the end: the margin is clamped; past the end (the row shrank) counts as the end.
         let end = max_scroll(50, fits(3.0));
         assert_eq!(built_cards(end, fits(3.0), 50), 46..50);
         assert_eq!(built_cards(end + 5.0 * STEP, fits(3.0), 50), 46..50);
         assert_eq!(built_cards(-STEP, fits(3.0), 50), 0..4, "before the start");
-        // A strip narrower than one card: that card and its neighbours.
         assert_eq!(built_cards(0.0, tokens::CARD_WIDTH / 2.0, 50), 0..2);
         assert_eq!(
             built_cards(20.0 * STEP, tokens::CARD_WIDTH / 2.0, 50),
             19..22
         );
         assert_eq!(built_cards(0.0, 0.0, 50), 0..1);
-        // Every card that reaches into the view is built, wherever the row stops.
         for count in [1, 2, 7, 50] {
             for viewport in [tokens::CARD_WIDTH / 3.0, fits(2.5), ISLAND_WIDTH] {
                 for tenth in 0..=(count * 10) {

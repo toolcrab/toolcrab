@@ -1,6 +1,6 @@
 //! The window Translate and Summarize open by a selection: a header with the module's name and
 //! a close button over the text, read-only and scrolling, and the row of text actions under it.
-//! A click runs the action on the selected text through the text model on a `job`: the window
+//! A click runs the action on the selected text through the text model on a [`job`]: the window
 //! shows the selected text muted with a spinner, then the answer as it grows, then the result; a
 //! failure shows the selected text again with a line saying why. The row runs Summarize on the
 //! text shown, translates it (into the rule's target, or a language picked in its menu, which is
@@ -40,6 +40,7 @@ use toolcrab_text_service::service::TextService;
 use toolcrab_ui::action_row::{
     self, FieldShows, GroupClick, Line, Measured, Translate, action_group,
 };
+use toolcrab_ui::clicks::OnFirstClick as _;
 use toolcrab_ui::escape::EscapeHold;
 use toolcrab_ui::feature::{Given, Origin, read_given, ready_action, run_if_ready};
 use toolcrab_ui::panel::{self, PopupWindow};
@@ -55,8 +56,9 @@ use crate::ui_contract::text_settings;
 
 /// The window's size in points.
 const SIZE: (f64, f64) = (420.0, 260.0);
-/// The least height, in points, it shrinks to where the display has less room by the selection.
-const FLOOR: f64 = 120.0;
+/// The least height, in points, it shrinks to where the display has less room by the selection: the
+/// longest failure is whole in every language, over the row and under a line of the text.
+const FLOOR: f64 = 150.0;
 /// The row's box, in points, from the window's bottom: a small button over the row's bottom
 /// padding (`pb_3`) and the surface's border.
 const ROW_BOX: f64 = action_row::ICON_BUTTON + 12.0 + 1.0;
@@ -77,28 +79,29 @@ struct System {
     displays: fn() -> Vec<Display>,
     /// The app in front.
     front: fn() -> Option<AppId>,
-    /// Watches Escape (`toolcrab_platform::watch_escape`).
+    /// Watches Escape ([`toolcrab_platform::watch_escape`]).
     escape: Open,
-    /// Watches activations of apps other than Toolcrab (`toolcrab_platform::watch_activations`).
+    /// Watches activations of apps other than Toolcrab
+    /// ([`toolcrab_platform::watch_activations`]).
     activations: Open,
-    /// Watches mouse presses (`toolcrab_platform::watch_pointer`).
+    /// Watches mouse presses ([`toolcrab_platform::watch_pointer`]).
     presses: OpenPresses,
-    /// The frame of the panel shown at the one panel place (`panel::shown_panel_frame`).
+    /// The frame of the panel shown at the one panel place ([`panel::shown_panel_frame`]).
     panel: fn(&App) -> Option<ScreenRect>,
     /// The OS's preferred languages, most preferred first
-    /// (`toolcrab_platform::preferred_languages`).
+    /// ([`toolcrab_platform::preferred_languages`]).
     languages: fn() -> Vec<String>,
-    /// Whether the text model is there (`ui_contract::model_ready`).
+    /// Whether the text model is there ([`crate::ui_contract::model_ready`]).
     model: fn(&App) -> bool,
-    /// Opens the pasteboard Copy writes to (`toolcrab_platform::system_pasteboard`).
+    /// Opens the pasteboard Copy writes to ([`toolcrab_platform::system_pasteboard`]).
     board: fn() -> anyhow::Result<Box<dyn Pasteboard>>,
-    /// Whether Paste is offered at a place of this editability (`paste::system_pastes`).
+    /// Whether Paste is offered at a place of this editability ([`paste::system_pastes`]).
     pastes: fn(Editability) -> bool,
-    /// The OS calls of Paste (`PasteOs::system`).
+    /// The OS calls of Paste ([`PasteOs::system`]).
     paste: fn() -> PasteOs,
 }
 
-/// A platform watch (activations, the pointer), held as a hold of `EscapeHold`.
+/// A platform watch (activations, the pointer), held as a hold of [`EscapeHold`].
 struct Watch<W: ?Sized> {
     _watch: Box<W>,
 }
@@ -115,7 +118,7 @@ fn watch_activations(press: Box<dyn Fn() + Send>) -> anyhow::Result<Box<dyn Hotk
     }))
 }
 
-/// Reports the press point of each `PointerEvent::Down`, its moves and releases left out.
+/// Reports the press point of each [`PointerEvent::Down`], its moves and releases left out.
 fn watch_presses(press: Box<dyn Fn(At) + Send>) -> anyhow::Result<Box<dyn HotkeyRegistration>> {
     let watch = toolcrab_platform::watch_pointer(Box::new(move |event| {
         if let PointerEvent::Down { at, .. } = event {
@@ -131,7 +134,7 @@ struct TextWindow {
     /// What runs the actions.
     service: TextService,
     window: PopupWindow,
-    /// The tooltips of its buttons, each in a window of its own (`PopupTips::tipped`).
+    /// The tooltips of its buttons, each in a window of its own ([`PopupTips::tipped`]).
     tips: PopupTips,
     /// What the window shows while it is to show (also where it could not be opened).
     shown: Option<Shown>,
@@ -154,8 +157,8 @@ struct Shown {
     /// The frame the window was put at.
     frame: ScreenRect,
     view: Entity<TextView>,
-    /// The last run started on the shown text; `None` when none started. Ended only by `cancel`
-    /// and `quit`.
+    /// The last run started on the shown text; `None` when none started. Ended only by [`cancel`]
+    /// and [`quit`].
     job: Option<Job>,
 }
 
@@ -177,8 +180,8 @@ impl By {
     }
 }
 
-/// The window's frame for a text selected at `origin` (`result_frame`); without an origin, at the
-/// bottom centre of the primary display. `None` without a display.
+/// The window's frame for a text selected at `origin` ([`panel::result_frame`]); without an
+/// origin, at the bottom centre of the primary display. `None` without a display.
 fn place(origin: Option<&Origin>, displays: &[Display]) -> Option<(ScreenRect, By)> {
     let Some(origin) = origin else {
         let anchor = panel::bottom_centre(displays)?;
@@ -348,7 +351,6 @@ fn install_with(system: System, service: TextService, cx: &mut App) {
     .detach();
 }
 
-/// Whether the window is installed.
 pub(crate) fn installed(cx: &App) -> bool {
     cx.has_global::<TextWindow>()
 }
@@ -359,8 +361,10 @@ fn code(code: Option<&str>) -> &str {
 }
 
 /// Shows `given`'s text for the selection action `id`, by its selection, in place of what the
-/// window showed, and runs the text model's `action` on it (`run`). Without a display it shows
+/// window showed, and runs the text model's `action` on it ([`run()`]). Without a display it shows
 /// nothing. Does not block.
+///
+/// Decision record: `docs/adr/0084-gpui-window-updates.md`.
 pub(crate) fn show(id: &'static str, action: &'static str, given: Given, cx: &mut App) {
     let Some(system) = cx.try_global::<TextWindow>().map(|text| text.system) else {
         return;
@@ -400,7 +404,6 @@ pub(crate) fn show(id: &'static str, action: &'static str, given: Given, cx: &mu
     cx.update_global::<TextWindow, _>(|text, cx| {
         text.window
             .show(frame, view.clone().into(), "text window", cx);
-        // The frame may be the same as before, which keeps the body, while the view is new.
         text.tips.hide(cx);
         text.tips.set_body(Some((frame, CaretSide::Above)), cx);
         text.shown = Some(Shown {
@@ -416,12 +419,11 @@ pub(crate) fn show(id: &'static str, action: &'static str, given: Given, cx: &mu
     });
 }
 
-/// Plans the built-in `action` on the text `view` shows (`run::plan`), Translate writing in
-/// `picked` or else by the rule under the languages the view holds, puts it at work there and
-/// starts it with `action`'s engine options; `label` only names the run in the log (a selection
-/// action's id, which is not a model action). `None` when nothing runs (no language to
-/// translate into, which sets the view's `choose`, or a run at work), or when the job's thread
-/// cannot start.
+/// Runs the built-in `action` on the text `view` shows ([`plan`]), Translate writing in `picked`
+/// or else by the rule under the languages the view holds; `label` only names the run in the log
+/// (a selection action's id, which is not a model action). `None` when nothing runs (no language
+/// to translate into, which sets the view's [`Work::choose`], or a run at work), or when the
+/// job's thread cannot start.
 fn run(
     label: &'static str,
     action: &'static str,
@@ -488,9 +490,9 @@ fn run(
     )
 }
 
-/// Starts the model call, with `opts`, on a job whose events reach `view` through a cell and a
-/// follower of their own, so no event of this run reaches another view; `label` names it in the
-/// log. `None`, with the failure in `view`, when the job's thread cannot start.
+/// Starts the model call, with `opts`, on a job whose events reach `view` and no other view;
+/// `label` names it in the log. `None`, with the failure in `view`, when the job's thread cannot
+/// start.
 fn start(
     label: &'static str,
     system: String,
@@ -514,7 +516,7 @@ fn start(
                         started.elapsed().as_millis()
                     ),
                     Err(RewriteError::Cancelled) => {}
-                    Err(error) => log::debug!("text window: {label} failed: {error}"),
+                    Err(error) => log::warn!("text window: {label} failed: {error}"),
                 }
             }
             lock(&events).push(event);
@@ -537,7 +539,7 @@ fn start(
         }
         Err(error) => {
             let failure = RewriteError::Failed(error.to_string());
-            log::debug!("text window: {label} failed: {failure}");
+            log::warn!("text window: {label} failed: {failure}");
             view.update(cx, |view, cx| {
                 view.take(vec![job::Event::End(Err(failure))]);
                 cx.notify();
@@ -552,8 +554,8 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 }
 
 /// Cancels the run of `shown` without waiting for it: it ends by itself soon, and its end keeps
-/// the text (`Work::cancel`). The one cancel of a run that goes on living: on close, on replace
-/// and by the Cancel button. `by` names why, for the log.
+/// the text ([`Work::cancel`]). The one cancel of a run that goes on living. `by` names why, for
+/// the log.
 fn cancel(shown: &Shown, by: &str, cx: &mut App) {
     let Some(job) = &shown.job else {
         return;
@@ -568,17 +570,18 @@ fn cancel(shown: &Shown, by: &str, cx: &mut App) {
     }
 }
 
-/// The built-in action with id `id`.
+/// The action `id` of the two the row runs, Summarize and Translate; `None` for any other id, a
+/// built-in one too.
 fn builtin(id: &str) -> Option<&'static str> {
     [actions::SUMMARIZE, actions::TRANSLATE]
         .into_iter()
         .find(|action| *action == id)
 }
 
-/// Takes a click in the row of the window shown: a run on the text it shows (a new job in
-/// `Shown`), Undo, Cancel. A language picked in the Translate menu that is not the button's
-/// target is stored as `text.translate_to` (its one writer) before it runs. While a run is at
-/// work only Cancel does something; with no window shown nothing does.
+/// Takes a click in the row of the window shown: a run on the text it shows, Undo, Cancel. A
+/// language picked in the Translate menu that is not the button's target is stored as
+/// `text.translate_to` before it runs. While a run is at work only Cancel does something; with no
+/// window shown nothing does.
 fn clicked(click: GroupClick, cx: &mut App) {
     let Some((id, view)) = cx
         .try_global::<TextWindow>()
@@ -662,7 +665,7 @@ fn copy_shown(cx: &mut App) {
     on(Event::Copy, cx);
 }
 
-/// Paste: the text shown goes in place of the selection (`paste::paste_text`) while the app it
+/// Paste: the text shown goes in place of the selection ([`paste::paste_text`]) while the app it
 /// was selected in is in front, at the click and again before the keys; the window closes once
 /// the paste started. Nothing while a run is at work or with no window shown; the window stays,
 /// its text kept, when another app is in front.
@@ -703,7 +706,7 @@ fn read_shown(cx: &mut App) {
     });
 }
 
-/// Cancels the run in flight and waits up to `job::QUIT_WAIT` for it, so none is mid-answer
+/// Cancels the run in flight and waits up to [`job::QUIT_WAIT`] for it, so none is mid-answer
 /// when the app exits unless one model step outlasts that wait; the app then exits without it.
 fn quit(cx: &mut App) {
     if !installed(cx) {
@@ -726,7 +729,7 @@ fn quit(cx: &mut App) {
     }
 }
 
-/// Closes the window when `event` closes it (`closes`), cancelling its run; an event while it
+/// Closes the window when `event` closes it ([`closes`]), cancelling its run; an event while it
 /// does not show, such as a press queued before it hid, does nothing.
 fn on(event: Event, cx: &mut App) {
     let Some(text) = cx.try_global::<TextWindow>() else {
@@ -763,14 +766,14 @@ struct TextView {
     /// The read aloud action was ready when the window showed: Read aloud is offered.
     read_aloud: bool,
     /// When the window showed, the selection's place took text in a known app and a paste
-    /// could work there (`System::pastes`): Paste is offered.
+    /// could work there ([`System::pastes`]): Paste is offered.
     pastes: bool,
-    /// The window's tooltips (`TextWindow::tips`); a view made without the installed window
+    /// The window's tooltips ([`TextWindow::tips`]); a view made without the installed window
     /// (tests only) has its own, which never show.
     tips: PopupTips,
     /// What the rule needs besides the text; the remembered one changes with a stored pick.
     languages: Languages,
-    /// The Translate button for the text shown (`Languages::button`), made again only when that
+    /// The Translate button for the text shown ([`Languages::button`]), made again only when that
     /// text changes while nothing is at work and when a pick is stored, never in `render`.
     translate: Translate,
     /// What the body shows, split when the view is made and at each update, never in `render`.
@@ -816,14 +819,14 @@ impl TextView {
         };
     }
 
-    /// Puts `action` at work on the text shown (`Work::start`); whether it did.
+    /// Puts `action` at work on the text shown ([`Work::start`]); whether it did.
     fn start(&mut self, action: &'static str) -> bool {
         let started = self.work.start(action);
         self.split();
         started
     }
 
-    /// Steps back one version (`Work::undo`), the body back at the top; whether it did.
+    /// Steps back one version ([`Work::undo`]), the body back at the top; whether it did.
     fn undo(&mut self) -> bool {
         let undone = self.work.undo();
         if undone {
@@ -834,7 +837,7 @@ impl TextView {
         undone
     }
 
-    /// Takes the run's `events` (`Work::apply`); whether there were any. The body goes back to
+    /// Takes the run's `events` ([`Work::apply`]); whether there were any. The body goes back to
     /// the top when the answer replaces the waiting text, and does not follow the answer's end.
     fn take(&mut self, events: Vec<job::Event>) -> bool {
         if events.is_empty() {
@@ -884,7 +887,7 @@ impl Render for TextView {
                     "text-window-close-tip",
                     Some(close.clone().into()),
                     toolcrab_ui::panel_close_button("text-window-close", close)
-                        .on_click(|_, _, cx| on(Event::Button, cx)),
+                        .on_first_click(|_, _, cx| on(Event::Button, cx)),
                 ),
             );
         let body = div()
@@ -927,7 +930,9 @@ impl Render for TextView {
                     &line,
                     "text-window-get-model",
                     |cx| host::show_settings(toolcrab_text_service::MODULE_ID, cx),
-                    false,
+                    ("text-window-line-tip".into(), &|id, tip, element| {
+                        tips.tipped_line(id, tip, element)
+                    }),
                 )))
             }
             None => self
@@ -945,7 +950,7 @@ impl Render for TextView {
                 labelled_icon_button("text-window-read-aloud", read_given::ICON, title.clone())
                     .disabled(at_work)
                     .debug_selector(|| "text-window-read-aloud".into())
-                    .on_click(|_, _, cx| read_shown(cx));
+                    .on_first_click(|_, _, cx| read_shown(cx));
             right.push(tips.tipped("text-window-read-aloud-tip", Some(title), button));
         }
         if self.pastes {
@@ -953,7 +958,7 @@ impl Render for TextView {
             let button = labelled_icon_button("text-window-paste", copy::PASTE_ICON, label)
                 .disabled(at_work)
                 .debug_selector(|| "text-window-paste".into())
-                .on_click(|_, _, cx| paste_shown(cx));
+                .on_first_click(|_, _, cx| paste_shown(cx));
             let tip: SharedString = t!("text.window.paste").into();
             right.push(tips.tipped("text-window-paste-tip", Some(tip), button));
         }
@@ -961,7 +966,7 @@ impl Render for TextView {
         let button = labelled_icon_button("text-window-copy", copy::COPY_ICON, title.clone())
             .disabled(at_work)
             .debug_selector(|| "text-window-copy".into())
-            .on_click(|_, _, cx| copy_shown(cx));
+            .on_first_click(|_, _, cx| copy_shown(cx));
         right.push(tips.tipped("text-window-copy-tip", Some(title), button));
         let widths = vec![action_row::ICON_BUTTON; right.len()];
         let fit = measured.fit(action_row::left_room(SIZE.0, &widths, measured.translate()));
@@ -1031,6 +1036,7 @@ mod tests {
     };
     use toolcrab_text_service::actions;
     use toolcrab_text_service::testing::Gate;
+    use toolcrab_ui::failure_line::{FAILURE_LINE_HEIGHT, failure_height};
     use toolcrab_ui::popup_tip::Tip;
     use toolcrab_ui::testing::{SharedBoard, TestSettings, quiet_host};
 
@@ -1862,6 +1868,67 @@ mod tests {
         assert!(window.debug_bounds("text-window-paragraph-0").is_some());
     }
 
+    #[gpui::test]
+    fn a_failure_is_drawn_whole_beside_its_icon_and_the_text_gives_it_room(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(gpui_component::init);
+        for (error, width, height, lines) in [
+            (RewriteError::TooLong, SIZE.0, SIZE.1, 1..=1),
+            (RewriteError::TooLong, SIZE.0, FLOOR, 1..=1),
+            (RewriteError::OutOfMemory, SIZE.0, FLOOR, 2..=3),
+            (RewriteError::OutOfMemory, 240.0, SIZE.1, 3..=9),
+        ] {
+            let at = format!("{error:?} at {width} x {height}");
+            let text = action_row::failure_text("en", &error).unwrap();
+            let work = Work::new("Selected\n".repeat(50), Some(actions::SUMMARIZE));
+            let (view, window) = cx.add_window_view(|_, _| TextView::new(work, true, languages()));
+            window.simulate_resize(gpui::size(px(width as f32), px(height as f32)));
+            view.update(window, |view, cx| {
+                view.take(vec![job::Event::End(Err(error))]);
+                cx.notify();
+            });
+            window.run_until_parked();
+            let line = window.debug_bounds(action_row::FAILED_LINE).expect(&at);
+            let measured =
+                window.update(|_, cx| failure_height(&text, f32::from(line.size.width), cx));
+            assert_eq!(f32::from(line.size.height), measured, "{at}");
+            let drawn = (measured / FAILURE_LINE_HEIGHT) as usize;
+            assert!(lines.contains(&drawn), "{at}: {drawn} lines");
+            let row = window.debug_bounds("text-window-row").expect("the row");
+            assert!(line.bottom() <= row.top(), "{at}: {line:?} {row:?}");
+            assert!(row.bottom() <= px(height as f32), "{at}: {row:?}");
+            assert!(line.right() <= px(width as f32 - 12.0), "{at}: {line:?}");
+        }
+    }
+
+    #[gpui::test]
+    fn the_least_window_has_room_for_every_failure_in_every_language(cx: &mut TestAppContext) {
+        cx.update(gpui_component::init);
+        let width = SIZE.0 as f32 - 2.0 - 2.0 * 12.0;
+        let around = 1.0 + tokens::PANEL_TOP_ROW + 12.0 + ROW_BOX as f32;
+        for locale in toolcrab_ui::i18n::available() {
+            for key in [
+                action_row::ACTION_NO_MODEL,
+                action_row::ACTION_TOO_LONG,
+                action_row::ACTION_EMPTY_RESULT,
+                action_row::ACTION_CUT,
+                action_row::ACTION_NO_ROOM,
+                action_row::ACTION_OUT_OF_MEMORY,
+                action_row::ACTION_UNKNOWN,
+                action_row::ACTION_DROPPED,
+                action_row::ACTION_FAILED,
+            ] {
+                let sizes: [(&str, &dyn std::fmt::Display); 2] =
+                    [("needs", &12_345), ("busy", &12_345)];
+                let text = toolcrab_ui::i18n::text_in(locale, key, &sizes);
+                let line = cx.update(|cx| failure_height(&text, width, cx));
+                let left = FLOOR as f32 - around - line;
+                assert!(left >= FAILURE_LINE_HEIGHT, "{locale}: {left} left: {text}");
+            }
+        }
+    }
+
     /// A click in the row of the window shown. Nothing runs after it: a fast run's end could
     /// reach the view before the test reads what the click started.
     fn click(click: GroupClick, cx: &mut TestAppContext) {
@@ -2228,6 +2295,29 @@ mod tests {
     }
 
     #[gpui::test]
+    fn the_line_that_offers_the_text_model_gives_its_whole_sentence_in_a_tooltip(
+        cx: &mut TestAppContext,
+    ) {
+        installed_on(desk, cx);
+        let frame = show_by(rect(300.0, 200.0, 200.0, 20.0), None, cx);
+        until(&view(cx), "the run's end", ended, cx);
+        view(cx).update(cx, |view, cx| {
+            (view.model, view.work.failure) = (false, None);
+            cx.notify();
+        });
+        let tips = tips(cx);
+        let window = hosted(frame, cx);
+        let on = hover(window, frame, "text-window-line-tip");
+        let (text, _) = tips.shown().expect("a tooltip");
+        let whole = t!(action_row::GET_MODEL);
+        assert_eq!(text, toolcrab_ui::tooltip::text(whole));
+        assert!(
+            on.width > 0.0 && on.x + on.width <= frame.x + frame.width - 12.0,
+            "inside the window's padding: {on:?}"
+        );
+    }
+
+    #[gpui::test]
     fn the_tooltip_goes_when_the_window_closes_or_a_new_click_replaces_what_it_shows(
         cx: &mut TestAppContext,
     ) {
@@ -2273,7 +2363,6 @@ mod tests {
             .debug_bounds("text-window-paragraph-0")
             .expect("the text");
         window.simulate_mouse_move(text.center(), None, Modifiers::none());
-        // A tooltip no holder of the window owns, so only the window's own hover-out takes it.
         let elsewhere = Tip {
             id: "elsewhere".into(),
             text: "Elsewhere".into(),
@@ -2677,6 +2766,74 @@ mod tests {
         assert!(window.debug_bounds("text-window-copy").is_some());
     }
 
+    /// The click number `click_count` of a row of clicks on `selector` drawn in `window`.
+    fn click_number(
+        click_count: usize,
+        selector: &'static str,
+        window: &mut VisualTestContext,
+        cx: &mut TestAppContext,
+    ) {
+        let position = window.debug_bounds(selector).expect(selector).center();
+        let button = gpui::MouseButton::Left;
+        window.simulate_event(gpui::MouseDownEvent {
+            button,
+            position,
+            click_count,
+            ..Default::default()
+        });
+        window.simulate_event(gpui::MouseUpEvent {
+            button,
+            position,
+            click_count,
+            ..Default::default()
+        });
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn a_double_click_on_read_aloud_reads_once(cx: &mut TestAppContext) {
+        installed_on(desk, cx);
+        let reads = register_reader(&Rc::new(Cell::new(true)), cx);
+        let frame = show_by(rect(300.0, 200.0, 200.0, 20.0), None, cx);
+        until(&view(cx), "the run's end", ended, cx);
+        let window = hosted(frame, cx);
+        for row in [1, 2] {
+            for click_count in [1, 2, 3] {
+                click_number(click_count, "text-window-read-aloud", window, cx);
+                assert_eq!(reads.borrow().len(), row, "row {row}, click {click_count}");
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn the_later_clicks_of_a_row_begun_elsewhere_neither_close_the_window_nor_copy_nor_paste(
+        cx: &mut TestAppContext,
+    ) {
+        installed_on(desk, cx);
+        let board = board_holding_x();
+        FRONT.with(|front| *front.borrow_mut() = Some(AppId::bundle(NOTES)));
+        for (selector, writes) in [
+            ("text-window-close-tip", 0),
+            ("text-window-copy", 1),
+            ("text-window-paste", 2),
+        ] {
+            let frame = show_by(rect(300.0, 200.0, 200.0, 20.0), Some(NOTES), cx);
+            until(&view(cx), "the run's end", ended, cx);
+            let before = board.0.writes().len();
+            let window = hosted(frame, cx);
+            for click_count in [2, 3] {
+                click_number(click_count, selector, window, cx);
+                after(PASTE_DELAY, cx);
+                assert!(shown(cx).is_some(), "{selector}, click {click_count}");
+                assert_eq!(board.0.writes().len(), before, "{selector}");
+            }
+            click_number(1, selector, window, cx);
+            after(PASTE_DELAY, cx);
+            assert_eq!(shown(cx), None, "{selector}: a click of its own");
+            assert_eq!(board.0.writes().len(), writes, "{selector}");
+        }
+    }
+
     #[gpui::test]
     fn while_a_run_is_at_work_a_click_on_read_aloud_or_copy_does_nothing(cx: &mut TestAppContext) {
         let (rig, starts, pass) = gated("window-right-busy");
@@ -2869,6 +3026,7 @@ mod tests {
         until(&view, "the run's end", ended, cx);
     }
 
+    /// Decision record: `docs/adr/0096-section-and-row-layout.md`.
     #[gpui::test]
     fn the_right_group_fits_beside_the_left_group_in_every_locale(cx: &mut TestAppContext) {
         let mut rig = rig("window-right-fit");
@@ -2919,7 +3077,6 @@ mod tests {
                 "{left} ends at {end}, {right} starts at {start}"
             );
         }
-        // The row's width inside its padding and the surface's one-point border.
         let inner = SIZE.0 - action_row::ROW_PADDING - 2.0;
         let (_, _, end) = row[row.len() - 1];
         assert!(
@@ -2927,8 +3084,6 @@ mod tests {
             "the last right button ends at {end}"
         );
 
-        // `t!` reads one locale for the whole process, so the other locales are laid out by the
-        // row's own measures, with the drawn Translate button.
         let (_, start, end) = row[1];
         let translate = end - start;
         let icon = action_row::ICON_BUTTON;

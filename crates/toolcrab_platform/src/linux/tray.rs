@@ -1,7 +1,7 @@
 //! The tray icon as a StatusNotifierItem (`ksni`), shown by the desktop's StatusNotifierWatcher
 //! (KDE, or GNOME's AppIndicator extension). ksni serves it from its own thread, which calls
-//! `on_event`. No host tells the icon's frame, only the click's point; GNOME opens the menu on
-//! a single click and activates the item on a double or middle click.
+//! the event callback. No host tells the icon's frame, only the click's point; GNOME opens the
+//! menu on a single click and activates the item on a double or middle click.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
@@ -27,7 +27,7 @@ pub(super) const PROBE_TIMEOUT: Duration = Duration::from_secs(2);
 /// Whether this session can show a tray icon: a StatusNotifierWatcher owns its name on the
 /// session bus, or the screen is locked (GNOME stops every extension, the AppIndicator one
 /// with them, until the unlock; the icon registers once the watcher is back). Says in one line
-/// why there is none; a watcher that comes later offers the tray then (`await_watcher`).
+/// why there is none; a watcher that comes later offers the tray then ([`await_watcher`]).
 pub(super) fn support_on(connection: &zbus::blocking::Connection) -> Support {
     let watcher = watcher_present(connection);
     let locked = matches!(watcher, Ok(false)) && screen_locked();
@@ -50,6 +50,8 @@ pub(super) fn support_on(connection: &zbus::blocking::Connection) -> Support {
 /// Offers the tray once a StatusNotifierWatcher takes its name: a panel that starts after
 /// Toolcrab at login (XFCE, waybar), or GNOME's extension turned on later. One thread per
 /// process, idle until then.
+///
+/// Decision record: `docs/adr/0010-linux-dbus-and-portals.md`.
 fn await_watcher() {
     static AWAITING: AtomicBool = AtomicBool::new(false);
     if AWAITING.swap(true, Ordering::SeqCst) {
@@ -65,7 +67,6 @@ fn await_watcher() {
             .arg(0, WATCHER)?
             .build();
         let changes = zbus::blocking::MessageIterator::for_match_rule(rule, &connection, None)?;
-        // Subscribed first, so a watcher that started since the probe is not missed.
         if watcher_present(&connection)? {
             return Ok(());
         }
@@ -196,7 +197,7 @@ impl ksni::Tray for Item {
         sni_menu(&self.menu)
     }
 
-    // The host's `AboutToShow(0)`; it also sends one when it first loads the menu.
+    /// Decision record: `docs/adr/0018-tray-menus.md`.
     fn menu_about_to_show(&mut self) {
         (self.on_event)(TrayEvent::MenuOpened);
     }
@@ -228,7 +229,7 @@ fn end_launch() {
     }
 }
 
-/// The ksni menu for `items`; an action item reports its id through the tray's `on_event`.
+/// The ksni menu for `items`; an action item reports its id through [`Item::on_event`].
 fn sni_menu(items: &[TrayMenuItem]) -> Vec<ksni::MenuItem<Item>> {
     items
         .iter()
@@ -290,6 +291,7 @@ pub(crate) fn tray_reports_clicks() -> bool {
     false
 }
 
+/// Decision record: `docs/adr/0018-tray-menus.md`.
 pub(crate) fn create_tray(
     menu: Vec<TrayMenuItem>,
     on_event: Box<dyn Fn(TrayEvent) + Send>,
@@ -299,7 +301,6 @@ pub(crate) fn create_tray(
         on_event,
         mark: None,
     }
-    // A watcher missing at start (a locked screen) is waited for instead of refused.
     .assume_sni_available(true)
     .spawn()
     .map_err(|error| anyhow::anyhow!("cannot show the tray icon: {error}"))?;
@@ -497,7 +498,6 @@ mod tests {
             assert_eq!(icon.width, icon.height);
             assert_eq!(icon.data.len(), (icon.width * icon.height * 4) as usize);
         }
-        // The two tools cross at the centre, so a blank or misdrawn pixmap shows up here.
         let centre = (16 * 32 + 16) * 4;
         assert_eq!(ICON_32[centre], 255, "the centre is opaque");
     }

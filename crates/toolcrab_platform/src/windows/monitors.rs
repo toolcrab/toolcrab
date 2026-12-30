@@ -14,7 +14,7 @@ use ::windows::core::BOOL;
 
 use super::screens::{Monitor, PixelRect};
 
-/// This thread's coordinates in device pixels while it lives, as `monitors` reads them.
+/// This thread's coordinates in device pixels while it lives, as [`monitors()`] reads them.
 pub(crate) struct Pixels(DPI_AWARENESS_CONTEXT);
 
 impl Pixels {

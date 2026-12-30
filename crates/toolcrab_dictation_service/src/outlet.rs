@@ -1,5 +1,5 @@
-//! Where a finished dictation's text goes: the system pasteboard and the app in front, behind
-//! a trait so the service is tested against `FakeOutlet`.
+//! Where a finished dictation's text goes: the system pasteboard and the app in front, behind a
+//! trait so the service is tested against a fake.
 
 use anyhow::Result;
 use toolcrab_platform::keeper;
@@ -8,8 +8,8 @@ use toolcrab_platform::{AppId, Capability, KeysDone, Pasteboard};
 
 use super::deliver::Moment;
 
-/// The system as delivery sees it. Not for the main thread (`frontmost` talks to the X server
-/// on Linux).
+/// The system as delivery sees it. Not for the main thread ([`Self::frontmost`] talks to the X
+/// server on Linux).
 pub trait Outlet: Send {
     /// The app in front now; `None` when unknown.
     fn frontmost(&self) -> Option<AppId>;
@@ -23,12 +23,12 @@ pub trait Outlet: Send {
     }
     /// Puts `text` on the pasteboard as plain text.
     fn copy(&self, text: &str) -> Result<()>;
-    /// `copy` before a paste, marked concealed so no clipboard history records it; also keeps
-    /// what the pasteboard held before, to `put_back` once pasted.
+    /// [`Self::copy`] before a paste, marked concealed so no clipboard history records it; also
+    /// keeps what the pasteboard held before, to [`Self::put_back`] once pasted.
     fn copy_keeping(&self, text: &str) -> Result<Kept>;
     /// Unless the pasteboard changed since the copy of `kept`: writes what it held before back,
-    /// marked concealed, or clears it when it held nothing to keep (empty, concealed,
-    /// transient); leaves the copy when what it held could not be read (`Earlier::Unreadable`).
+    /// marked concealed, or clears it when it held nothing to keep (empty, concealed, transient);
+    /// leaves the copy when what it held could not be read ([`keeper::Earlier::Unreadable`]).
     fn put_back(&self, kept: Kept) -> Result<()>;
     /// No paste follows the copy of `kept`: writes its text again as a plain copy, unless the
     /// pasteboard changed since.
@@ -36,22 +36,22 @@ pub trait Outlet: Send {
     /// Sends the paste keys to the app in front; `done` is told whether they went out, before
     /// this returns or later from another thread.
     fn paste(&self, done: KeysDone);
-    /// This session brings another app to the front (`activate`).
+    /// This session brings another app to the front ([`Self::activate`]).
     fn activate_offered(&self) -> bool {
         true
     }
-    /// The review panel can show in this session (`Capability::OverlayWindows`).
+    /// The review panel can show in this session ([`Capability::OverlayWindows`]).
     fn panel_offered(&self) -> bool {
         true
     }
     /// Asks the system to bring `app` to the front; it may land a moment later.
     fn activate(&self, app: &AppId) -> Result<()>;
-    /// `app` runs now with a window to bring forward (`toolcrab_platform::running_apps`).
+    /// `app` runs now with a window to bring forward ([`toolcrab_platform::running_apps`]).
     fn running(&self, app: &AppId) -> bool;
-    /// Sends Enter to the app in front, as `paste` sends the paste keys.
+    /// Sends Enter to the app in front, as [`Self::paste`] sends the paste keys.
     fn press_enter(&self, done: KeysDone);
 
-    /// The three facts `deliver::decide` needs, read now.
+    /// The three facts [`crate::deliver::decide`] needs, read now.
     fn moment(&self) -> Moment {
         Moment {
             frontmost: self.frontmost(),
@@ -61,7 +61,7 @@ pub trait Outlet: Send {
     }
 }
 
-/// The real system, through `toolcrab_platform`.
+/// The real system, through [`toolcrab_platform`].
 pub struct SystemOutlet {
     pasteboard: Box<dyn Pasteboard>,
 }
@@ -140,7 +140,13 @@ pub(crate) use fake::Call;
 pub(crate) use fake::FakeOutlet;
 
 #[cfg(any(test, feature = "test-support"))]
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg_attr(
+    not(test),
+    allow(
+        dead_code,
+        reason = "with `test-support` alone nothing reads the recorded calls; only the tests of this crate do"
+    )
+)]
 mod fake {
     use std::sync::{Arc, Mutex};
 

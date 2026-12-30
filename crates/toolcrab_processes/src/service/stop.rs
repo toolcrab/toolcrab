@@ -3,6 +3,8 @@
 
 use std::time::{Duration, Instant};
 
+use toolcrab_core::fault::Fault;
+
 use super::list::Port;
 
 /// After SIGTERM, the row offers Force stop when the process still runs this long after.
@@ -26,11 +28,15 @@ pub struct Me {
     pub uid: u32,
     /// The pid and the start time of each; `None` while they cannot be read.
     pub ancestors: Option<Vec<(i32, i64)>>,
-    /// The names the session needs, never stopped (`OsWords::session_critical`).
+    /// The names the session needs, never stopped
+    /// ([`toolcrab_platform::OsWords::session_critical`]).
     pub protected: &'static [&'static str],
 }
 
-/// Why a stop was refused or did not happen.
+/// Why a stop was refused or did not happen. Its `Display` is the English text for agents and the
+/// CLI, with the raw detail; the screen has its own texts.
+///
+/// Decision record: `docs/adr/0140-failures-say-why-in-the-apps-language.md`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Reason {
     /// pid 0 or 1 (the kernel and launchd), or a negative pid (a process group).
@@ -42,8 +48,11 @@ pub enum Reason {
     Protected(String),
     /// No process has the pid any more, or another one has it now.
     Ended,
-    Failed(String),
-    /// The polite stop could not be sent (`toolcrab_platform::ForceNeeded`); only Force ends it.
+    /// The system refused, though the process still runs.
+    Failed(Fault),
+    /// [`Me::ancestors`] cannot be read, so the process may be one of them.
+    ParentsUnknown,
+    /// The polite stop could not be sent ([`toolcrab_platform::ForceNeeded`]); only Force ends it.
     ForceNeeded,
     /// Still running after a SIGKILL.
     SurvivedForce,
@@ -68,7 +77,11 @@ impl std::fmt::Display for Reason {
                 )
             }
             Reason::Ended => f.write_str("this process has ended"),
-            Reason::Failed(error) => write!(f, "the process was not stopped: {error}"),
+            Reason::Failed(fault) => write!(f, "the process was not stopped: {}", fault.reason),
+            Reason::ParentsUnknown => f.write_str(
+                "the process was not stopped: the system did not tell whether it started \
+                 Toolcrab; try again in a moment",
+            ),
             Reason::ForceNeeded => write!(
                 f,
                 "the process was not stopped: {}",
@@ -133,8 +146,8 @@ pub fn listener_on(ports: &[Port], port: u16, pid: Option<i32>) -> Result<(i32, 
 
 /// Sends the signal and checks for the process: the real system, or a fake in tests.
 pub trait Stopper {
-    /// Stops `pid` if it is still the run that started at `started_us` (`None`: whatever runs
-    /// with that pid now) and `may_stop` allows it; the process's name on success.
+    /// Stops `pid` if it is still the run that started at `started_us` (`None`: whatever runs with
+    /// that pid now) and [`may_stop`] allows it; the process's name on success.
     fn stop(&self, pid: i32, started_us: Option<i64>, force: bool) -> Result<String, Reason>;
     /// Whether the run of `pid` that started at `started_us` still exists.
     fn alive(&self, pid: i32, started_us: i64) -> bool;
@@ -152,10 +165,10 @@ pub enum Phase {
         force: bool,
         since: Instant,
     },
-    /// SIGTERM did not end it within `FORCE_AFTER` (`None`), or could not be sent (`Some`, the
+    /// SIGTERM did not end it within [`FORCE_AFTER`] (`None`), or could not be sent (`Some`, the
     /// reason): Force stop is offered.
     StillRunning(Option<Reason>),
-    /// Ended at `at`; the row goes after `STOPPED_SHOWN`.
+    /// Ended at `at`; the row goes after [`STOPPED_SHOWN`].
     Stopped {
         at: Instant,
     },
@@ -216,6 +229,7 @@ impl StopFlow {
             && now.saturating_duration_since(since) >= FORCE_AFTER
         {
             self.phase = if force {
+                log::warn!("process {}: {}", self.pid, Reason::SurvivedForce);
                 Phase::Failed(Reason::SurvivedForce)
             } else {
                 Phase::StillRunning(None)
@@ -228,7 +242,7 @@ impl StopFlow {
         matches!(self.phase, Phase::Stopped { at } if now.saturating_duration_since(at) >= STOPPED_SHOWN)
     }
 
-    /// True while the flow needs a look every moment (a signal was sent).
+    /// True while the flow needs a look every moment.
     pub fn watching(&self) -> bool {
         matches!(
             self.phase,
@@ -546,7 +560,6 @@ mod tests {
             phase: Phase::Confirm { force: true },
             ..StopFlow::ask(5, 9, "node")
         };
-        // The fake ends a process on SIGKILL; bring it back to see the timeout.
         flow.confirm(start, &stubborn);
         stubborn.alive.set(true);
         flow.tick(start + FORCE_AFTER, &stubborn);
@@ -623,7 +636,7 @@ mod tests {
 
     #[test]
     fn a_polite_stop_that_failed_for_another_reason_ends_in_an_error_without_force() {
-        let failed = Reason::Failed("Access is denied.".into());
+        let failed = Reason::Failed(Fault::other("Access is denied."));
         let fake = FakeStopper {
             refuse: Some(failed.clone()),
             ..stopper(false)

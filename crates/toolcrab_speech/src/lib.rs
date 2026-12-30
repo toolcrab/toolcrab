@@ -26,7 +26,7 @@ pub mod whisper;
 /// The sample rate of all audio the engines take.
 pub const SAMPLE_RATE: u32 = 16_000;
 
-/// A range of samples at `SAMPLE_RATE`, `start` inclusive, `end` exclusive.
+/// A range of samples at [`SAMPLE_RATE`], `start` inclusive, `end` exclusive.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Span {
     pub start: u32,

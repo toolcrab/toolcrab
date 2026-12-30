@@ -6,6 +6,7 @@
 
 use gpui::{DragMoveEvent, point};
 use toolcrab_platform::AudioSide;
+use toolcrab_ui::clicks::OnEachPress;
 use toolcrab_ui::sortable::{self, Dragged};
 
 use super::*;
@@ -21,7 +22,7 @@ use logic::{
 const FADER_WIDTH: f32 = 24.0;
 /// The microphone strip's key in element ids; it cannot be selected.
 const MIC_STRIP: &str = "@microphone";
-/// The panel's index among the items `MixerSection::page_scroll` scrolls.
+/// The panel's index among the items [`MixerSection::page_scroll`] scrolls.
 const PANEL_ITEM: usize = 1;
 /// The drag group of the app strips.
 const STRIPS_GROUP: &str = "mixer-strips";
@@ -55,7 +56,7 @@ struct Fader {
 }
 
 impl MixerSection {
-    /// Makes `change` to the strip selection unless `logic::strip_change_allowed` refuses it
+    /// Makes `change` to the strip selection unless [`logic::strip_change_allowed`] refuses it
     /// while a pointer is held on a mixer control or one of its sliders is dragged.
     pub(super) fn change_strip(&mut self, change: StripChange, cx: &mut Context<Self>) {
         let held =
@@ -89,15 +90,15 @@ impl MixerSection {
         self.scroll_to_panel(cx);
     }
 
-    /// Selects strip `key`, or clears it when it is the selected one (a click on its name or
-    /// select button); a new selection may bring its panel into view (`scroll_to_panel`).
+    /// Selects strip `key`, or clears it when it is the selected one; a new selection may bring
+    /// its panel into view ([`Self::scroll_to_panel`]).
     fn toggle_strip(&mut self, key: &str, cx: &mut Context<Self>) {
         self.model
             .update(cx, |model, cx| model.toggle_strip(key, cx));
         self.scroll_to_panel(cx);
     }
 
-    /// Glides the page to the panel once laid out, when `logic::scrolls_to_panel` says so; a
+    /// Glides the page to the panel once laid out, when [`logic::scrolls_to_panel`] says so; a
     /// glide under way starts again from where it is.
     fn scroll_to_panel(&mut self, cx: &mut Context<Self>) {
         let model = self.model.read(cx);
@@ -240,6 +241,8 @@ impl MixerSection {
 
     /// The strips: the device strips `rows` asks for, a line, and the apps' strips (or the
     /// empty-state text) in the scrolling rest.
+    ///
+    /// Decision record: `docs/adr/0031-audio-gpui-workarounds.md`.
     pub(super) fn render_strips(
         &self,
         apps: &[AudioApp],
@@ -289,7 +292,6 @@ impl MixerSection {
                         .flex_row()
                         .gap(px(STRIP_GAP))
                         .overflow_x_scroll()
-                        // A vertical turn scrolls the page, not the strips sideways.
                         .restrict_scroll_to_axis()
                         .track_scroll(&self.strips_scroll)
                         .on_drag_move(cx.listener(Self::on_strip_drag_move))
@@ -309,8 +311,8 @@ impl MixerSection {
     }
 
     /// The panel under the strips for the selected strip (`None` without one shown): a top line,
-    /// then the lines of `logic::strip_panel`, each as high as `logic::panel_line_height`
-    /// (an equalizer with a line at its end is `AudioModel::state_space` higher).
+    /// then the lines of [`logic::strip_panel`], each as high as [`logic::panel_line_height`]
+    /// (an equalizer with a line at its end is [`AudioModel::state_space`] higher).
     pub(super) fn render_strip_panel(
         &self,
         apps: &[AudioApp],
@@ -391,12 +393,13 @@ impl MixerSection {
                 let app = app?;
                 let reset_app = app.clone();
                 let reset = Button::new("strip-panel-reset")
+                    .debug_selector(|| "strip-panel-reset".into())
                     .label(t!("audio.row.reset"))
                     .ghost()
                     .xsmall()
                     .flex_none()
                     .disabled(!(app.controllable && shows_reset(app)))
-                    .on_click(move |_, _, cx| {
+                    .on_first_click(move |_, _, cx| {
                         entity.update(cx, |this, cx| this.reset(&reset_app, cx));
                     });
                 row()
@@ -515,7 +518,7 @@ impl MixerSection {
         let name = order
             .handle(&id, app.name.clone(), name)
             // The keys go to the mixer, so Esc can cancel the drag this press may start.
-            .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+            .on_each_press(Some(MouseButton::Left), move |_, window, cx| {
                 window.focus(&focus, cx)
             });
         self.strip_frame(&key, logic::spoken_name(app), is_selected, cx)
@@ -535,6 +538,8 @@ impl MixerSection {
 
     /// The speakers' strip (selectable) or the microphone's (listening in the select button's place);
     /// `selected` is the selected strip's key.
+    ///
+    /// Decision record: `docs/adr/0034-audio-mixer-layout.md`.
     fn device_strip(
         &self,
         side: AudioSide,
@@ -589,7 +594,6 @@ impl MixerSection {
                     let button = self.select_button(key, is_selected, &changes, cx);
                     Some(button.into_any_element())
                 }
-                // Lit like a selected strip's select button, not with the rows' highlight.
                 StripButton::Listen => Some(
                     self.listen_button(cx)
                         .selected(false)
@@ -665,6 +669,7 @@ impl MixerSection {
         let toggle_key = key.to_string();
         h_flex()
             .id(SharedString::from(format!("strip-name-{key}")))
+            .debug_selector(|| format!("strip-name-{key}"))
             .h(px(tokens::ICON_BUTTON))
             .flex_none()
             .w_full()
@@ -679,7 +684,7 @@ impl MixerSection {
                 Tooltip::new(toolcrab_ui::tooltip::text(tip.clone())).build(window, cx)
             })
             .when(selectable, |this| {
-                this.cursor_pointer().on_click(move |_, _, cx| {
+                this.cursor_pointer().on_first_click(move |_, _, cx| {
                     entity.update(cx, |this, cx| {
                         this.change_strip(StripChange::Toggle(toggle_key.clone()), cx)
                     });
@@ -817,7 +822,7 @@ impl MixerSection {
             logic::strip_select_tooltip(selected, changes),
         )
         .when(selected, |this| this.success())
-        .on_click(move |_, _, cx| {
+        .on_first_click(move |_, _, cx| {
             entity.update(cx, |this, cx| {
                 this.change_strip(StripChange::Toggle(toggle_key.clone()), cx)
             });
@@ -837,7 +842,6 @@ fn corner_mark(mark: gpui::Stateful<gpui::Div>) -> gpui::Stateful<gpui::Div> {
     mark.absolute().top(px(-STRIP_GAP)).right_0()
 }
 
-/// The strip's icon buttons, centred.
 fn button_line(buttons: impl IntoIterator<Item = gpui::AnyElement>) -> gpui::Div {
     h_flex()
         .h(px(tokens::ICON_BUTTON))

@@ -12,7 +12,6 @@ use toolcrab_ui::i18n::bytes as format_bytes;
 pub const MAX_NAME_CHARS: usize = 40;
 pub const ROW_HEIGHT: f32 = 30.0;
 pub const MODEL_ROW_HEIGHT: f32 = 20.0;
-/// The parts of a card.
 pub const CARD_PADDING: f32 = 8.0;
 pub const CARD_HEADER: f32 = 22.0;
 pub const CARD_GAP: f32 = 8.0;
@@ -48,14 +47,11 @@ impl Tone {
     }
 }
 
-/// One load row of the CLI table: label, value text, the bar's fill (0–1; `None`: no value, no
-/// bar fill).
+/// One load row of the CLI table: label and value text.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Row {
     pub label: &'static str,
     pub value: String,
-    pub fill: Option<f32>,
-    pub tone: Tone,
 }
 
 fn percent_text(percent: f64) -> String {
@@ -72,16 +68,12 @@ pub fn rows(snapshot: &Snapshot, gpu: bool) -> Vec<Row> {
     let gpu_row = Row {
         label: "GPU",
         value: snapshot.gpu_percent.map_or("—".into(), percent_text),
-        fill: snapshot.gpu_percent.map(fill),
-        tone: Tone::Normal,
     };
     let mut rows: Vec<Row> = gpu.then_some(gpu_row).into_iter().collect();
     rows.extend([
         Row {
             label: "CPU",
             value: percent_text(snapshot.cpu_percent),
-            fill: Some(fill(snapshot.cpu_percent)),
-            tone: Tone::Normal,
         },
         Row {
             label: "Memory",
@@ -90,8 +82,6 @@ pub fn rows(snapshot: &Snapshot, gpu: bool) -> Vec<Row> {
                 format_bytes(snapshot.memory_used),
                 format_bytes(snapshot.memory_total)
             ),
-            fill: Some(fill(snapshot.memory_percent())),
-            tone: Tone::of(snapshot.pressure),
         },
     ]);
     if snapshot.swap_total > 0 {
@@ -102,17 +92,12 @@ pub fn rows(snapshot: &Snapshot, gpu: bool) -> Vec<Row> {
                 format_bytes(snapshot.swap_used),
                 format_bytes(snapshot.swap_total)
             ),
-            fill: Some(fill(crate::service::snapshot::share(
-                snapshot.swap_used,
-                snapshot.swap_total,
-            ))),
-            tone: Tone::Normal,
         });
     }
     rows
 }
 
-/// One loaded model: runner, name (cut to `MAX_NAME_CHARS`) and size when known.
+/// One loaded model: runner, name (cut to [`MAX_NAME_CHARS`]) and size when known.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ModelLine {
     pub runner: &'static str,
@@ -181,7 +166,6 @@ pub fn indicator_width() -> f32 {
     (text + 14.0 + 2.0 * tokens::QUICK_GAP + 4.0).max(tokens::QUICK_INDICATOR_MIN_WIDTH)
 }
 
-/// An indicator's shape in the quick strip.
 pub fn indicator_shape() -> QuickShape {
     QuickShape {
         kind: QuickKind::Indicator,
@@ -231,7 +215,6 @@ pub struct Card {
     pub models: Vec<ModelLine>,
 }
 
-/// The key of card `id`'s title.
 pub fn card_title_key(id: CardId) -> &'static str {
     match id {
         CardId::Gpu => toolcrab_ui::key!("monitor.card.gpu"),
@@ -320,7 +303,7 @@ pub fn section_height(rows: &[LayoutRow], height_of: impl Fn(CardId) -> f32) -> 
     rows_height + (rows.len() - 1) as f32 * CARD_GAP
 }
 
-/// The status as a small text table, for the CLI (the GPU row when `gpu`, as `rows`).
+/// The status as a small text table, for the CLI (the GPU row when `gpu`, as [`rows`]).
 pub fn table(snapshot: &Snapshot, gpu: bool) -> String {
     let pressure = match snapshot.pressure {
         Pressure::Normal => "",
@@ -383,7 +366,7 @@ mod tests {
             ..snapshot()
         };
         assert_eq!(labels(&swapping), ["GPU", "CPU", "Memory", "Swap"]);
-        assert_eq!(rows(&swapping, true)[3].fill, Some(0.5));
+        assert_eq!(rows(&swapping, true)[3].value, "1.0 GB of 2.0 GB");
     }
 
     #[test]
@@ -425,22 +408,16 @@ mod tests {
     }
 
     #[test]
-    fn row_values_bars_and_the_pressure_colour() {
+    fn row_values_are_rounded_and_a_missing_gpu_load_is_a_dash() {
         let rows = rows(&snapshot(), true);
         assert_eq!(rows[0].value, "38%", "rounded");
-        assert_eq!(rows[0].fill, Some(0.375));
         assert_eq!(rows[1].value, "12%");
         assert_eq!(rows[2].value, "61.0 GB of 128.0 GB");
-        assert_eq!(rows[2].tone, Tone::Normal);
         let no_gpu = Snapshot {
             gpu_percent: None,
-            pressure: Pressure::Critical,
             ..snapshot()
         };
-        let rows = super::rows(&no_gpu, true);
-        assert_eq!((rows[0].value.as_str(), rows[0].fill), ("—", None));
-        assert_eq!(rows[2].tone, Tone::Danger);
-        assert_eq!(Tone::of(Pressure::Warning), Tone::Warning);
+        assert_eq!(super::rows(&no_gpu, true)[0].value, "—");
     }
 
     #[test]

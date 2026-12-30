@@ -54,7 +54,7 @@ fn get(port: u16, path: &str) -> Option<String> {
 }
 
 /// The body of a raw HTTP response: only for status 200, a complete header, at most
-/// `MAX_RESPONSE` bytes in all and valid UTF-8.
+/// [`MAX_RESPONSE`] bytes in all and valid UTF-8.
 pub fn body_of(response: &[u8]) -> Option<&str> {
     if response.len() > MAX_RESPONSE {
         return None;
@@ -222,9 +222,12 @@ mod tests {
 
     #[test]
     fn a_closed_port_answers_nothing_quickly() {
-        // Port 9 (discard) is closed on a normal Mac; a refusal is immediate.
+        use std::net::TcpListener;
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
         let started = std::time::Instant::now();
-        assert_eq!(get(9, "/"), None);
+        assert_eq!(get(port, "/"), None);
         assert!(started.elapsed() < TIMEOUT * 4);
     }
 

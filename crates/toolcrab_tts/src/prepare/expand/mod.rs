@@ -1,17 +1,17 @@
 //! Numbers, dates, time, money and short forms written as words, one sentence at a time, in the
 //! sentence's language. When a shape is not clearly known the token stays as written: a cardinal
-//! glued to letters other than an ordinal suffix (`1st`; in ru / uk after a hyphen, `5-й`), a
-//! suffix not known (`5-летний`), a leading zero, more than 12 digits, versions, IPs, phones
-//! (German, Spanish, Italian and Portuguese say one of a phone's shape digit by digit, the
+//! glued to letters other than an ordinal suffix (`1st`; in ru / uk after a hyphen, `5-й`) or the
+//! Italian "mila", a suffix not known (`5-летний`), a leading zero, more than 12 digits, versions,
+//! IPs, phones (German, Spanish, Italian and Portuguese say one of a phone's shape digit by digit, the
 //! Brazilian area code in brackets as a number, French in pairs), `1/2`, a score (`счёт 1:10`),
 //! a short form that may be a unit (`10х15 см.`), a unit sign written before a number after a
-//! letter (`US$5`, `Rabatt%20`), a
+//! letter (`US$5`, `Rabatt%20`; in German also `US$ 5`), a
 //! currency sign's (in German also a code's) amount (the sign glued; in German also after a
 //! space) before a scale word
 //! written out, in any case (`$5 million`, `€ 21 Millionen`, `$5 MILLONES`). Russian and Ukrainian share one grammar
-//! (`slavic`); English and German each have their own code ([`Latin`]); Spanish, French, Italian
-//! and Portuguese take their number words from CLDR rules (`rbnf`) through the shared rules of
-//! `romance`.
+//! ([`slavic`]); English and German each have their own code ([`Latin`]); Spanish, French, Italian
+//! and Portuguese take their number words from CLDR rules ([`rbnf`]) through the shared rules of
+//! [`romance`].
 
 mod de;
 mod en;
@@ -25,8 +25,8 @@ mod ru;
 mod slavic;
 mod uk;
 
-use super::Language;
 use super::split::Joins;
+use super::{Language, Portuguese};
 
 /// The languages whose sentences go on after some dots, and where.
 pub(super) static JOINS: [(Language, &Joins); 5] = [
@@ -92,6 +92,11 @@ impl Noun {
     /// The form for one of it, or for more: in a Latin language.
     fn counted(&self, one: bool) -> &'static str {
         if one { self.forms[0] } else { self.forms[3] }
+    }
+
+    /// Whether it is money: it has cents, or it is the pound of a language that gives it none.
+    fn is_currency(&self) -> bool {
+        self.cents.is_some() || self.short.contains(&"£")
     }
 }
 
@@ -188,13 +193,18 @@ struct Latin {
     /// Nouns start with a capital, so a capital after a dot inside a sentence does not end it.
     capital_nouns: bool,
     /// The languages that a part with a number must each beat alone for the part to be evident
-    /// in this language ("rivals" in `prepare::evident`).
+    /// in this language ([`crate::prepare::evident`]).
     rivals: &'static [Language],
     /// Scale words after a number ("Mio."), like units.
     scales: &'static [Noun],
-    /// Scale words, lower case, beyond the forms of `scales`; never said, only known by
-    /// [`written_scale`] ("mil", "million").
+    /// Scale words and short forms, lower case, beyond the forms of `scales`; never said, only
+    /// known by [`written_scale`] ("mil", "million", "md").
     scales_written: &'static [&'static str],
+    /// The words, lower case, between a scale and the noun it counts ("5 millones de dólares");
+    /// one that ends in "'" is glued to the noun ("5 millions d'euros").
+    scale_links: &'static [&'static str],
+    /// The names for more of a currency that also name another thing ("livres": pounds, books).
+    homonyms: &'static [&'static str],
     /// The language's rules at any token, tried after short forms and before numbers.
     token: fn(&Lang, &[Token], usize) -> Option<Said>,
     /// The language's rules at a number with no sign before it, not after `+` or a letter: the
@@ -273,7 +283,7 @@ fn say(lang: &Lang, phrase: Phrase) -> Option<String> {
 }
 
 /// The tables of `language`, when it has them.
-const fn table(language: Language) -> Option<&'static Lang> {
+const fn table(language: Language, portuguese: Portuguese) -> Option<&'static Lang> {
     match language {
         Language::Ru => Some(&ru::LANG),
         Language::Uk => Some(&uk::LANG),
@@ -282,7 +292,10 @@ const fn table(language: Language) -> Option<&'static Lang> {
         Language::Es => Some(&es::LANG),
         Language::Fr => Some(&fr::LANG),
         Language::It => Some(&it::LANG),
-        Language::Pt => Some(&pt::LANG),
+        Language::Pt => Some(match portuguese {
+            Portuguese::Brazil => &pt::BRAZIL,
+            Portuguese::Portugal => &pt::PORTUGAL,
+        }),
         Language::Tr | Language::Ja | Language::Other => None,
     }
 }
@@ -290,22 +303,22 @@ const fn table(language: Language) -> Option<&'static Lang> {
 /// The languages that a part with a number must each beat alone for the part to be evident in
 /// `language`; none for a language without Latin tables.
 pub(super) fn rivals(language: Language) -> &'static [Language] {
-    table(language)
+    table(language, Portuguese::Brazil)
         .and_then(Lang::latin)
         .map_or(&[], |latin| latin.rivals)
 }
 
 /// Whether `language` has tables and starts its nouns with a capital.
 pub(super) fn capital_nouns(language: Language) -> bool {
-    table(language)
+    table(language, Portuguese::Brazil)
         .and_then(Lang::latin)
         .is_some_and(|latin| latin.capital_nouns)
 }
 
 /// `sentence` with numbers, dates, time, money and short forms written as words in `language`;
 /// as written in a language without tables.
-pub(super) fn sentence(sentence: &str, language: Language) -> String {
-    let Some(lang) = table(language) else {
+pub(super) fn in_words(sentence: &str, language: Language, portuguese: Portuguese) -> String {
+    let Some(lang) = table(language, portuguese) else {
         return sentence.to_owned();
     };
     let tokens = tokens(sentence);
@@ -336,7 +349,7 @@ pub(super) fn sentence(sentence: &str, language: Language) -> String {
 }
 
 /// `out` with the first word of `since` it ends with, and a space, replaced by the form
-/// `slavic::since_before` gives before `words` ("С 2 мая" → "Со второго мая").
+/// [`slavic::since_before`] gives before `words` ("С 2 мая" → "Со второго мая").
 fn lengthen_since(numbers: &slavic::Numbers, out: &mut String, words: &str) {
     let (short, long) = (numbers.since[0], slavic::since_before(numbers, words));
     if long == short {
@@ -524,6 +537,11 @@ fn word_before<'a>(t: &[Token<'a>], i: usize) -> &'a str {
         Some(token) if token.kind == Kind::Word => token.text,
         _ => "",
     }
+}
+
+/// Whether a hyphen glued to a word stands right before `i` ("a-5").
+fn after_hyphened_word(t: &[Token], i: usize) -> bool {
+    i >= 2 && t[i - 1].text == "-" && t[i - 2].kind == Kind::Word
 }
 
 fn capitalised(word: &str) -> String {
@@ -851,6 +869,8 @@ fn written(t: &[Token], i: usize, end: usize) -> (String, usize) {
 
 /// The number that starts at `i` (a digit or a currency sign before one) in words, and the index
 /// after all it took; as written when it stays.
+///
+/// Decision record: `docs/adr/0103-tts-numbers-only-when-sure.md`.
 fn number(lang: &Lang, t: &[Token], i: usize) -> Option<(String, usize)> {
     let prefix = match t[i].kind {
         Kind::Num => None,
@@ -971,7 +991,6 @@ fn number(lang: &Lang, t: &[Token], i: usize) -> Option<(String, usize)> {
         }
     }
     let lower = word.to_lowercase();
-    // A written-out noun makes the number genitive only in its genitive form: not "с 2 минуты".
     let genitive_noun = |nouns: &'static [Noun]| match (noun_at(lang, nouns, t, end), &value) {
         (Some(Found::Written(noun)), Value::Int(n)) => {
             let k = end + usize::from(is(t.get(end), Kind::Space));
@@ -1014,6 +1033,10 @@ fn number(lang: &Lang, t: &[Token], i: usize) -> Option<(String, usize)> {
             _ => {}
         }
     }
+    if let Some(said) = unit {
+        let (named, after, ends) = said_once(lang, t, &value, scale, (said, next, dot));
+        (unit, next, dot) = (Some(named), after, ends);
+    }
     let accusative = is(t.get(next), Kind::Space)
         && t.get(next + 1).is_some_and(|noun| {
             feminine_accusative(lang.units, noun.text) || feminine_accusative(scales, noun.text)
@@ -1037,6 +1060,104 @@ fn number(lang: &Lang, t: &[Token], i: usize) -> Option<(String, usize)> {
         return as_written(end);
     };
     Some((format!("{words}{}", if dot { "." } else { "" }), next))
+}
+
+/// The currency `unit` to say after `value` and `scale`, the index after it and whether its dot ends
+/// the sentence, when the amount so far ends at `next` with `dot`: the same currency
+/// [`named_again`] there is taken with it. Not when `dot` ends the sentence, nor for a name of
+/// [`Latin::homonyms`] after a link that does not belong to the number ("10 £ de livres", but
+/// "1 000 000 £ de livres").
+///
+/// Decision record: `docs/adr/0127-currency-named-twice.md`.
+fn said_once(
+    lang: &Lang,
+    t: &[Token],
+    value: &Value,
+    scale: Option<&Noun>,
+    (unit, next, dot): (&'static Noun, usize, bool),
+) -> (&'static Noun, usize, bool) {
+    let round = match value {
+        Value::Int(n) | Value::Range(_, n) => *n > 0 && n % 1_000_000 == 0,
+        Value::Decimal(..) => false,
+    };
+    let other_thing = !round
+        && scale.is_none()
+        && link_at(lang, t, next)
+        && lang
+            .latin()
+            .is_some_and(|latin| latin.homonyms.contains(&unit.counted(false)));
+    let again = if dot || other_thing {
+        None
+    } else {
+        named_again(lang, t, next, unit)
+    };
+    again.unwrap_or((unit, next, dot))
+}
+
+/// The name or sign of the currency `unit` at `j`, after an amount that already says `unit`, its
+/// sign before the number or after it ("€21 Mio. Euro", "$5 USD", "$5 mill. de dólares",
+/// "1 000 000 € d'euros"): the noun to say for both (`unit`, or a fuller name of it, "US-Dollar"),
+/// the index after it and whether its dot ends the sentence. `None` for a unit that is no currency
+/// ("10 h d'heures"), and where [`named`] finds another noun or none.
+///
+/// Decision record: `docs/adr/0127-currency-named-twice.md`.
+fn named_again(
+    lang: &Lang,
+    t: &[Token],
+    j: usize,
+    unit: &'static Noun,
+) -> Option<(&'static Noun, usize, bool)> {
+    let (noun, next, dot) = named(lang, t, j).filter(|_| unit.is_currency())?;
+    let fuller =
+        (noun.forms[0].strip_suffix(unit.forms[0])).is_some_and(|lead| lead.ends_with('-'));
+    (std::ptr::eq(noun, unit) || fuller).then_some((noun, next, dot))
+}
+
+/// [`Latin::scale_links`], or none.
+fn scale_links(lang: &Lang) -> &'static [&'static str] {
+    lang.latin().map_or(&[][..], |latin| latin.scale_links)
+}
+
+/// Whether a space, a word of [`Latin::scale_links`] and a space come at `j` (" de ").
+fn link_at(lang: &Lang, t: &[Token], j: usize) -> bool {
+    group_space(t.get(j))
+        && t.get(j + 1)
+            .is_some_and(|token| scale_links(lang).contains(&token.text))
+        && is(t.get(j + 2), Kind::Space)
+}
+
+/// The unit at `j` that an amount before it counts, by its name or its sign, with or without a word
+/// of [`Latin::scale_links`] before it ("euros", "de dólares", "d'euros"): the unit, the index after
+/// it and whether its dot ends the sentence. `None` after a line break or a tab, for a part of a
+/// compound ("Euro-Anleihen") and for a sign or a code that belongs to the next number ("€5 €6").
+fn named(lang: &Lang, t: &[Token], j: usize) -> Option<(&'static Noun, usize, bool)> {
+    let links = scale_links(lang);
+    let linked = link_at(lang, t, j);
+    let j = if linked { j + 2 } else { j };
+    let spaced = is(t.get(j), Kind::Space);
+    if spaced && !group_space(t.get(j)) {
+        return None;
+    }
+    let elided = t
+        .get(j + 1)
+        .filter(|_| spaced && !linked)
+        .and_then(|token| token.text.split_once(|c| APOSTROPHES.contains(c)))
+        .filter(|(link, _)| links.contains(&format!("{link}'").as_str()))
+        .and_then(|(_, name)| lang.units.iter().find(|noun| noun.forms.contains(&name)))
+        .map(Found::Written);
+    let (noun, next, dot) = match elided.or_else(|| noun_at(lang, lang.units, t, j))? {
+        Found::Short(noun, next, dot) => {
+            let k = next + usize::from(is(t.get(next), Kind::Space));
+            if is(t.get(k), Kind::Num) {
+                return None;
+            }
+            (noun, next, dot)
+        }
+        Found::Written(noun) => (noun, j + usize::from(spaced) + 1, false),
+    };
+    let compound =
+        t.get(next).is_some_and(|token| token.text == "-") && is(t.get(next + 1), Kind::Word);
+    (!compound).then_some((noun, next, dot))
 }
 
 /// The index after a scale word written out at `j`, after at most one space, in any case: a form
@@ -1095,7 +1216,8 @@ fn suffixed(lang: &Lang, t: &[Token], i: usize, end: usize, n: u64) -> Option<(S
 }
 
 /// `n` at `i..end` (`len` digits, 0 when grouped) as a year: before a year noun, bare (1100–2099)
-/// where the language says a year (English), or in ru / uk after a day and a month name.
+/// where the language says a year (English), or in ru / uk after a day and a month name or as the
+/// start of a range of years ("с 1990 до 2000 года").
 fn year(
     lang: &Lang,
     t: &[Token],
@@ -1226,7 +1348,7 @@ fn day_form(numbers: &slavic::Numbers, before: &str) -> Form {
     }
 }
 
-/// A ru / uk day before a month name, as an ordinal in the form `day_form` gives ("восьмого
+/// A ru / uk day before a month name, as an ordinal in the form [`day_form`] gives ("восьмого
 /// декабря", "по десятое мая"). Also the first day of a range: "5 мая – 10 июня", "5 – 10 мая",
 /// and, genitive, before "по" / "до" (after "с" also "на") and a day with its month ("с 5 по 10
 /// мая", "с 2 на 3 мая").
@@ -1441,6 +1563,12 @@ fn year_range(
     );
     let dot = if dot { "." } else { "" };
     Some((format!("{first} — {last} {noun}{dot}"), next))
+}
+
+/// [`in_words`] with Brazilian Portuguese.
+#[cfg(test)]
+fn sentence(sentence: &str, language: Language) -> String {
+    in_words(sentence, language, Portuguese::Brazil)
 }
 
 /// Cases in `language`: each input and its words.

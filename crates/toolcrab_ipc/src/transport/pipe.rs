@@ -257,7 +257,7 @@ impl Listener {
     }
 }
 
-/// Ends a waiting `accept` with `Interrupted`, now and for every later call.
+/// Ends a waiting [`Listener::accept`] with `Interrupted`, now and for every later call.
 pub(crate) struct Waker(Arc<OwnedHandle>);
 
 impl Waker {
@@ -306,9 +306,9 @@ fn another_user() -> io::Error {
 }
 
 /// Creates the pipe with `FILE_FLAG_FIRST_PIPE_INSTANCE`. When the name is taken and our own
-/// user's process answers on it, the error is an `AlreadyRunning`; a pipe of another user is
+/// user's process answers on it, the error is an [`AlreadyRunning`]; a pipe of another user is
 /// refused, never shared. A pipe of ours whose every instance stays busy (an app that is
-/// quitting) is waited for up to `BUSY_NAME_WAIT`.
+/// quitting) is waited for up to [`BUSY_NAME_WAIT`].
 pub(crate) fn listen(endpoint: &Endpoint) -> Result<Listener> {
     let user = UserSid::current()?;
     let listener = Listener {
@@ -334,7 +334,6 @@ pub(crate) fn listen(endpoint: &Endpoint) -> Result<Listener> {
         let in_time = Instant::now() < deadline;
         match connect_once(&listener.name, &listener.user) {
             Ok(_) => return Err(AlreadyRunning.into()),
-            // The holder quit in between: the name is free now.
             Err(error) if error.kind() == io::ErrorKind::NotFound && in_time => {}
             Err(error) if is(&error, ERROR_PIPE_BUSY) && in_time => {
                 thread::sleep(Duration::from_millis(100));

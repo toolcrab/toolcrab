@@ -2,9 +2,11 @@
 //! and time texts, the confirmation questions, the refusals and check errors, and the narrow
 //! section's height. Pure; the texts are in the user's language unless a doc says otherwise.
 
+use std::fmt::Display;
 use std::time::{Duration, Instant};
 
-use toolcrab_ui::{i18n, t, tn};
+use toolcrab_core::fault::Cause;
+use toolcrab_ui::{fault, i18n, key, t, tn};
 
 use crate::service::brew::{Action, Kind};
 use crate::service::parse::Package;
@@ -142,7 +144,6 @@ pub fn question(action: &Action, count: usize) -> String {
     }
 }
 
-/// The confirm button's label.
 pub fn confirm_label(action: &Action) -> String {
     match action {
         Action::Upgrade { .. } | Action::UpgradeAll => t!("homebrew.action.upgrade"),
@@ -182,53 +183,92 @@ pub fn refusal_text(refusal: &Refusal) -> String {
     }
 }
 
-/// The line after the log when brew could not run, as the section says it; the log's Copy
-/// carries the English `Display` instead.
+/// Whether the narrow section shows the reason and the log's button under the card.
+///
+/// Decision record: `docs/adr/0140-failures-say-why-in-the-apps-language.md`.
+pub fn explains_failure(operation: &Operation) -> bool {
+    matches!(operation.phase, Phase::Failed { .. })
+}
+
+/// Why brew could not run, as the section says it; the log's Copy carries the English `Display`
+/// instead.
 pub fn failure_text(failure: &RunFailure) -> String {
+    failure_text_in(&i18n::locale(), failure)
+}
+
+fn failure_text_in(locale: &str, failure: &RunFailure) -> String {
     match failure {
-        RunFailure::NotFound => t!("homebrew.failure.not_found"),
-        RunFailure::Spawn(error) => t!("homebrew.failure.spawn", error = error),
+        RunFailure::NotFound => not_run_text_in(locale, Cause::FileGone),
+        RunFailure::Spawn(fault) => not_run_text_in(locale, fault.cause),
+    }
+}
+
+/// Why brew could not be started and what to do.
+fn not_run_text_in(locale: &str, cause: Cause) -> String {
+    match cause {
+        Cause::FileGone => i18n::text_in(locale, key!("homebrew.failure.not_found"), &[]),
+        cause => {
+            let reason = fault::reason_in(locale, cause);
+            i18n::text_in(
+                locale,
+                key!("homebrew.failure.spawn"),
+                &[("reason", &reason)],
+            )
+        }
     }
 }
 
 /// Why the last check failed, as the section says it; the commands answer with the error's
-/// English `Display` instead. brew's own lines (`detail`) are shown as brew printed them.
+/// English `Display` instead. brew's own lines (`detail`) are quoted as brew printed them.
+///
+/// Decision record: `docs/adr/0140-failures-say-why-in-the-apps-language.md`.
 pub fn check_error_text(error: &CheckError) -> String {
+    check_error_text_in(&i18n::locale(), error)
+}
+
+pub(super) fn check_error_text_in(locale: &str, error: &CheckError) -> String {
     match error {
-        CheckError::Run(error) => t!("homebrew.check_error.run", error = error),
-        CheckError::TimedOut { command, seconds } => tn!(
-            "homebrew.check_error.timed_out",
+        CheckError::Run(fault) => not_run_text_in(locale, fault.cause),
+        CheckError::TimedOut { command, seconds } => i18n::plural_in(
+            locale,
+            key!("homebrew.check_error.timed_out"),
             *seconds,
-            command = command
+            &[("command", command)],
         ),
         CheckError::Failed {
             command,
-            code,
+            code: Some(code),
             detail,
-        } => match (code, detail.is_empty()) {
-            (Some(code), true) => t!(
-                "homebrew.check_error.failed_exit",
-                command = command,
-                code = code
-            ),
-            (Some(code), false) => t!(
-                "homebrew.check_error.failed_exit_detail",
-                command = command,
-                code = code,
-                detail = detail
-            ),
-            (None, true) => t!("homebrew.check_error.failed_signal", command = command),
-            (None, false) => t!(
-                "homebrew.check_error.failed_signal_detail",
-                command = command,
-                detail = detail
-            ),
-        },
-        CheckError::Unreadable(why) => t!("homebrew.check_error.unreadable", detail = why),
+            ..
+        } => {
+            let key = if detail.is_empty() {
+                key!("homebrew.check_error.failed_exit")
+            } else {
+                key!("homebrew.check_error.failed_exit_detail")
+            };
+            let args: [(&str, &dyn Display); 3] =
+                [("command", command), ("code", code), ("detail", detail)];
+            i18n::text_in(locale, key, &args)
+        }
+        CheckError::Failed {
+            command,
+            code: None,
+            detail,
+            ..
+        } => {
+            let key = if detail.is_empty() {
+                key!("homebrew.check_error.failed_signal")
+            } else {
+                key!("homebrew.check_error.failed_signal_detail")
+            };
+            i18n::text_in(locale, key, &[("command", command), ("detail", detail)])
+        }
+        CheckError::Unreadable(_) => {
+            i18n::text_in(locale, key!("homebrew.check_error.unreadable"), &[])
+        }
     }
 }
 
-/// The tag of a package's kind.
 pub fn kind_label(kind: Kind) -> String {
     match kind {
         Kind::Formula => t!("homebrew.row.formula"),
@@ -246,7 +286,7 @@ pub fn dropped_text(dropped: usize) -> String {
 pub enum LogRow {
     /// "… N earlier lines not kept".
     Dropped,
-    /// The output line numbered `n` (`Log::first_number`).
+    /// The output line numbered `n` ([`crate::service::Log::first_number`]).
     Line(usize),
     Failure,
 }
@@ -264,7 +304,7 @@ pub fn log_keys(operation: &Operation) -> Vec<(Instant, LogRow)> {
 }
 
 /// The narrow section's height: the header, the status card when there is one, then
-/// `rows` rows (at least one, at most `VISIBLE_ROWS`; more scroll).
+/// `rows` rows (at least one, at most [`VISIBLE_ROWS`]; more scroll).
 pub fn section_height(rows: usize, card: bool) -> f32 {
     use toolcrab_ui::tokens;
     let gap = tokens::GAP;
@@ -276,6 +316,8 @@ pub fn section_height(rows: usize, card: bool) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use toolcrab_core::fault::Fault;
+    use toolcrab_ui::i18n::LANGUAGES;
 
     fn package(name: &str, kind: Kind, latest: Option<&str>) -> Package {
         Package {
@@ -556,11 +598,122 @@ mod tests {
         }
     }
 
+    fn fault(cause: Cause) -> Fault {
+        Fault {
+            cause,
+            reason: "raw words (os error 13)".into(),
+        }
+    }
+
+    fn assert_a_sentence_of(code: &str, text: &str) {
+        for raw in ["os error", "raw words", "homebrew.", "%{"] {
+            assert!(!text.contains(raw), "{code}: {text}");
+        }
+        assert!(text.ends_with(['.', '。']), "{code}: {text}");
+    }
+
+    #[test]
+    fn a_brew_that_cannot_start_says_each_cause_in_each_language_without_the_raw_error() {
+        for language in LANGUAGES {
+            let code = language.code;
+            let texts = Cause::ALL.map(|cause| {
+                let text = failure_text_in(code, &RunFailure::Spawn(fault(cause)));
+                assert_eq!(
+                    check_error_text_in(code, &CheckError::Run(fault(cause))),
+                    text
+                );
+                assert_a_sentence_of(code, &text);
+                assert!(text.contains("brew"), "{code}: {text}");
+                text
+            });
+            for (n, (cause, text)) in Cause::ALL.into_iter().zip(&texts).enumerate() {
+                assert!(!texts[..n].contains(text), "{code}: {text} twice");
+                let shared = toolcrab_ui::fault::reason_in(code, cause);
+                assert_eq!(text.ends_with(&shared), cause != Cause::FileGone, "{text}");
+                assert!(
+                    code == "en" || *text != not_run_text_in("en", cause),
+                    "{text} untranslated in {code}"
+                );
+            }
+            let gone = &texts[2];
+            assert!(gone.contains("brew.sh"), "{code}: {gone}");
+            assert_eq!(*gone, failure_text_in(code, &RunFailure::NotFound));
+        }
+    }
+
+    #[test]
+    fn an_unreadable_answer_names_no_parser_words_in_each_language() {
+        let error = CheckError::Unreadable("raw words: expected value at line 1".into());
+        for language in LANGUAGES {
+            let code = language.code;
+            let text = check_error_text_in(code, &error);
+            assert_a_sentence_of(code, &text);
+            assert!(!text.contains("line 1"), "{code}: {text}");
+            assert!(
+                code == "en" || text != check_error_text_in("en", &error),
+                "{text} untranslated in {code}"
+            );
+        }
+        assert_eq!(error.to_string(), "raw words: expected value at line 1");
+    }
+
+    #[test]
+    fn what_brew_said_is_a_marked_quote_byte_for_byte_after_the_sentence_in_each_language() {
+        let long = "x".repeat(2000);
+        for language in LANGUAGES {
+            let code = language.code;
+            let (open, close) = match code {
+                "de" => ("„", "“"),
+                "fr-CA" => ("«\u{a0}", "\u{a0}»"),
+                "fr-FR" => ("«\u{202f}", "\u{202f}»"),
+                "ja" => ("「", "」"),
+                "ru" | "uk" => ("«", "»"),
+                _ => ("“", "”"),
+            };
+            for exit in [Some(1), Some(-1), None] {
+                let text = |detail: &str| {
+                    let error = CheckError::Failed {
+                        command: "outdated".into(),
+                        code: exit,
+                        signal: None,
+                        detail: detail.into(),
+                    };
+                    check_error_text_in(code, &error)
+                };
+                let sentence = text("");
+                assert_a_sentence_of(code, &sentence);
+                assert!(sentence.contains(&format!("{open}brew outdated{close}")));
+                assert_eq!(
+                    sentence.matches(open).count(),
+                    1,
+                    "{sentence}: no empty quote"
+                );
+                for said in [
+                    "Error: no network",
+                    " a  \"b\" “c” «d»\t%{code} %{command} %{detail} $1 \\n é 日本 ",
+                    ".",
+                    &long,
+                ] {
+                    let whole = text(said);
+                    let rest = whole.strip_prefix(&sentence).unwrap_or_else(|| {
+                        panic!("{code}: {whole} does not start with {sentence}")
+                    });
+                    let quote = format!("{open}{said}{close}");
+                    let lead = rest
+                        .strip_suffix(&quote)
+                        .unwrap_or_else(|| panic!("{code}: {whole} does not end with {quote}"));
+                    assert!(lead.contains("Homebrew"), "{code}: {whole}");
+                }
+            }
+        }
+    }
+
     #[test]
     fn check_errors_read_as_sentences_in_the_ui_and_unchanged_for_the_commands() {
         let failed = |code, detail: &str| CheckError::Failed {
             command: "outdated".into(),
             code,
+            signal: None,
             detail: detail.into(),
         };
         let timed_out = |seconds| CheckError::TimedOut {
@@ -569,9 +722,15 @@ mod tests {
         };
         for (error, ui, command) in [
             (
-                CheckError::Run("No such file".into()),
-                "Could not run brew: No such file",
-                "could not run brew: No such file",
+                CheckError::Run(fault(Cause::NoPermission)),
+                "Could not run brew: Toolcrab is not allowed to do this. Check the permissions, \
+                 then try again.",
+                "could not run brew: raw words (os error 13)",
+            ),
+            (
+                CheckError::Run(fault(Cause::FileGone)),
+                "Homebrew was not found. Install it from brew.sh, then try again.",
+                "could not run brew: raw words (os error 13)",
             ),
             (
                 timed_out(0),
@@ -600,7 +759,7 @@ mod tests {
             ),
             (
                 failed(Some(1), "Error: no network"),
-                "“brew outdated” failed with exit code 1: Error: no network",
+                "“brew outdated” failed with exit code 1. Homebrew said: “Error: no network”",
                 "`brew outdated` failed (exit 1): Error: no network",
             ),
             (
@@ -610,12 +769,13 @@ mod tests {
             ),
             (
                 failed(None, "Killed"),
-                "“brew outdated” was stopped by a signal: Killed",
+                "“brew outdated” was stopped by a signal. Homebrew said: “Killed”",
                 "`brew outdated` failed (a signal): Killed",
             ),
             (
                 CheckError::Unreadable("`brew info` printed no valid JSON: eof".into()),
-                "Could not read Homebrew's answer: `brew info` printed no valid JSON: eof",
+                "Homebrew's answer could not be read. Update Homebrew, then try again; the log \
+                 says why.",
                 "`brew info` printed no valid JSON: eof",
             ),
         ] {
@@ -639,33 +799,24 @@ mod tests {
         assert_eq!(operation.transcript(), "", "nothing yet");
         operation.failure = Some(RunFailure::NotFound);
         assert_eq!(operation.transcript(), "brew was not found.");
-        assert_eq!(failure_text(&RunFailure::NotFound), "brew was not found.");
+        assert_eq!(
+            failure_text(&RunFailure::NotFound),
+            "Homebrew was not found. Install it from brew.sh, then try again."
+        );
         operation.log.push("==> Updating".into());
-        operation.failure = Some(RunFailure::Spawn("No such file".into()));
+        operation.failure = Some(RunFailure::Spawn(Fault::other("No such file")));
         assert_eq!(
             operation.transcript(),
             "==> Updating\nCould not run brew: No such file",
             "the failure goes after the lines"
         );
-        for error in ["", "No such file", &"x".repeat(300), "%{error}"] {
-            let failure = RunFailure::Spawn(error.into());
+        for error in ["", "No such file", &"x".repeat(300), "%{reason}"] {
+            let failure = RunFailure::Spawn(Fault::other(error));
             assert_eq!(
                 failure_text(&failure),
-                format!("Could not run brew: {error}")
+                "Could not run brew: something unexpected went wrong. Try again; the log says why."
             );
             assert_eq!(failure.to_string(), format!("Could not run brew: {error}"));
-        }
-        for language in toolcrab_ui::i18n::LANGUAGES {
-            let text = toolcrab_ui::i18n::text_in(
-                language.code,
-                "homebrew.failure.spawn",
-                &[("error", &"E")],
-            );
-            assert!(
-                text.contains("brew") && text.contains('E'),
-                "{}: {text}",
-                language.code
-            );
         }
     }
 
@@ -693,7 +844,6 @@ mod tests {
         operation.failure = Some(RunFailure::NotFound);
         assert_eq!(rows(&operation), [LogRow::Failure], "only the failure");
         operation.failure = None;
-        // The same text twice is two rows.
         for _ in 0..3 {
             operation.log.push("same".into());
         }
@@ -701,7 +851,6 @@ mod tests {
             rows(&operation),
             (0..3).map(LogRow::Line).collect::<Vec<_>>()
         );
-        // At the cap: the first drop brings the header, the kept lines keep their numbers.
         operation.log.push("4th".into());
         let after_one = [
             LogRow::Dropped,
@@ -718,7 +867,6 @@ mod tests {
         expected.extend((6..9).map(LogRow::Line));
         expected.push(LogRow::Failure);
         assert_eq!(rows(&operation), expected);
-        // Cleared: new lines get new numbers, so they never pass for the cleared ones.
         operation.log.clear();
         operation.failure = None;
         assert_eq!(rows(&operation), []);
@@ -752,6 +900,33 @@ mod tests {
         ] {
             operation.phase = phase;
             assert_eq!(result_text(&operation), text);
+        }
+    }
+
+    #[test]
+    fn only_a_failed_operation_is_explained_with_or_without_a_kept_failure() {
+        let mut operation = Operation {
+            action: Action::Update,
+            started: Instant::now(),
+            ended: None,
+            phase: Phase::Running,
+            log: crate::service::Log::new(5),
+            failure: None,
+            cancelling: false,
+            needs_terminal: false,
+        };
+        for failure in [None, Some(RunFailure::NotFound)] {
+            operation.failure = failure;
+            for (phase, explained) in [
+                (Phase::Running, false),
+                (Phase::Succeeded, false),
+                (Phase::Cancelled, false),
+                (Phase::Failed { code: Some(1) }, true),
+                (Phase::Failed { code: None }, true),
+            ] {
+                operation.phase = phase;
+                assert_eq!(explains_failure(&operation), explained, "{operation:?}");
+            }
         }
     }
 

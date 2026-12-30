@@ -1,5 +1,5 @@
-//! Processes and ports: what listens on a port and what uses CPU or memory, for the current
-//! user, with a safe Stop. `service` holds the logic and must not import gpui; `ui` holds the
+//! Processes and ports: what listens on a port and what uses CPU or memory, for the current user,
+//! with a safe Stop. [`service`] holds the logic and must not import gpui; [`ui`] holds the
 //! section.
 
 pub mod service;
@@ -247,6 +247,7 @@ fn ports_value(shared: &Shared, args: &Value) -> Value {
     json!({ "ports": listed, "text": ui::logic::port_table(&ports) })
 }
 
+/// Decision record: `docs/adr/0090-process-lists-and-stop.md`.
 fn stop_value(shared: &Shared, args: &Value) -> Result<Value> {
     let force = args["force"].as_bool().unwrap_or(false);
     let pid = number(args, "pid")?
@@ -260,7 +261,6 @@ fn stop_value(shared: &Shared, args: &Value) -> Result<Value> {
         Some(port) => {
             let (pid, started_us) = listener_on(&shared.current(false).ports, port, pid)
                 .map_err(|error| anyhow!(error))?;
-            // The snapshot may be a sample old: the port and the run must still match now.
             if !shared.listens(pid, port) {
                 bail!(
                     "pid {pid} no longer listens on port {port}; nothing was stopped. Look \
@@ -333,6 +333,7 @@ impl Feature for ProcessesFeature {
         specs()
     }
 
+    /// Decision record: `docs/adr/0090-process-lists-and-stop.md`.
     fn prepare(&self, command: &Command) -> Option<Prepare> {
         let cpu = match command.name.as_str() {
             LIST => match command.args["sort"].as_str() {
@@ -340,7 +341,6 @@ impl Feature for ProcessesFeature {
                 Some(text) => Sort::parse(text)? == Sort::Cpu,
             },
             PORTS => false,
-            // A stop reads the lists as they are now, not a reading another call left.
             _ => return None,
         };
         if self.sampler.is_none() || self.shared.is_ready(cpu) {
@@ -415,7 +415,6 @@ mod tests {
         assert!(registry.prepare(&list).is_none(), "now fresh");
 
         let listed = registry.dispatch(list).unwrap();
-        // A one-off CPU reading sleeps only between its two readings: no reading, no sleep.
         assert_eq!(reads(&source), 2, "no reading on the main thread");
         assert_eq!(listed["sort"], "cpu");
         assert_eq!(listed["processes"].as_array().unwrap().len(), 3);
@@ -512,7 +511,6 @@ mod tests {
                 .dispatch(Command::new(STOP, args))
                 .map_err(|error| (error.code, error.message))
         };
-        // 2^32 + 11 wrapped to 11, the listener on port 3000.
         let wraps = 4_294_967_307_u64;
         for args in [
             json!({ "port": 3000, "pid": wraps }),
@@ -536,7 +534,6 @@ mod tests {
                 assert_eq!(code, ErrorCode::InvalidArgs, "{args}");
             }
         }
-        // The largest pid passes the checks; it does not listen on the port.
         let (code_max, message) =
             code(&mut registry, json!({ "port": 3000, "pid": 2_147_483_647 })).unwrap_err();
         assert_eq!(code_max, ErrorCode::Failed);
@@ -545,7 +542,6 @@ mod tests {
             "{message}"
         );
         assert!(signals(&source).is_empty(), "nothing was signalled");
-        // Pid 2, the smallest allowed, gets past the checks too.
         let (code_min, _) = code(&mut registry, json!({ "port": 3000, "pid": 2 })).unwrap_err();
         assert_eq!(code_min, ErrorCode::Failed);
         assert!(signals(&source).is_empty());

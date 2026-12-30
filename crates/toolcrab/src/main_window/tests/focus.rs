@@ -131,7 +131,6 @@ fn a_control_still_in_the_window_keeps_the_focus(cx: &mut TestAppContext) {
     choose_solid(&mut cx);
     assert_eq!(focused(&mut cx), field, "the slider locks elsewhere");
 
-    // An unlocked slider is itself such a control.
     cx.update(|_, cx| host::store("general.window_background", json!("blur"), cx));
     cx.run_until_parked();
     focus_slider(&mut cx);

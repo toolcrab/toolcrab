@@ -10,8 +10,13 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use anyhow::Result;
 use serde_json::{Value, json};
+use toolcrab_core::fault::Cause;
 use toolcrab_core::notice::{Glyph, Label, Notice, Notifier, Priority};
-use toolcrab_platform::{Pasteboard, PasteboardContent, RichText};
+use toolcrab_platform::{
+    ColorPickFailure, ColorPickProblem, Pasteboard, PasteboardContent, RichText, Unsupported,
+};
+use toolcrab_ui::i18n::{locale, text_in};
+use toolcrab_ui::key;
 
 use color::Rgb;
 use format::{Format, print};
@@ -22,7 +27,7 @@ use settings::ColorSettings;
 pub const PICKED_NOTICE: &str = "color.picked";
 
 /// What a pick ends with; it may run on any thread.
-pub type OnPicked = Box<dyn FnOnce(Result<Option<Rgb>, String>) + Send>;
+pub type OnPicked = Box<dyn FnOnce(Result<Option<Rgb>, ColorPickFailure>) + Send>;
 
 /// Shows the loupe and calls back once with the picked colour, `None` on cancel, or why the
 /// pick failed.
@@ -47,8 +52,7 @@ pub enum PickState {
     Idle,
     Picking(u64),
     Done(u64, Option<Rgb>),
-    /// Why the pick failed.
-    Failed(u64, String),
+    Failed(u64, ColorPickFailure),
 }
 
 /// Called after anything changed, on the thread that changed it.
@@ -97,6 +101,13 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl Shared {
+    /// Shows `colors`, newest first, as the history.
+    #[cfg(test)]
+    pub(crate) fn load(&self, colors: Vec<Rgb>) {
+        let limit = lock(&self.state).settings.history_limit();
+        lock(&self.state).history = History::new(colors, limit);
+    }
+
     pub fn set_notifier(&self, notifier: Notifier) {
         *lock(&self.notifier) = notifier;
     }
@@ -187,7 +198,7 @@ impl Shared {
             .collect()
     }
 
-    /// `{ hex, formats: { name: text } }` for the commands.
+    /// `{ hex, formats: { name: text } }`.
     pub fn describe(&self, color: Rgb) -> Value {
         let formats: serde_json::Map<String, Value> = self
             .formatted(color)
@@ -244,7 +255,8 @@ impl Shared {
         Ok(text)
     }
 
-    /// Starts a pick with `picker`, or joins the one already running; returns its number.
+    /// Starts a pick with `picker`, or joins the one already running; returns its number. One that
+    /// cannot start ends as a failed one does, and the error, already logged, says why too.
     pub fn pick(self: &Arc<Self>, picker: &dyn Picker) -> Result<u64> {
         let number = {
             let mut state = lock(&self.state);
@@ -258,7 +270,7 @@ impl Shared {
         let shared = self.clone();
         let started = picker.pick(Box::new(move |picked| shared.finish(number, picked)));
         if let Err(error) = started {
-            lock(&self.state).pick = PickState::Idle;
+            self.fail(number, start_failure(&error));
             return Err(error);
         }
         self.notify();
@@ -268,10 +280,10 @@ impl Shared {
     /// The end of pick `number`: a picked colour becomes current, goes on top of the
     /// history, is copied in the copy format and shown in a notice. A cancel changes nothing;
     /// a failure changes nothing but says why in a notice.
-    fn finish(&self, number: u64, picked: Result<Option<Rgb>, String>) {
+    fn finish(&self, number: u64, picked: Result<Option<Rgb>, ColorPickFailure>) {
         let picked = match picked {
             Ok(picked) => picked,
-            Err(reason) => return self.fail(number, reason),
+            Err(failure) => return self.fail(number, failure),
         };
         {
             let mut state = lock(&self.state);
@@ -300,13 +312,14 @@ impl Shared {
         self.notify();
     }
 
-    fn fail(&self, number: u64, reason: String) {
+    fn fail(&self, number: u64, failure: ColorPickFailure) {
+        let reason = failure_reason_in(&locale(), failure.problem);
         {
             let mut state = lock(&self.state);
             if state.pick != PickState::Picking(number) {
                 return;
             }
-            state.pick = PickState::Failed(number, reason.clone());
+            state.pick = PickState::Failed(number, failure);
         }
         let text = Label::key("color.section.pick_failed").arg("reason", reason);
         let notice = Notice {
@@ -325,6 +338,44 @@ impl Shared {
             log::error!("cannot save the colour history: {error:#}");
         }
     }
+}
+
+/// Why a pick could not start; the detail is also logged.
+fn start_failure(error: &anyhow::Error) -> ColorPickFailure {
+    let unsupported = || {
+        error
+            .is::<Unsupported>()
+            .then_some(ColorPickProblem::NoPicker)
+    };
+    let failure = ColorPickFailure {
+        problem: error.downcast_ref().copied().or_else(unsupported),
+        detail: format!("{error:#}"),
+    };
+    log::warn!("the colour pick did not start: {}", failure.detail);
+    failure
+}
+
+/// The whole sentence about a pick that failed, in the language `locale`.
+pub fn failure_sentence_in(locale: &str, problem: Option<ColorPickProblem>) -> String {
+    let reason = failure_reason_in(locale, problem);
+    text_in(
+        locale,
+        key!("color.section.pick_failed"),
+        &[("reason", &reason)],
+    )
+}
+
+/// Why a pick failed and what to do, in the language `locale`. It follows the lead-in of
+/// `color.section.pick_failed`.
+///
+/// Decision record: `docs/adr/0140-failures-say-why-in-the-apps-language.md`.
+fn failure_reason_in(locale: &str, problem: Option<ColorPickProblem>) -> String {
+    let key = match problem {
+        Some(ColorPickProblem::NoPicker) => key!("color.section.pick_no_picker"),
+        Some(ColorPickProblem::Refused) => key!("color.section.pick_refused"),
+        None => return toolcrab_ui::fault::reason_in(locale, Cause::Other),
+    };
+    text_in(locale, key, &[])
 }
 
 #[cfg(test)]
@@ -364,11 +415,35 @@ pub(crate) mod tests {
             self.end(Ok(picked));
         }
 
-        pub fn end(&self, answer: Result<Option<Rgb>, String>) {
+        pub fn end(&self, answer: Result<Option<Rgb>, ColorPickFailure>) {
             let on_done = self.0.borrow_mut().remove(0);
             on_done(answer);
         }
     }
+
+    /// A loupe that cannot start, with the error it gives.
+    pub(crate) struct BrokenPicker(pub StartError);
+
+    type StartError = fn() -> anyhow::Error;
+
+    impl Picker for BrokenPicker {
+        fn pick(&self, _: OnPicked) -> Result<()> {
+            Err(self.0())
+        }
+    }
+
+    pub(crate) fn failure(problem: Option<ColorPickProblem>, detail: &str) -> ColorPickFailure {
+        ColorPickFailure {
+            problem,
+            detail: detail.into(),
+        }
+    }
+
+    const PROBLEMS: [Option<ColorPickProblem>; 3] = [
+        Some(ColorPickProblem::NoPicker),
+        Some(ColorPickProblem::Refused),
+        None,
+    ];
 
     impl Picker for FakePicker {
         fn pick(&self, on_done: OnPicked) -> Result<()> {
@@ -470,34 +545,120 @@ pub(crate) mod tests {
 
     #[test]
     fn a_failed_pick_changes_nothing_but_says_why() {
-        let dir = TempDir::new("color-failed");
-        let (shared, pasteboard, notices) = running(&dir);
-        shared.set_current(Rgb::BLACK);
-        let picker = FakePicker::default();
-        let number = shared.pick(&picker).unwrap();
-        picker.end(Err("the portal denied it".into()));
-        assert_eq!(
-            shared.pick_state(),
-            PickState::Failed(number, "the portal denied it".into())
-        );
-        assert_eq!(shared.current(), Some(Rgb::BLACK));
-        assert!(shared.history().is_empty());
-        assert!(pasteboard.0.lock().unwrap().is_empty());
-        let notices = notices.lock().unwrap();
-        assert_eq!(notices.len(), 1);
-        assert_eq!(notices[0].kind, PICKED_NOTICE);
-        assert_eq!(notices[0].glyph, Glyph::Pipette);
-        assert_eq!(
-            notices[0].text,
-            Label::key("color.section.pick_failed").arg("reason", "the portal denied it")
-        );
-        assert_eq!(notices[0].priority, Priority::High);
-        drop(notices);
-        assert_eq!(
-            shared.pick(&picker).unwrap(),
-            number + 1,
-            "a failed pick can be retried"
-        );
+        const RAW: &str = "Portal request failed: denied (os error 13)";
+        for (problem, sentence) in PROBLEMS.into_iter().zip([
+            "The colour was not picked: this desktop offers no colour picker. Type or paste the \
+             colour instead.",
+            "The colour was not picked: the desktop refused it or could not do it. Try again.",
+            "The colour was not picked: something unexpected went wrong. Try again; the log says \
+             why.",
+        ]) {
+            let dir = TempDir::new("color-failed");
+            let (shared, pasteboard, notices) = running(&dir);
+            shared.set_current(Rgb::BLACK);
+            let picker = FakePicker::default();
+            let number = shared.pick(&picker).unwrap();
+            picker.end(Err(failure(problem, RAW)));
+            assert_eq!(
+                shared.pick_state(),
+                PickState::Failed(number, failure(problem, RAW)),
+                "the raw detail stays for an agent"
+            );
+            assert_eq!(shared.current(), Some(Rgb::BLACK));
+            assert!(shared.history().is_empty());
+            assert!(pasteboard.0.lock().unwrap().is_empty());
+            let notices = notices.lock().unwrap();
+            assert_eq!(notices.len(), 1);
+            assert_eq!(notices[0].kind, PICKED_NOTICE);
+            assert_eq!(notices[0].glyph, Glyph::Pipette);
+            assert_eq!(toolcrab_ui::i18n::label_text(&notices[0].text), sentence);
+            assert_eq!(notices[0].priority, Priority::High);
+            drop(notices);
+            assert_eq!(
+                shared.pick(&picker).unwrap(),
+                number + 1,
+                "a failed pick can be retried"
+            );
+        }
+    }
+
+    #[test]
+    fn a_pick_that_cannot_start_ends_as_a_failed_one_with_its_cause() {
+        let causes: [(StartError, _, &str); 4] = [
+            (
+                || Unsupported("picking a colour").into(),
+                Some(ColorPickProblem::NoPicker),
+                "not available on this system: picking a colour",
+            ),
+            (
+                || anyhow::Error::from(Unsupported("picking a colour")).context("no loupe"),
+                Some(ColorPickProblem::NoPicker),
+                "no loupe: not available on this system: picking a colour",
+            ),
+            (
+                || anyhow::anyhow!("denied").context(ColorPickProblem::Refused),
+                Some(ColorPickProblem::Refused),
+                "the desktop refused the colour pick: denied",
+            ),
+            (
+                || anyhow::anyhow!("os error 35").context("cannot start the thread"),
+                None,
+                "cannot start the thread: os error 35",
+            ),
+        ];
+        for (error, problem, detail) in causes {
+            let dir = TempDir::new("color-no-start");
+            let (shared, pasteboard, notices) = running(&dir);
+            shared.set_current(BLUE);
+            let changes = Arc::new(Mutex::new(Vec::new()));
+            let (seen, weak) = (changes.clone(), Arc::downgrade(&shared));
+            shared.set_on_change(Arc::new(move || {
+                seen.lock()
+                    .unwrap()
+                    .extend(weak.upgrade().map(|shared| shared.pick_state()));
+            }));
+            let given = shared.pick(&BrokenPicker(error)).unwrap_err();
+            assert_eq!(format!("{given:#}"), detail, "the caller's own answer");
+            let failed = PickState::Failed(1, failure(problem, detail));
+            assert_eq!(shared.pick_state(), failed);
+            assert_eq!(*changes.lock().unwrap(), [failed], "the section is told");
+            assert_eq!(shared.current(), Some(BLUE));
+            assert!(shared.history().is_empty());
+            assert!(pasteboard.0.lock().unwrap().is_empty());
+            let texts: Vec<String> = notices
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|notice| toolcrab_ui::i18n::label_text(&notice.text))
+                .collect();
+            assert_eq!(texts, [failure_sentence_in("en", problem)]);
+            let picker = FakePicker::default();
+            assert_eq!(shared.pick(&picker).unwrap(), 2, "it can be tried again");
+            assert_eq!(shared.pick_state(), PickState::Picking(2));
+        }
+    }
+
+    #[test]
+    fn each_failure_has_a_sentence_of_its_own_in_each_language() {
+        for language in toolcrab_ui::i18n::LANGUAGES {
+            let code = language.code;
+            let texts = PROBLEMS.map(|problem| failure_reason_in(code, problem));
+            for (n, (problem, text)) in PROBLEMS.into_iter().zip(&texts).enumerate() {
+                assert!(text.ends_with(['.', '。']), "{code}: {text}");
+                assert_eq!(text.trim(), text, "{code}: {problem:?} has outer spaces");
+                for raw in ["%{", "color.section", "os error", "ortal"] {
+                    assert!(!text.contains(raw), "{code}: {text}");
+                }
+                assert!(!texts[..n].contains(text), "{code}: {text} twice");
+                assert!(
+                    code == "en" || *text != failure_reason_in("en", problem),
+                    "{text} untranslated in {code}"
+                );
+                let whole = failure_sentence_in(code, problem);
+                assert!(whole.ends_with(text.as_str()), "{code}: {whole}");
+                assert_ne!(whole, *text, "{code}: no lead-in");
+            }
+        }
     }
 
     #[test]
@@ -505,7 +666,7 @@ pub(crate) mod tests {
         let dir = TempDir::new("color-stale");
         let (shared, pasteboard, notices) = running(&dir);
         let picker = FakePicker::default();
-        for answer in [Ok(Some(BLUE)), Ok(None), Err("too late".to_string())] {
+        for answer in [Ok(Some(BLUE)), Ok(None), Err(failure(None, "too late"))] {
             shared.pick(&picker).unwrap();
             let stale = picker.0.borrow_mut().remove(0);
             shared.stop();

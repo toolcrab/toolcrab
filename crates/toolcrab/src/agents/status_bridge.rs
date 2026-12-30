@@ -1,14 +1,16 @@
-//! The bridge that shows Claude Code's usage and sessions in the Agents tab: Toolcrab's status
-//! line (`toolcrab claude-status-line`) and four hooks (`toolcrab claude-hook` on SessionStart,
+//! The bridge that shows Claude Code's usage and sessions in the Agents tab: Toolcrab's status line
+//! (`toolcrab claude-status-line`) and four hooks (`toolcrab claude-hook` on SessionStart,
 //! SessionEnd, SubagentStart, SubagentStop) in Claude Code's user settings, `settings.json` in
-//! `$CLAUDE_CONFIG_DIR`, else `~/.claude`. `status` reads it; `plan_install` and `plan_remove`
-//! give the whole text before and after, every other byte kept (`jsonc`). The user's own status
-//! line is kept in Toolcrab's data folder (`SAVED_FILE`): the bridge runs it and shows its text,
-//! and removal puts it back byte for byte. Pure but for `check`, `install` and `remove`, which go
-//! through `System` and block.
+//! `$CLAUDE_CONFIG_DIR`, else `~/.claude`. [`status`] reads it; [`plan_install`] and
+//! [`plan_remove`] give the whole text before and after, every other byte kept ([`jsonc`]). The
+//! user's own status line is kept in Toolcrab's data folder ([`SAVED_FILE`]): the bridge runs it
+//! and shows its text, and removal puts it back byte for byte. Pure but for [`check`], [`install`],
+//! [`remove`] and [`remove_with`], which go through [`System`] and block.
 
-use std::io;
 use std::path::{Path, PathBuf};
+
+use serde::de::Error as _;
+use serde::{Deserialize, Deserializer};
 
 use super::config_file::{self, Change, FileError, checked_splice, lookup};
 use super::connect::Owner;
@@ -18,7 +20,7 @@ use crate::settings_window::agent_rows::shell_quoted;
 
 /// The `toolcrab` subcommand Claude Code runs as its status line.
 pub const STATUS_LINE_ARG: &str = "claude-status-line";
-/// The `toolcrab` subcommand Claude Code runs on each of `EVENTS`.
+/// The `toolcrab` subcommand Claude Code runs on each of [`EVENTS`].
 pub const HOOK_ARG: &str = "claude-hook";
 /// The hook events the bridge listens to.
 pub const EVENTS: [&str; 4] = [
@@ -45,7 +47,7 @@ pub enum Bridge {
     Stale,
 }
 
-/// What `status` found.
+/// What [`status`] found.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Found {
     pub bridge: Bridge,
@@ -57,7 +59,7 @@ pub struct Found {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Install {
     pub change: Change,
-    /// The status line the bridge takes over, to keep in `SAVED_FILE` before the change is
+    /// The status line the bridge takes over, to keep in [`SAVED_FILE`] before the change is
     /// written: `Some(None)` when there was none. `None` when the bridge already holds it.
     pub keep: Option<Option<String>>,
 }
@@ -71,7 +73,7 @@ enum Mark {
     Old,
 }
 
-/// The commands that run `arg` of this program: `command`'s form and the bare one.
+/// The commands that run `arg` of this program: [`command`]'s form and the bare one.
 type Want<'a> = (&'a str, &'a str);
 
 /// Claude Code's user settings file with `CLAUDE_CONFIG_DIR` applied; it may not exist yet.
@@ -87,11 +89,11 @@ pub fn settings_file(os: Os, system: &dyn System) -> Option<PathBuf> {
     )
 }
 
-/// The shell command that runs `cli arg`. On macOS and Linux it does nothing and exits 0 once
-/// `cli` is gone, so a removed app leaves no failing hook; it ends with ` arg` like the bare
-/// form, so `is_ours` matches both. Windows keeps the bare form: it also runs where Claude Code
-/// uses no POSIX shell, and the uninstaller removes it. The path is one POSIX word, with
-/// forward slashes on Windows as Git Bash needs.
+/// The shell command that runs `cli arg`. On macOS and Linux it does nothing and exits 0 once `cli`
+/// is gone, so a removed app leaves no failing hook; it ends with ` arg` like the bare form, so
+/// [`is_ours`] matches both. Windows keeps the bare form: it also runs where Claude Code uses no
+/// POSIX shell, and the uninstaller removes it. The path is one POSIX word, with forward slashes on
+/// Windows as Git Bash needs.
 pub fn command(os: Os, cli: &str, arg: &str) -> String {
     if os == Os::Windows {
         return bare_command(os, cli, arg);
@@ -113,8 +115,8 @@ fn quoted(os: Os, cli: &str) -> String {
     }
 }
 
-/// Whether `line` runs a Toolcrab program's `arg`, whatever its path or form (`command`, or
-/// the bare `cli arg` 0.2.1 wrote).
+/// Whether `line` runs a Toolcrab program's `arg`, whatever its path or form ([`command`], or the
+/// bare `cli arg` 0.2.1 wrote).
 fn is_ours(line: &str, arg: &str) -> bool {
     line.strip_suffix(arg)
         .is_some_and(|head| head.ends_with(' ') && head.to_ascii_lowercase().contains("toolcrab"))
@@ -130,17 +132,6 @@ fn mark(line: &str, arg: &str, (want, bare): Want) -> Option<Mark> {
     })
 }
 
-/// The mark of several: `Current` when all are, else `Bare` when all are this program's.
-fn joint(marks: &[Mark]) -> Mark {
-    if marks.iter().all(|mark| *mark == Mark::Current) {
-        Mark::Current
-    } else if marks.iter().all(|mark| *mark != Mark::Old) {
-        Mark::Bare
-    } else {
-        Mark::Old
-    }
-}
-
 /// The `command` string of an object.
 fn command_of(value: &Value) -> Option<&str> {
     match &jsonc::field(value, COMMAND)?.kind {
@@ -149,18 +140,15 @@ fn command_of(value: &Value) -> Option<&str> {
     }
 }
 
-/// Whether a hook group (an item of `hooks.<event>`) is Toolcrab's: it has hooks and every one
-/// runs `claude-hook`. A group that mixes the user's hooks with Toolcrab's counts as the user's.
-fn group_mark(group: &Value, want: Want) -> Option<Mark> {
-    let Kind::Array(hooks) = &jsonc::field(group, HOOKS)?.kind else {
-        return None;
-    };
-    let marks: Option<Vec<Mark>> = hooks
+/// The marks of Toolcrab's hooks in `groups` (the items of `hooks.<event>`), also of one that shares
+/// its group with the user's.
+fn hook_marks(groups: &[Value], want: Want) -> Vec<Mark> {
+    groups
         .iter()
-        .map(|hook| mark(command_of(hook)?, HOOK_ARG, want))
-        .collect();
-    let marks = marks.filter(|marks| !marks.is_empty())?;
-    Some(joint(&marks))
+        .filter_map(|group| jsonc::field(group, HOOKS))
+        .flat_map(jsonc::items)
+        .filter_map(|hook| mark(command_of(hook)?, HOOK_ARG, want))
+        .collect()
 }
 
 /// The top-level object; `None` for a blank text.
@@ -168,7 +156,6 @@ fn parse(path: &Path, text: &str) -> Result<Option<Value>, FileError> {
     config_file::parse(AgentId::ClaudeCode, path, text)
 }
 
-/// The value at `keys`, when there.
 fn find<'a>(path: &Path, root: &'a Value, keys: &[&str]) -> Result<Option<&'a Value>, FileError> {
     Ok(match lookup(path, root, keys)? {
         Lookup::Found { object, index } => Some(&jsonc::members(object)[index].value),
@@ -215,10 +202,7 @@ pub fn status(path: &Path, text: Option<&str>, os: Os, cli: &str) -> Result<Foun
     });
     let mut marks = vec![line_mark];
     for event in EVENTS {
-        let ours: Vec<Mark> = groups(path, &root, event)?
-            .iter()
-            .filter_map(|group| group_mark(group, (&want_hook, &bare_hook)))
-            .collect();
+        let ours = hook_marks(groups(path, &root, event)?, (&want_hook, &bare_hook));
         marks.push(match ours.as_slice() {
             [] => None,
             [one] => Some(*one),
@@ -267,7 +251,7 @@ fn hooks_json(hook: &str) -> Json<'_> {
     )
 }
 
-/// What the bridge adds to Claude Code's settings, as a document: "Show what will change".
+/// What the bridge adds to Claude Code's settings, as a document.
 pub fn preview(os: Os, cli: &str) -> String {
     let (line, hook) = (
         command(os, cli, STATUS_LINE_ARG),
@@ -281,8 +265,8 @@ pub fn preview(os: Os, cli: &str) -> String {
 
 /// The settings at `path` (text `before`) with the bridge for `cli`: the status line set (only
 /// its `command` when it is an object that has one, so `padding` and the like stay), a group
-/// with the hook appended to each event's list, an older path of Toolcrab's replaced. `None`
-/// when it is all there.
+/// with the hook appended to each event's list, an older path of Toolcrab's replaced; a hook of the
+/// user's in the same group as Toolcrab's stays. `None` when it is all there.
 pub fn plan_install(
     path: &Path,
     before: Option<String>,
@@ -352,19 +336,15 @@ pub fn plan_install(
         Lookup::Found { .. } => {
             for event in EVENTS {
                 let root = reparse(&after)?;
-                let items = groups(path, &root, event)?;
-                let marks: Vec<Option<Mark>> = items
-                    .iter()
-                    .map(|group| group_mark(group, (&want_hook, &bare_hook)))
-                    .collect();
-                if marks.iter().flatten().copied().eq([Mark::Current]) {
+                let marks = hook_marks(groups(path, &root, event)?, (&want_hook, &bare_hook));
+                if marks == [Mark::Current] {
                     continue;
                 }
-                let mut kept: Vec<Json> = items
+                after = without_hooks(path, after, event, &|_| true)?;
+                let root = reparse(&after)?;
+                let mut kept: Vec<Json> = groups(path, &root, event)?
                     .iter()
-                    .zip(&marks)
-                    .filter(|(_, mark)| mark.is_none())
-                    .map(|(group, _)| Json::Raw(jsonc::source(&after, group)))
+                    .map(|group| Json::Raw(jsonc::source(&after, group)))
                     .collect();
                 kept.push(group_json(&want_hook));
                 let splices = match lookup(path, &root, &[HOOKS, event])? {
@@ -409,9 +389,13 @@ fn finish(
 
 /// The settings at `path` (text `before`) without the bridge, whatever its path, but for a
 /// command whose program (`None`: not read) `takes` refuses: Toolcrab's status line replaced by
-/// `kept` (the user's, byte for byte) or removed, Toolcrab's hook groups removed, an event list
-/// or the `hooks` object they leave empty removed too. A status line the user set after the
-/// install stays. `None` when nothing of the bridge goes.
+/// `kept` (the user's, byte for byte) or removed, Toolcrab's hooks removed from every event, a
+/// group, an event list or the `hooks` object they leave empty removed too. A hook of the user's
+/// stays, also one in the same group as Toolcrab's, and so does a status line the user set after the
+/// install. `None` when nothing of the bridge goes. [`FileError::Unsafe`] when a command to take
+/// stands where no hook belongs, so that it is never left without a word.
+///
+/// Decision record: `docs/adr/0135-uninstall-takes-the-whole-bridge.md`.
 pub fn plan_remove(
     path: &Path,
     before: Option<String>,
@@ -439,27 +423,16 @@ pub fn plan_remove(
     }
 
     let mut emptied = false;
-    for event in EVENTS {
+    for event in events_to_clear(path, &reparse(&after)?, takes)? {
+        after = without_hooks(path, after, &event, takes)?;
         let root = reparse(&after)?;
-        let items = groups(path, &root, event)?;
-        let theirs: Vec<Json> = items
-            .iter()
-            .filter(|group| !group_taken(group, takes))
-            .map(|group| Json::Raw(jsonc::source(&after, group)))
-            .collect();
-        if theirs.len() == items.len() {
-            continue;
-        }
-        let Lookup::Found { object, index } = lookup(path, &root, &[HOOKS, event])? else {
-            return Err(FileError::Unsafe(path.into()));
-        };
-        let splices = if theirs.is_empty() {
+        if let Lookup::Found { object, index } = lookup(path, &root, &[HOOKS, &event])?
+            && groups(path, &root, &event)?.is_empty()
+        {
             emptied = true;
-            jsonc::remove(&after, object, index)
-        } else {
-            jsonc::replace(&after, &root, object, index, &Json::Array(theirs))
-        };
-        after = checked_splice(path, &after, &splices)?;
+            let splices = jsonc::remove(&after, object, index);
+            after = checked_splice(path, &after, &splices)?;
+        }
     }
     if emptied {
         let root = reparse(&after)?;
@@ -471,11 +444,11 @@ pub fn plan_remove(
             after = checked_splice(path, &after, &splices)?;
         }
     }
+    if holds(path, &after, takes)? {
+        return Err(FileError::Unsafe(path.into()));
+    }
     if after == text {
         return Ok(None);
-    }
-    if left(path, &after, takes)? {
-        return Err(FileError::Unsafe(path.into()));
     }
     Ok(Some(Change {
         path: path.into(),
@@ -489,43 +462,106 @@ fn taken(line: &str, arg: &str, takes: &dyn Fn(Option<&str>) -> bool) -> bool {
     is_ours(line, arg) && takes(program(line, arg).as_deref())
 }
 
-/// Whether `group` is Toolcrab's hook group (`group_mark`) with every program taken.
-fn group_taken(group: &Value, takes: &dyn Fn(Option<&str>) -> bool) -> bool {
-    if group_mark(group, ("", "")).is_none() {
-        return false;
+/// `text` without the hooks of `event` that `takes` takes: a group that holds nothing else goes
+/// whole, any other keeps the rest of its bytes. An event list left empty stays.
+fn without_hooks(
+    path: &Path,
+    text: String,
+    event: &str,
+    takes: &dyn Fn(Option<&str>) -> bool,
+) -> Result<String, FileError> {
+    let goes = |hook: &Value| command_of(hook).is_some_and(|line| taken(line, HOOK_ARG, takes));
+    let mut after = text;
+    loop {
+        let root = parse(path, &after)?.ok_or(FileError::Unsafe(path.into()))?;
+        let groups = groups(path, &root, event)?;
+        let found = groups.iter().enumerate().find_map(|(at, group)| {
+            let list = jsonc::field(group, HOOKS)?;
+            let hooks = jsonc::items(list);
+            let hook = hooks.iter().position(goes)?;
+            Some((at, list, hook, hooks.iter().all(goes)))
+        });
+        let (array, index) = match found {
+            None => return Ok(after),
+            Some((_, list, hook, false)) => (list, hook),
+            Some((at, _, _, true)) => {
+                let list = find(path, &root, &[HOOKS, event])?;
+                (list.ok_or(FileError::Unsafe(path.into()))?, at)
+            }
+        };
+        let splices = jsonc::remove_item(&after, array, index);
+        after = checked_splice(path, &after, &splices)?;
     }
-    let Some(Kind::Array(hooks)) = jsonc::field(group, HOOKS).map(|hooks| &hooks.kind) else {
-        return false;
-    };
-    hooks
-        .iter()
-        .all(|hook| command_of(hook).is_some_and(|line| taken(line, HOOK_ARG, takes)))
 }
 
-/// Whether `text` still holds a status line or hook group that `plan_remove` takes.
-fn left(path: &Path, text: &str, takes: &dyn Fn(Option<&str>) -> bool) -> Result<bool, FileError> {
+/// The events of `root`'s hooks with a command that `takes` takes: those of [`EVENTS`] and any other
+/// the user copied Toolcrab's hook to. An error when the list of one of [`EVENTS`] is no list.
+fn events_to_clear(
+    path: &Path,
+    root: &Value,
+    takes: &dyn Fn(Option<&str>) -> bool,
+) -> Result<Vec<String>, FileError> {
+    for event in EVENTS {
+        groups(path, root, event)?;
+    }
+    let Some(hooks) = find(path, root, &[HOOKS])? else {
+        return Ok(Vec::new());
+    };
+    Ok(jsonc::members(hooks)
+        .iter()
+        .filter(|member| {
+            commands(&member.value)
+                .iter()
+                .any(|line| taken(line, HOOK_ARG, takes))
+        })
+        .map(|member| member.key.clone())
+        .collect())
+}
+
+/// Every `command` string in `value`, at any depth and also of a repeated key.
+fn commands(value: &Value) -> Vec<&str> {
+    let mut lines = Vec::new();
+    for member in jsonc::members(value) {
+        match &member.value.kind {
+            Kind::String(text) if member.key == COMMAND => lines.push(text.as_str()),
+            _ => lines.extend(commands(&member.value)),
+        }
+    }
+    lines.extend(jsonc::items(value).iter().flat_map(commands));
+    lines
+}
+
+/// Whether the status line in `root` is Toolcrab's and `takes` takes its program.
+fn line_taken(
+    path: &Path,
+    root: &Value,
+    takes: &dyn Fn(Option<&str>) -> bool,
+) -> Result<bool, FileError> {
+    Ok(find(path, root, &[STATUS_LINE])?
+        .and_then(command_of)
+        .is_some_and(|line| taken(line, STATUS_LINE_ARG, takes)))
+}
+
+/// Whether `text` holds a command of Toolcrab's that `takes` takes, wherever it stands under
+/// `statusLine` or `hooks`.
+pub(crate) fn holds(
+    path: &Path,
+    text: &str,
+    takes: &dyn Fn(Option<&str>) -> bool,
+) -> Result<bool, FileError> {
     let Some(root) = parse(path, text)? else {
         return Ok(false);
     };
-    if find(path, &root, &[STATUS_LINE])?
-        .and_then(command_of)
-        .is_some_and(|line| taken(line, STATUS_LINE_ARG, takes))
-    {
-        return Ok(true);
-    }
-    for event in EVENTS {
-        if groups(path, &root, event)?
+    let line = find(path, &root, &[STATUS_LINE])?.is_some_and(|value| {
+        commands(value)
             .iter()
-            .any(|group| group_taken(group, takes))
-        {
-            return Ok(true);
-        }
-    }
-    Ok(false)
+            .any(|line| taken(line, STATUS_LINE_ARG, takes))
+    });
+    Ok(line || !events_to_clear(path, &root, takes)?.is_empty())
 }
 
 /// The program of Toolcrab's command `line` of `arg`: the last shell word before ` arg`, in the
-/// forms `command` and `bare_command` write. `None` when the words do not parse.
+/// forms [`command`] and [`bare_command`] write. `None` when the words do not parse.
 fn program(line: &str, arg: &str) -> Option<String> {
     let head = line.strip_suffix(arg)?;
     let mut words = Vec::new();
@@ -564,27 +600,50 @@ fn program(line: &str, arg: &str) -> Option<String> {
     words.pop()
 }
 
-/// The text of `SAVED_FILE` keeping `previous` (the status line's JSON text; `None`: none).
+/// The text of [`SAVED_FILE`] keeping `previous` (the status line's JSON text; `None`: none).
 pub fn saved_text(previous: Option<&str>) -> String {
     serde_json::json!({ "previous": previous }).to_string()
 }
 
-/// The status line kept in `SAVED_FILE`'s `text`.
-pub fn saved_previous(text: &str) -> Option<String> {
-    let saved: serde_json::Value = serde_json::from_str(text).ok()?;
-    Some(saved.get("previous")?.as_str()?.to_string())
+/// The status line's JSON text kept in `text`, [`SAVED_FILE`]'s at `path`; `None` when it says
+/// there was none. An error for any text [`saved_text`] does not write for a JSON status line.
+pub fn saved_previous(path: &Path, text: &str) -> Result<Option<String>, FileError> {
+    serde_json::from_str::<Saved>(text)
+        .map(|saved| saved.previous)
+        .map_err(|error| FileError::Syntax {
+            path: path.into(),
+            line: error.line(),
+            column: error.column(),
+        })
 }
 
-/// The command of the status line kept in `SAVED_FILE`'s `text`: what the bridge runs.
+/// The content of [`SAVED_FILE`].
+#[derive(Deserialize)]
+struct Saved {
+    #[serde(deserialize_with = "status_line_text")]
+    previous: Option<String>,
+}
+
+/// A JSON text that [`jsonc`] can read, or null.
+fn status_line_text<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<String>, D::Error> {
+    let line = Option::<String>::deserialize(deserializer)?;
+    match &line {
+        Some(line) if jsonc::parse(line).is_err() => Err(D::Error::custom("not a JSON text")),
+        _ => Ok(line),
+    }
+}
+
+/// The command of the status line kept in [`SAVED_FILE`]'s `text`: what the bridge runs.
 pub fn saved_command(text: &str) -> Option<String> {
-    let previous = saved_previous(text)?;
+    let previous = saved_previous(Path::new(SAVED_FILE), text).ok()??;
     let value = jsonc::parse(&previous).ok()?;
     command_of(&value)
         .filter(|line| !line.trim().is_empty() && !is_ours(line, STATUS_LINE_ARG))
         .map(str::to_string)
 }
 
-/// The settings file and its text.
 fn read(os: Os, system: &dyn System) -> Result<(PathBuf, Option<String>), FileError> {
     let path = settings_file(os, system).ok_or(FileError::NoPath)?;
     let text = config_file::read(system, &path)?;
@@ -606,29 +665,123 @@ pub fn install(os: Os, system: &dyn System, cli: &str, saved: &Path) -> Result<(
     if let Some(keep) = &plan.keep {
         system
             .write_backup(saved, saved_text(keep.as_deref()).as_bytes())
-            .map_err(|error: io::Error| FileError::Unwritable {
-                path: saved.into(),
-                reason: error.to_string(),
-            })?;
+            .map_err(|error| FileError::not_written(saved, error))?;
     }
     config_file::apply(system, &plan.change)
 }
 
+/// What a removal does when the user's status line kept in [`SAVED_FILE`] is needed but cannot be
+/// read.
+///
+/// Decision record: `docs/adr/0135-uninstall-takes-the-whole-bridge.md`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Unreadable {
+    /// Changes nothing and fails with an error that names the file: the program stays, and a later
+    /// removal can put the line back.
+    Refuse,
+    /// Removes the status line without a successor, and leaves the file as it is: the program goes,
+    /// and nothing could repair it later.
+    Drop,
+}
+
+/// What [`remove_with`] did to Claude Code's settings.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Removed {
+    pub line: Line,
+    /// Hooks of Toolcrab's were taken out.
+    pub hooks: bool,
+    /// A status line or hooks of another copy of Toolcrab, which the owner does not take, stay.
+    pub other_copy: bool,
+}
+
+impl Removed {
+    /// There was nothing of the bridge.
+    pub const NOTHING: Self = Self {
+        line: Line::NotThere,
+        hooks: false,
+        other_copy: false,
+    };
+}
+
+/// What became of Toolcrab's status line.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Line {
+    /// There was none to take.
+    NotThere,
+    /// Replaced by the user's own.
+    PutBack,
+    /// Removed; the user had none before.
+    Removed,
+    /// Removed; the user's own could not be read. `why` names the file that keeps it, which is
+    /// still there.
+    Dropped { kept: PathBuf, why: FileError },
+}
+
 /// Removes the bridge (the commands `owner` takes), putting back the status line kept in
-/// `saved`. Blocking.
+/// `saved` (none when that file does not exist). When the kept line is needed but `saved` cannot be
+/// read or is broken, nothing is changed and the error names `saved`. Blocking.
+///
+/// Decision record: `docs/adr/0129-status-line-put-back-or-left.md`.
 pub fn remove(os: Os, system: &dyn System, saved: &Path, owner: Owner) -> Result<(), FileError> {
+    remove_with(os, system, saved, owner, Unreadable::Refuse).map(drop)
+}
+
+/// [`remove`], with `unreadable` for a kept line that cannot be read, and telling what it did.
+/// After an error nothing is changed. Blocking.
+pub fn remove_with(
+    os: Os,
+    system: &dyn System,
+    saved: &Path,
+    owner: Owner,
+    unreadable: Unreadable,
+) -> Result<Removed, FileError> {
     let (path, before) = read(os, system)?;
-    let kept = system
-        .read_file(saved)
-        .ok()
-        .flatten()
-        .and_then(|bytes| String::from_utf8(bytes).ok())
-        .and_then(|text| saved_previous(&text));
     let takes = |program: Option<&str>| owner.takes(os, system, program);
-    match plan_remove(&path, before, kept.as_deref(), &takes)? {
-        Some(change) => config_file::apply(system, &change),
-        None => Ok(()),
+    let root = match before.as_deref() {
+        Some(text) => parse(&path, text)?,
+        None => None,
+    };
+    let Some(root) = root else {
+        return Ok(Removed::NOTHING);
+    };
+    let hooks = !events_to_clear(&path, &root, &takes)?.is_empty();
+    let (kept, line) = if line_taken(&path, &root, &takes)? {
+        match (kept_line(system, saved), unreadable) {
+            (Ok(Some(kept)), _) => (Some(kept), Line::PutBack),
+            (Ok(None), _) => (None, Line::Removed),
+            (Err(why), Unreadable::Refuse) => return Err(why),
+            (Err(why), Unreadable::Drop) => {
+                let kept = saved.into();
+                (None, Line::Dropped { kept, why })
+            }
+        }
+    } else {
+        (None, Line::NotThere)
+    };
+    let change = plan_remove(&path, before.clone(), kept.as_deref(), &takes)?;
+    let after = match &change {
+        Some(change) => Some(&change.after),
+        None => before.as_ref(),
+    };
+    let other_copy = match after {
+        Some(after) => holds(&path, after, &|_| true)?,
+        None => false,
+    };
+    if let Some(change) = &change {
+        config_file::apply(system, change)?;
     }
+    Ok(Removed {
+        line,
+        hooks,
+        other_copy,
+    })
+}
+
+/// The user's status line kept in the file `saved`; `None` when there was none.
+pub(crate) fn kept_line(system: &dyn System, saved: &Path) -> Result<Option<String>, FileError> {
+    let text = config_file::read(system, saved)?;
+    let line = text.map(|text| saved_previous(saved, &text)).transpose()?;
+    Ok(line.flatten())
 }
 
 #[cfg(test)]

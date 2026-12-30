@@ -1,7 +1,7 @@
 //! The monitor section (popover and island) as cards with a history graph each, in one or two
 //! columns by the section's measured width, and the quick-strip indicators (gpui +
 //! gpui-component). Every view that is drawn renews the sampler's lease, so the sampler runs
-//! exactly while something shows its numbers; each new snapshot redraws the views.
+//! while something shows its numbers; each new snapshot redraws the views.
 
 pub mod contract;
 pub mod logic;
@@ -16,6 +16,7 @@ use gpui::{
     Subscription, Window, canvas, div, fill, point, px, relative, size,
 };
 use gpui_component::{ActiveTheme, h_flex, v_flex};
+use toolcrab_ui::clicks::OnFirstClick as _;
 use toolcrab_ui::sortable::Sortable;
 use toolcrab_ui::{Lucide, QuickItem, Section, t, tokens};
 
@@ -135,7 +136,7 @@ pub struct MonitorSection {
     model: Entity<MonitorModel>,
     toggle_wide: ToggleWide,
     reorder: ReorderCards,
-    /// One per card (in `CardId::ALL` order), so ⌥⇧ + arrows can move a focused card.
+    /// One per card (in [`CardId::ALL`] order), so ⌥⇧ + arrows can move a focused card.
     focus: Vec<FocusHandle>,
     /// The section's width at the last paint.
     width: Rc<Cell<f32>>,
@@ -254,7 +255,8 @@ impl MonitorSection {
                 },
             )
             .tab_stop(true)
-            .on_click(move |_, _, cx| toggle(id, !full, cx))
+            .debug_selector(move || format!("monitor-wide-{}", id.name()))
+            .on_first_click(move |_, _, cx| toggle(id, !full, cx))
         });
         let header = h_flex()
             .h(px(CARD_HEADER))
@@ -335,9 +337,7 @@ impl Render for MonitorSection {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let handle = self.model.read(cx).handle().clone();
         let shared = handle.shared();
-        // Drawn means watched: keep the sampler going.
         shared.keep_sampling();
-        // The real width, measured at paint; a change draws the layout again next frame.
         let width = self.width.clone();
         let measure = canvas(
             move |bounds, window, _| {
@@ -499,7 +499,6 @@ impl Render for CardWidget {
     }
 }
 
-/// A card's metric before the first snapshot.
 fn metric_of(id: CardId) -> Metric {
     match id {
         CardId::Cpu => Metric::Cpu,
@@ -575,5 +574,66 @@ impl Render for QuickIndicator {
             .font_family(cx.theme().mono_font_family.clone())
             .when_some(color, |this, color| this.text_color(color))
             .child(toolcrab_ui::quick_indicator(icon, text))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::{
+        MouseButton, MouseDownEvent, MouseUpEvent, Pixels, Point, TestAppContext, VisualTestContext,
+    };
+
+    use super::*;
+
+    /// The press and the release number `click_count` of a row of clicks, at `position`.
+    fn click_at(position: Point<Pixels>, click_count: usize, cx: &mut VisualTestContext) {
+        cx.simulate_event(MouseDownEvent {
+            button: MouseButton::Left,
+            position,
+            click_count,
+            ..Default::default()
+        });
+        cx.simulate_event(MouseUpEvent {
+            button: MouseButton::Left,
+            position,
+            click_count,
+            ..Default::default()
+        });
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn a_double_click_on_a_cards_width_changes_one_card(cx: &mut TestAppContext) {
+        let (shared, _source) = crate::service::tests::shared();
+        shared.set_layout(CardId::ALL.to_vec(), vec![CardId::Cpu]);
+        shared.sample_now().unwrap();
+        let model = cx.update(|cx| {
+            gpui_component::init(cx);
+            let handle = MonitorHandle {
+                shared: shared.clone(),
+            };
+            MonitorModel::new(handle, cx)
+        });
+        let layout = shared.clone();
+        let toggle: ToggleWide = Rc::new(move |id, full, cx| {
+            let (order, mut wide) = layout.layout();
+            wide.retain(|card| *card != id);
+            wide.extend(full.then_some(id));
+            layout.set_layout(order, wide);
+            cx.refresh_windows();
+        });
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            MonitorSection::new(model, toggle, Rc::new(|_, _| {}), ISLAND_WIDTH, window, cx)
+        });
+        cx.run_until_parked();
+        let position = cx.debug_bounds("monitor-wide-cpu").unwrap().center();
+        for click_count in [1, 2, 3] {
+            click_at(position, click_count, cx);
+            assert_eq!(shared.layout().1, [], "{click_count}");
+            let next = cx.debug_bounds("monitor-wide-memory").unwrap();
+            assert!(next.contains(&position), "the next card's button");
+        }
+        click_at(position, 1, cx);
+        assert_eq!(shared.layout().1, [CardId::Memory]);
     }
 }

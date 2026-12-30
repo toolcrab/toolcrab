@@ -1,20 +1,19 @@
-//! Sound through the Core Audio APIs: the endpoints from `IMMDeviceEnumerator`, volume, mute
-//! and balance from `IAudioEndpointVolume`, the processes and per-app volume from each render
+//! Sound through the Core Audio APIs: the endpoints from `IMMDeviceEnumerator`, volume, mute and
+//! balance from `IAudioEndpointVolume`, the processes and per-app volume from each render
 //! endpoint's sessions (`ISimpleAudioVolume`, `IChannelAudioVolume`), levels from
-//! `IAudioMeterInformation` (the microphone's from a capture stream, run only while asked for),
-//! the default device through the undocumented `IPolicyConfig`, and an app's own output device
-//! through the undocumented `IAudioPolicyConfig` (listed by exe path in the same ledger as the
-//! volumes and given back the same way). One worker thread in the multithreaded apartment owns
-//! every COM object; the `AudioSource` methods send it jobs and wait for the answer, and the
-//! change callbacks (on COM threads) only send it a token. Every session volume changed is listed
-//! with what it had (`session_model::Ledger`), in a file while the list is not empty, and given
-//! back when its tap ends, unless the user changed it since: that change is kept
-//! (`session_model::kept_write` says when). An app above 100 % also has it back while it plays
-//! nothing, its boost running or stopped for that (`session_model::LastPlayed`), as Windows keeps
-//! that for the app's next run. What a crash or an app closed mid-sound left is given back, or
-//! kept where changed since, when the app plays again while Toolcrab runs (`give_back_at_start`
-//! starts the worker for it). A volume above 100 % and an equalizer play through `audio_boost`.
-//! Nothing runs in a test build. The rules live in `audio_model` and `session_model`.
+//! `IAudioMeterInformation` (the microphone's from a capture stream, run only while asked for), the
+//! default device through the undocumented `IPolicyConfig`, and an app's own output device through
+//! the undocumented `IAudioPolicyConfig` (listed by exe path in the same ledger as the volumes and
+//! given back the same way). One worker thread in the multithreaded apartment owns every COM
+//! object; the [`AudioSource`] methods send it jobs and wait for the answer, and the change
+//! callbacks (on COM threads) send it a token. Every session volume changed is listed with what it
+//! had ([`Ledger`]), in a file while the list is not empty, and given back when its tap ends,
+//! unless the user changed it since: that change is kept ([`sessions::kept_write`] says when). An
+//! app above 100 % also has it back while it plays nothing, its boost running or stopped for that
+//! ([`LastPlayed`]), as Windows keeps that for the app's next run. What a crash or an app closed
+//! mid-sound left is given back, or kept where changed since, when the app plays again while
+//! Toolcrab runs. A volume above 100 % and an equalizer play through [`audio_boost`]. Nothing runs
+//! in a test build. The rules live in [`super::audio_model`] and [`super::session_model`].
 
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
@@ -26,7 +25,9 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use ::windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
-use ::windows::Win32::Foundation::{E_ACCESSDENIED, E_NOINTERFACE, HMODULE, PROPERTYKEY};
+use ::windows::Win32::Foundation::{
+    E_ACCESSDENIED, E_NOINTERFACE, ERROR_NOT_FOUND, HMODULE, PROPERTYKEY,
+};
 use ::windows::Win32::Media::Audio::Endpoints::{
     IAudioEndpointVolume, IAudioEndpointVolumeCallback, IAudioEndpointVolumeCallback_Impl,
     IAudioMeterInformation,
@@ -68,11 +69,12 @@ use super::session_model::{
     Lowering, Original, Playing, Restored, Written,
 };
 use crate::audio::{
-    AudioProcess, AudioSide, AudioSnapshot, AudioSource, AudioWatch, BoostProblem, OnAudioUpdate,
-    TapError, TapGain, TapMeter, VolumeTap, peak_of,
+    AudioProcess, AudioSide, AudioSnapshot, AudioSource, AudioWatch, BoostProblem, ControlState,
+    DefaultDevice, DeviceControl, OnAudioUpdate, TapError, TapGain, TapMeter, VolumeTap,
+    control_of, device_there, find_step, output_there, peak_of,
 };
 use crate::equalizer::EqCurve;
-use crate::{Capability, Support, Unsupported};
+use crate::{Capability, Support, Unsupported, VolumesBack};
 
 /// How long a caller waits for the worker's answer.
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(5);
@@ -102,11 +104,10 @@ const METER_AFTER_VOLUME: bool = false;
 /// process starts a session: while a boost runs, the worker reads the sessions at once rather
 /// than after the wait for more notifications.
 static PROMPT: AtomicBool = AtomicBool::new(false);
-/// The pids of the volume taps' apps, for the session callbacks.
+/// The pids of the volume taps' apps.
 static TAPPED: audio_boost::PidSet = audio_boost::PidSet::new();
-/// Set by a session callback when a tapped app starts a session (it plays at its own volume
-/// until a tap holds it): the worker reads the sessions at once. At most one read per new
-/// session of a tapped app, as several merge into one flag.
+/// Set by a session callback when a tapped app starts a session (it plays at its own volume until a
+/// tap holds it): the worker reads the sessions at once.
 static NEW_TAPPED: AtomicBool = AtomicBool::new(false);
 
 /// The output, the input, the mixer and the levels: always there, but never in a test build
@@ -137,8 +138,8 @@ pub(crate) fn build_number() -> Option<u32> {
     .ok()
 }
 
-/// The `Value`s of the microphone switches in Privacy & security that apply to a desktop app:
-/// for the device, for the user, for desktop apps (`settings::microphone` reads them).
+/// The `Value`s of the microphone switches in Privacy & security that apply to a desktop app: for
+/// the device, for the user, for desktop apps.
 pub(crate) fn microphone_consent() -> [Option<String>; 3] {
     const STORE: &str =
         r"Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore";
@@ -192,20 +193,33 @@ pub(crate) fn source() -> Result<Box<dyn AudioSource>> {
     Ok(Box::new(WindowsAudioSource))
 }
 
-/// Starts the worker when an earlier run left changed app volumes, so they are given back
-/// without anything asking for the sound.
-pub(crate) fn give_back_at_start() {
-    // Off the caller's thread: starting COM and the device list takes a moment.
-    let _ = thread::Builder::new()
-        .name("toolcrab-audio-start".into())
-        .spawn(|| {
-            if usable()
-                && ledger_file().is_some_and(|path| path.exists())
-                && let Err(error) = worker()
-            {
-                log::error!("cannot give back the changed app volumes: {error:#}");
-            }
-        });
+/// Whether changed sessions are listed.
+pub(crate) fn volumes_left() -> bool {
+    ledger_file().is_some_and(|path| path.exists())
+}
+
+/// Starts the worker when an earlier run left changed app volumes, whose first look gives them back
+/// to the apps with an open session, and tells which apps no tap holds are still listed after it.
+///
+/// Decision record: `docs/adr/0024-windows-audio-read-before-write.md`.
+pub(crate) fn give_back_at_start() -> Result<VolumesBack> {
+    let Some(file) = ledger_file().filter(|file| file.exists()) else {
+        return Ok(VolumesBack::NothingLeft);
+    };
+    let text = std::fs::read_to_string(file).context("cannot read the changed app volumes")?;
+    if Ledger::decode(&text).is_empty() {
+        return Ok(VolumesBack::NothingLeft);
+    }
+    if !usable() {
+        return Err(Unsupported("audio").into());
+    }
+    ask(|state| {
+        let waiting = state.ledger.waiting(
+            |session| !state.holds_app(session),
+            |exe| !state.routes.contains_key(exe),
+        );
+        Ok(VolumesBack::except(waiting))
+    })
 }
 
 /// Where the changed sessions are listed.
@@ -215,35 +229,45 @@ fn ledger_file() -> Option<PathBuf> {
         .map(|dirs| dirs.state.join("audio").join("changed-sessions.json"))
 }
 
-/// The mute of the default device of `side`; `None` without a device or a mute control.
-pub(crate) fn current_mute(side: AudioSide) -> Option<bool> {
+/// The mute of the default device of `side`; absent in a test build, which never asks Windows.
+pub(crate) fn current_mute(side: AudioSide) -> ControlState<bool> {
     if !usable() {
-        return None;
+        return ControlState::Absent;
     }
-    ask(move |state| state.default_volume(side).map(|volume| mute_of(&volume)))
-        .ok()
-        .flatten()
+    mute_answered(ask(move |state| {
+        let found = found_device(side, state.default_endpoint(side));
+        Ok(control_of(&found, |device| {
+            let muted = endpoint_volume(device).and_then(|volume| mute_of(&volume));
+            control_in(DeviceControl::Mute, muted)
+        }))
+    }))
 }
 
-// Undocumented (Windows 7 and later; as EarTrumpet and SoundSwitch use it): the class and the
-// interface ids, and the vtable order after `IUnknown`.
+/// The mute the worker `answered` with; a failure, with its cause logged, when it gave no answer.
+fn mute_answered(answered: Result<ControlState<bool>>) -> ControlState<bool> {
+    answered.unwrap_or_else(|error| {
+        log::warn!("no answer from the audio thread: {error:#}");
+        ControlState::Failed(unanswered(&error))
+    })
+}
+
+/// Decision record: `docs/adr/0027-windows-undocumented-audio-policy.md`.
 const POLICY_CONFIG_CLIENT: GUID = GUID::from_u128(0x870af99c_171d_4f9e_af0d_e63df40c2bc9);
 const POLICY_CONFIG: GUID = GUID::from_u128(0xf8679f50_850a_41cf_9c72_430f290290c8);
 /// GetMixFormat, GetDeviceFormat, ResetDeviceFormat, SetDeviceFormat, GetProcessingPeriod,
 /// SetProcessingPeriod, GetShareMode, SetShareMode, GetPropertyValue, SetPropertyValue.
 const SLOTS_BEFORE_SET_DEFAULT: usize = 10;
-/// The `IUnknown` slots before them.
+/// The `IUnknown` slots before those of [`SLOTS_BEFORE_SET_DEFAULT`].
 const UNKNOWN_SLOTS: usize = 3;
 /// How long the default read back may take to show a choice every call accepted before the
-/// interface is taken as not working (well within `ANSWER_TIMEOUT`).
+/// interface is taken as not working (well within [`ANSWER_TIMEOUT`]).
 const CHOICE_SHOWS_WITHIN: Duration = Duration::from_secs(2);
 const ROLES: [ERole; 3] = [eConsole, eMultimedia, eCommunications];
 
 type SetDefaultEndpoint = unsafe extern "system" fn(*mut c_void, PCWSTR, ERole) -> HRESULT;
 
-/// Choosing the default device (both pickers): where the audio is and `IPolicyConfig` checks
-/// out (`policy_check`); withdrawn for the run when the interface itself fails
-/// (`State::set_default`).
+/// Choosing the default device (both pickers): where the audio is and `IPolicyConfig` checks out;
+/// withdrawn for the run when the interface itself fails ([`State::set_default`]).
 pub(crate) fn choice_support() -> Support {
     if support().usable() && policy_check() == PolicyCheck::Works {
         Support::Available
@@ -360,9 +384,9 @@ fn set_default_endpoint(id: &str) -> Result<Vec<i32>, PolicyCheck> {
         .collect())
 }
 
-// Undocumented (Windows 10 1803 and later; as EarTrumpet uses it): an app's own output device,
-// which Windows keeps per exe path across runs.
 /// The runtime class whose activation factory is the interface.
+///
+/// Decision record: `docs/adr/0027-windows-undocumented-audio-policy.md`.
 const APP_POLICY_CLASS: &str = "Windows.Media.Internal.AudioPolicyConfig";
 /// The interface id of Windows 10 21H2 and later.
 const APP_POLICY_21H2: GUID = GUID::from_u128(0xab3d4648_e242_459f_b02f_541c70306324);
@@ -392,9 +416,8 @@ type SetPersisted =
 type GetPersisted =
     unsafe extern "system" fn(*mut c_void, u32, EDataFlow, ERole, *mut *mut c_void) -> HRESULT;
 
-/// Playing one app on another output device: where the audio is and `IAudioPolicyConfig`
-/// checks out (`app_policy_check`); withdrawn for the run when the interface itself fails
-/// (`State::route`).
+/// Playing one app on another output device: where the audio is and `IAudioPolicyConfig` checks
+/// out; withdrawn for the run when the interface itself fails ([`State::route`]).
 pub(crate) fn app_output_support() -> Support {
     if support().usable() && app_policy_check().works() {
         Support::Available
@@ -403,7 +426,7 @@ pub(crate) fn app_output_support() -> Support {
     }
 }
 
-/// What `IAudioPolicyConfig` looks like on this system (see `policy_report`).
+/// What `IAudioPolicyConfig` looks like on this system (see [`policy_report`]).
 pub(crate) fn app_policy_report() -> Option<AppPolicyCheck> {
     support().usable().then(app_policy_check)
 }
@@ -477,8 +500,8 @@ impl AppPolicy {
         Err(failed)
     }
 
-    /// Sets process `pid`'s own render device per role (`devices` in `APP_ROLES` order, as
-    /// `render_endpoint_path` gives it; "" is the system default); each call's HRESULT.
+    /// Sets process `pid`'s own render device per role (`devices` in [`APP_ROLES`] order, as
+    /// [`model::render_endpoint_path`] gives it; "" is the system default); each call's HRESULT.
     fn set(&self, pid: u32, devices: &AppDevice) -> Vec<i32> {
         APP_ROLES
             .iter()
@@ -557,7 +580,44 @@ fn worker() -> Result<&'static mpsc::Sender<Message>> {
     WORKER
         .get_or_init(start_worker)
         .as_ref()
-        .map_err(|error| anyhow!("{error}"))
+        .map_err(|error| NoAnswer::NotRunning(error.clone()).into())
+}
+
+/// Why the worker did not answer a job.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum NoAnswer {
+    /// It could not start or has ended, and is never started again in this run.
+    NotRunning(String),
+    /// It is still busy.
+    Late,
+}
+
+impl NoAnswer {
+    fn ended() -> Self {
+        Self::NotRunning("the audio thread has ended".into())
+    }
+}
+
+impl std::fmt::Display for NoAnswer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NotRunning(why) => f.write_str(why),
+            Self::Late => f.write_str("the audio system did not answer in time"),
+        }
+    }
+}
+
+impl std::error::Error for NoAnswer {}
+
+/// Why a tap does not start or a mute is not known when the worker gave no answer for it.
+fn unanswered(error: &anyhow::Error) -> TapError {
+    match error.downcast_ref::<NoAnswer>() {
+        Some(NoAnswer::NotRunning(_)) => TapError::NoAudioThread,
+        Some(NoAnswer::Late) | None => TapError::Failed {
+            step: "reach the audio thread",
+            status: 0,
+        },
+    }
 }
 
 fn start_worker() -> Result<mpsc::Sender<Message>, String> {
@@ -580,7 +640,7 @@ fn start_worker() -> Result<mpsc::Sender<Message>, String> {
             match enumerator {
                 Ok(enumerator) => {
                     let _ = ready.send(Ok(()));
-                    run(State::new(enumerator, events), &messages);
+                    run(State::new(enumerator, events, ledger_file()), &messages);
                 }
                 Err(error) => {
                     let _ = ready.send(Err(format!("the audio devices cannot be read: {error}")));
@@ -600,14 +660,13 @@ fn ask<T: Send + 'static>(job: impl FnOnce(&mut State) -> Result<T> + Send + 'st
     ask_or_undo(job, |_, _| {})
 }
 
-/// Like `ask`; when the caller stopped waiting before the answer was handed over, the worker
+/// Like [`ask`]; when the caller stopped waiting before the answer was handed over, the worker
 /// passes what `job` made to `undo` instead, so nothing is left without an owner.
 fn ask_or_undo<T: Send + 'static>(
     job: impl FnOnce(&mut State) -> Result<T> + Send + 'static,
     undo: impl FnOnce(&mut State, T) + Send + 'static,
 ) -> Result<T> {
     let (reply, answer) = mpsc::channel();
-    // Set by the first of: the worker handing the answer over, the caller giving up.
     let settled = Arc::new(AtomicBool::new(false));
     let worker_settled = settled.clone();
     worker()?
@@ -621,18 +680,28 @@ fn ask_or_undo<T: Send + 'static>(
                 let _ = reply.send(result);
             }
         })))
-        .map_err(|_| anyhow!("the audio thread has ended"))?;
-    match answer.recv_timeout(ANSWER_TIMEOUT) {
+        .map_err(|_| NoAnswer::ended())?;
+    wait_for_answer(&answer, &settled, ANSWER_TIMEOUT)
+}
+
+/// The worker's answer to a job; the first side to set `settled` decides whether it still counts.
+/// A dropped sender means that the worker ended with the job.
+fn wait_for_answer<T>(
+    answer: &mpsc::Receiver<Result<T>>,
+    settled: &AtomicBool,
+    limit: Duration,
+) -> Result<T> {
+    match answer.recv_timeout(limit) {
         Ok(result) => result,
-        // The worker settled first: its answer is on the way.
-        Err(_) if settled.swap(true, Ordering::SeqCst) => answer
-            .recv()
-            .map_err(|_| anyhow!("the audio thread has ended"))?,
-        Err(_) => bail!("the audio system did not answer in time"),
+        Err(mpsc::RecvTimeoutError::Disconnected) => Err(NoAnswer::ended().into()),
+        Err(mpsc::RecvTimeoutError::Timeout) if settled.swap(true, Ordering::SeqCst) => {
+            answer.recv().map_err(|_| NoAnswer::ended())?
+        }
+        Err(mpsc::RecvTimeoutError::Timeout) => Err(NoAnswer::Late.into()),
     }
 }
 
-/// Like `ask`, for a job that answers with a `TapError` and starts a tap, meter or level; one
+/// Like [`ask`], for a job that answers with a [`TapError`] and starts a tap, meter or level; one
 /// the caller no longer waits for is ended at once.
 fn ask_tap(
     job: impl FnOnce(&mut State) -> Result<(u64, Arc<TapMeter>), TapError> + Send + 'static,
@@ -645,21 +714,20 @@ fn ask_tap(
             }
         },
     )
-    .unwrap_or(Err(TapError::Failed {
-        step: "reach the audio thread",
-        status: 0,
-    }))
+    .unwrap_or_else(|error| {
+        log::warn!("no answer from the audio thread: {error:#}");
+        Err(unanswered(&error))
+    })
 }
 
+/// Decision record: `docs/adr/0023-windows-audio-hush.md`.
 fn run(mut state: State, messages: &mpsc::Receiver<Message>) {
     state.refresh();
-    // The first and the last notification of the burst not handled yet.
     let mut burst: Option<(Instant, Instant)> = None;
     let mut next_poll = Instant::now() + POLL;
     let mut next_tick = Instant::now();
     loop {
         state.give_back_due_routes(Instant::now());
-        // A listed session is given back when its app plays again, also with no tap running.
         let watched =
             !state.watchers.is_empty() || !state.holds.is_empty() || !state.ledger.is_empty();
         let ticking = !state.holds.is_empty() || !state.levels.is_empty();
@@ -689,7 +757,6 @@ fn run(mut state: State, messages: &mpsc::Receiver<Message>) {
             Ok(Message::Job(job)) => job(&mut state),
             Ok(Message::Changed) => {
                 let now = Instant::now();
-                // A hush keeps its app's copy silent until the next refresh.
                 let prompt = PROMPT.swap(false, Ordering::SeqCst);
                 let tapped = NEW_TAPPED.swap(false, Ordering::SeqCst);
                 if tapped
@@ -742,13 +809,14 @@ struct Session {
     /// The volumes the app starts with next time, as far as Toolcrab knows.
     left: RefCell<LeftWith>,
     /// What a tap last wrote on it, where a later change from outside is the app's own
-    /// (`session_model::kept_write`).
+    /// ([`sessions::kept_write`]).
     written: RefCell<Option<Written>>,
-    /// The master volume it holds and since when, noted by `observe`.
+    /// The master volume it holds and since when.
     level: Cell<HeldLevel>,
 }
 
 impl Session {
+    /// Decision record: `docs/adr/0023-windows-audio-hush.md`.
     fn new(
         control: IAudioSessionControl,
         endpoint: &str,
@@ -763,7 +831,6 @@ impl Session {
             )
         };
         let simple = control.cast::<ISimpleAudioVolume>().ok()?;
-        // A boosted app's new session hushes when it starts playing, before the worker holds it.
         let boosted = Arc::new(AtomicBool::new(audio_boost::is_boosted(pid)));
         let callback: IAudioSessionEvents = SessionEvents {
             events: events.clone(),
@@ -809,7 +876,6 @@ impl Session {
         volume
     }
 
-    /// The session's volumes now.
     fn read(&self) -> Option<Original> {
         let volume = self.observe()?;
         Some(Original {
@@ -865,7 +931,7 @@ impl Session {
         unsafe { self.control.GetState() }.map_or(true, |state| state.0 == model::SESSION_EXPIRED)
     }
 
-    /// Whether setting it to `volumes` changes nothing, as far as known (`LeftWith::stays`).
+    /// Whether setting it to `volumes` changes nothing, as far as known ([`LeftWith::stays`]).
     fn stays(&self, volumes: &Original) -> bool {
         self.left.borrow().stays(volumes.volume, &volumes.channels)
     }
@@ -882,9 +948,9 @@ impl Session {
         }
     }
 
-    /// Writes `write`, or gives `original` back when it is `None`, as `session_write` says for a
-    /// tap (`relative` or not) that goes on; `idle`: no session of its app plays. `must_write`:
-    /// also where the session has them already.
+    /// Writes `write`, or gives `original` back when it is `None`, as [`sessions::session_write`]
+    /// says for a tap (`relative` or not) that goes on; `idle`: no session of its app plays.
+    /// `must_write`: also where the session has them already.
     fn write(
         &self,
         original: &Original,
@@ -950,8 +1016,8 @@ impl Drop for Endpoint {
 }
 
 /// An app (exe) the taps sent to another device: the taps that hold the route (the last one to
-/// route it chose the device), the processes it was set for, and, once no tap holds it, when it
-/// is given back (`session_model::route_give_back_at`) unless a new tap routes it first.
+/// route it chose the device), the processes it was set for, and, once no tap holds it, when it is
+/// given back ([`sessions::route_give_back_at`]) unless a new tap routes it first.
 #[derive(Default)]
 struct RouteClaim {
     owners: BTreeSet<u64>,
@@ -974,30 +1040,53 @@ struct Hold {
     meter: Arc<TapMeter>,
     /// A volume tap (else it only measures).
     volume: bool,
-    /// The volume its sessions had before it (`session_model::loudest_own`), as last applied.
+    /// The volume its sessions had before it ([`sessions::loudest_own`]), as last applied.
     own: f32,
     /// What its sessions were last written for (`None`: apply on the next tick).
     applied: Option<Playing>,
     boost: Option<Boost>,
     /// After a boost failed or ended by itself: when it may be tried again.
     boost_retry_at: Option<Instant>,
-    /// Why that boost failed or ended; the meter shows it while `session_model::shown_boost_problem`.
+    /// Why that boost failed or ended; the meter shows it while [`sessions::shown_boost_problem`].
     boost_problem: Option<BoostProblem>,
     /// The output id the tap sends its apps to (`None`: they play where they play).
     routed: Option<String>,
     /// When it sent them there; `None` when they were there already.
     moved_at: Option<Instant>,
-    /// Since when its apps' sound may be moving between devices (`session_model::MOVE_SETTLE`).
+    /// Since when its apps' sound may be moving between devices ([`sessions::MOVE_SETTLE`]).
     unsettled: Option<Instant>,
     /// When its apps last played: its boost and captures run only until a while after that.
     last_played: LastPlayed,
     /// The captures that only feed the spectrum while not boosted.
     sampling: Option<Sampling>,
-    /// When those last failed to start.
+    /// When those last failed to start or were found ended.
     sampling_failed: Option<Instant>,
+    /// The failure to start them that is in the log ([`sessions::sampling_failure_line`]).
+    sampling_logged: Option<TapError>,
 }
 
 impl Hold {
+    fn new(pids: Vec<u32>, hush: Hush, meter: Arc<TapMeter>, volume: bool) -> Self {
+        Self {
+            pids,
+            hush: Arc::new(hush),
+            meter,
+            volume,
+            own: 1.0,
+            applied: None,
+            boost: None,
+            boost_retry_at: None,
+            boost_problem: None,
+            routed: None,
+            moved_at: None,
+            unsettled: None,
+            last_played: LastPlayed::default(),
+            sampling: None,
+            sampling_failed: None,
+            sampling_logged: None,
+        }
+    }
+
     /// Whether it is a volume tap whose gain or equalizer asks for a boost that `can_boost`.
     fn wants_boost(&self, can_boost: bool) -> bool {
         let TapGain { gain, relative, .. } = self.meter.level();
@@ -1061,7 +1150,6 @@ impl Drop for Boost {
     }
 }
 
-/// A running device level.
 enum DeviceLevel {
     Output(IAudioMeterInformation),
     Input(InputCapture),
@@ -1082,22 +1170,11 @@ impl Drop for InputCapture {
 
 impl InputCapture {
     fn start(device: &IMMDevice) -> Result<Self, TapError> {
-        let refused = |step: &'static str| {
-            move |error: ::windows::core::Error| {
-                if error.code() == E_ACCESSDENIED {
-                    TapError::NoMicrophoneAccess
-                } else {
-                    TapError::Failed {
-                        step,
-                        status: error.code().0,
-                    }
-                }
-            }
-        };
+        const OPEN: &str = "open the microphone";
         let format = audio_boost::format();
         // SAFETY: plain values.
         let client: IAudioClient =
-            unsafe { device.Activate(CLSCTX_ALL, None) }.map_err(refused("open the microphone"))?;
+            unsafe { device.Activate(CLSCTX_ALL, None) }.map_err(no_capture(OPEN))?;
         // SAFETY: a live client; the format outlives the call.
         unsafe {
             client.Initialize(
@@ -1109,12 +1186,12 @@ impl InputCapture {
                 None,
             )
         }
-        .map_err(refused("open the microphone"))?;
+        .map_err(no_capture(OPEN))?;
         // SAFETY: a live, initialised client.
         let capture: IAudioCaptureClient =
-            unsafe { client.GetService() }.map_err(refused("open the microphone"))?;
+            unsafe { client.GetService() }.map_err(no_capture(OPEN))?;
         // SAFETY: as above.
-        unsafe { client.Start() }.map_err(refused("start the microphone"))?;
+        unsafe { client.Start() }.map_err(no_capture("start the microphone"))?;
         Ok(Self { client, capture })
     }
 
@@ -1167,25 +1244,29 @@ struct State {
     next_id: u64,
     /// The sessions the taps changed, by instance identifier.
     claims: BTreeMap<String, Claim>,
-    /// The apps the taps sent to another device, by `session_model::route_key`.
+    /// The apps the taps sent to another device, by [`sessions::route_key`].
     routes: BTreeMap<String, RouteClaim>,
     ledger: Ledger,
     ledger_file: Option<PathBuf>,
-    /// When the ledger notes the volumes the taps set (`note_left`); `None`: it did.
+    /// When the ledger notes the volumes the taps set ([`State::note_left`]); `None`: it did.
     note_at: Option<Instant>,
     can_boost: bool,
-    /// The apps whose hush was taken from `audio_boost` and whose volumes were not applied
-    /// again yet.
+    /// The apps whose hush was taken from [`audio_boost`] and whose volumes were not applied again
+    /// yet.
     catching_up: ChangedApps,
-    /// The pids last told to `audio_boost::set_boosted`.
+    /// The pids last told to [`audio_boost::set_boosted`].
     boosted_pids: Vec<u32>,
-    /// The pids last put in `TAPPED`.
+    /// The pids last put in [`TAPPED`].
     tapped_pids: Vec<u32>,
 }
 
 impl State {
-    fn new(enumerator: IMMDeviceEnumerator, events: mpsc::Sender<Message>) -> Self {
-        let ledger_file = ledger_file();
+    /// Starts with the ledger kept in `ledger_file`; `None`: an empty one that is never saved.
+    fn new(
+        enumerator: IMMDeviceEnumerator,
+        events: mpsc::Sender<Message>,
+        ledger_file: Option<PathBuf>,
+    ) -> Self {
         let ledger = ledger_file
             .as_ref()
             .and_then(|path| std::fs::read_to_string(path).ok())
@@ -1215,29 +1296,47 @@ impl State {
         }
     }
 
-    fn default_device(&self, side: AudioSide) -> Result<IMMDevice> {
+    fn default_endpoint(&self, side: AudioSide) -> ::windows::core::Result<IMMDevice> {
         // SAFETY: plain values.
         unsafe {
             self.enumerator
                 .GetDefaultAudioEndpoint(flow(side), eConsole)
         }
-        .map_err(|_| anyhow!("there is no audio {} device", side_word(side)))
     }
 
-    fn default_volume(&self, side: AudioSide) -> Result<IAudioEndpointVolume> {
-        endpoint_volume(&self.default_device(side)?)
-            .with_context(|| format!("this {} device has no volume control", side_word(side)))
+    fn default_device(&self, side: AudioSide) -> Result<IMMDevice> {
+        device_there(side, found_device(side, self.default_endpoint(side)))
     }
 
-    fn records(&self, side: AudioSide) -> Result<Vec<DeviceRecord>> {
-        let default = self.default_device(side).ok().as_ref().and_then(device_id);
+    /// The endpoint volume of the default device of `side`, which holds its `control`.
+    fn default_volume(
+        &self,
+        side: AudioSide,
+        control: DeviceControl,
+    ) -> Result<IAudioEndpointVolume> {
+        let device = self.default_device(side)?;
+        control.there(side, control_in(control, endpoint_volume(&device)))
+    }
+
+    /// The default device of `side` as a snapshot names it.
+    fn default_named(&self, side: AudioSide) -> DefaultDevice {
+        let found = found_device(side, self.default_endpoint(side));
+        named(side, found, |device| {
+            // SAFETY: a live device; the string it returns is taken (and freed) at once.
+            unsafe { device.GetId() }.map(take)
+        })
+    }
+
+    /// The active devices of `side`, and its default one.
+    fn records(&self, side: AudioSide) -> Result<(Vec<DeviceRecord>, DefaultDevice)> {
+        let default = self.default_named(side);
         let mut records = Vec::new();
         for device in self.active(flow(side))? {
             let Some(id) = device_id(&device) else {
                 continue;
             };
-            let is_default = default.as_deref() == Some(id.as_str());
-            let volume = is_default.then(|| endpoint_volume(&device).ok()).flatten();
+            let is_default = default.uid() == Some(id.as_str());
+            let endpoint = is_default.then(|| endpoint_volume(&device));
             // SAFETY: plain values.
             let store = unsafe { device.OpenPropertyStore(STGM_READ) }.ok();
             records.push(DeviceRecord {
@@ -1250,17 +1349,16 @@ impl State {
                     .as_ref()
                     .and_then(|store| property(store, &PKEY_AudioEndpoint_FormFactor, number_of)),
                 is_default,
-                // SAFETY: a live endpoint volume.
-                volume: volume
-                    .as_ref()
-                    .and_then(|volume| unsafe { volume.GetMasterVolumeLevelScalar() }.ok()),
-                muted: volume.as_ref().and_then(mute_of),
+                volume: control_state(DeviceControl::Volume, endpoint.as_ref(), |volume| {
+                    // SAFETY: a live endpoint volume.
+                    unsafe { volume.GetMasterVolumeLevelScalar() }
+                }),
+                muted: control_state(DeviceControl::Mute, endpoint.as_ref(), mute_of),
             });
         }
-        Ok(records)
+        Ok((records, default))
     }
 
-    /// The active endpoints of `flow`.
     fn active(&self, flow: EDataFlow) -> Result<Vec<IMMDevice>> {
         // SAFETY: plain values.
         let collection = unsafe {
@@ -1275,11 +1373,12 @@ impl State {
             .collect())
     }
 
-    /// Reads the sessions of every active render endpoint again: new ones are added (with
-    /// their notifications), gone and expired ones dropped, the others keep their objects. When
-    /// the last session of an app that a tap holds is gone, the app's open ones that no tap took
-    /// yet get their volume (`give_back_never_held`) before its entry goes; it stays for those a
-    /// live tap takes next.
+    /// Reads the sessions of every active render endpoint again: new ones are added (with their
+    /// notifications), gone and expired ones dropped, the others keep their objects. When the last
+    /// session of an app that a tap holds is gone, the app's open ones that no tap took yet get
+    /// their volume before its entry goes; it stays for those a live tap takes next.
+    ///
+    /// Decision record: `docs/adr/0024-windows-audio-read-before-write.md`.
     fn read_sessions(&mut self) -> Result<()> {
         let mut found = BTreeMap::new();
         let mut endpoints = BTreeMap::new();
@@ -1305,7 +1404,6 @@ impl State {
                     Endpoint { manager, callback }
                 }
             };
-            // The list also starts the notifications of new sessions.
             // SAFETY: a live session manager.
             if let Ok(list) = unsafe { endpoint.manager.GetSessionEnumerator() } {
                 // SAFETY: a live enumerator; each index is below its count.
@@ -1381,17 +1479,19 @@ impl State {
     }
 
     fn snapshot(&self) -> Result<AudioSnapshot> {
+        let (outputs, output) = self.records(AudioSide::Output)?;
+        let (inputs, input) = self.records(AudioSide::Input)?;
         Ok(model::snapshot(
-            &self.records(AudioSide::Output)?,
-            &self.records(AudioSide::Input)?,
+            (&outputs, output),
+            (&inputs, input),
             self.processes(),
         ))
     }
 
-    /// Reads the sessions again, lets every tap take its new sessions, gives back what a
-    /// crashed run left, puts the taps' volumes back where they were changed from outside (a
-    /// change of a relative tap's or of an idle app that waits at its own volume is kept as the
-    /// app's own, `rebase`), and pushes the snapshot when it changed.
+    /// Reads the sessions again, lets every tap take its new sessions, gives back what a crashed
+    /// run left, puts the taps' volumes back where they were changed from outside (a change of a
+    /// relative tap's or of an idle app that waits at its own volume is kept as the app's own), and
+    /// pushes the snapshot when it changed.
     fn refresh(&mut self) {
         self.take_hush();
         let read = self.read_sessions();
@@ -1406,7 +1506,7 @@ impl State {
     }
 
     /// Lets every tap take its new sessions and writes all their volumes again, the boosts that
-    /// must stop first (`session_model::apply_order`).
+    /// must stop first ([`sessions::apply_order`]).
     fn reapply(&mut self) {
         let copied = |hold: &Hold| hold.boost.is_some();
         let ids: Vec<u64> = if self.holds.values().any(copied) {
@@ -1474,12 +1574,11 @@ impl State {
         let Some(listening) = &mut self.listening else {
             return;
         };
-        let wanted = [&snapshot.default_output, &snapshot.default_input];
+        let wanted = [snapshot.default_output.uid(), snapshot.default_input.uid()];
         for (followed, wanted) in listening.volumes.iter_mut().zip(wanted) {
-            if followed.as_ref().map(|followed| &followed.id) != wanted.as_ref() {
-                *followed = wanted
-                    .as_ref()
-                    .and_then(|id| Followed::start(&self.enumerator, id, &self.events));
+            if followed.as_ref().map(|followed| followed.id.as_str()) != wanted {
+                *followed =
+                    wanted.and_then(|id| Followed::start(&self.enumerator, id, &self.events));
             }
         }
     }
@@ -1540,7 +1639,9 @@ impl State {
         }
     }
 
-    /// Gives every listed session no tap holds what it had (`Ledger::give_back`), and forgets it.
+    /// Gives every listed session no tap holds what it had ([`Ledger::give_back`]), and forgets it.
+    ///
+    /// Decision record: `docs/adr/0024-windows-audio-read-before-write.md`.
     fn give_back_left_over(&mut self) {
         let held: BTreeSet<&str> = self
             .claims
@@ -1554,7 +1655,6 @@ impl State {
             }
             let give_back = |session: &Session| {
                 let volumes = self.ledger.give_back(&id, session.read().as_ref());
-                // An equal one is written too: Windows may last have been given a lowered one.
                 volumes.is_some_and(|volumes| session.restore(&volumes, true).settles())
             };
             let found: Vec<&Session> = self
@@ -1616,7 +1716,7 @@ impl State {
     }
 
     /// Lets hold `id` take every live session of its processes, keeping what each had
-    /// (`Ledger::claim`). A boost of an older hold that loses a session to it stops.
+    /// ([`Ledger::claim`]). A boost of an older hold that loses a session to it stops.
     fn claim(&mut self, id: u64) {
         let Some(hold) = self.holds.get(&id) else {
             return;
@@ -1687,7 +1787,6 @@ impl State {
         }
     }
 
-    /// The sessions hold `id` holds.
     fn held(&self, id: u64) -> impl Iterator<Item = (&Session, &Claim)> {
         self.claims
             .iter()
@@ -1695,7 +1794,7 @@ impl State {
             .filter_map(|(instance, claim)| Some((self.sessions.get(instance)?, claim)))
     }
 
-    /// The loudest hold `id`'s sessions may be captured at now (`session_model::volume_before`).
+    /// The loudest hold `id`'s sessions may be captured at now ([`sessions::volume_before`]).
     fn volume_before(&self, id: u64) -> f32 {
         sessions::volume_before(
             self.held(id).map(|(session, _)| session.level.get()),
@@ -1704,7 +1803,7 @@ impl State {
         )
     }
 
-    /// Whether the streams of hold `id`'s apps may run at `now` (`session_model::LastPlayed`).
+    /// Whether the streams of hold `id`'s apps may run at `now` ([`LastPlayed`]).
     fn streams_run(&mut self, id: u64, now: Instant) -> bool {
         let Some(hold) = self.holds.get_mut(&id) else {
             return false;
@@ -1721,6 +1820,17 @@ impl State {
     fn take_hush(&mut self) {
         let taken = audio_boost::take_hush(self.holds.values().map(|hold| &*hold.hush));
         self.catching_up.add(taken);
+    }
+
+    /// Applies the volumes of every tap again if a taken hush waits for that, then lets the hushed
+    /// copies play. The sessions must have been read since the hush was taken.
+    ///
+    /// Decision record: `docs/adr/0023-windows-audio-hush.md`.
+    fn catch_up(&mut self) {
+        if !self.catching_up.is_empty() {
+            self.reapply();
+            self.caught_up();
+        }
     }
 
     /// Lets the hushed copies play again, from the blocks that carry the volumes just applied.
@@ -1758,9 +1868,13 @@ impl State {
     }
 
     /// Brings hold `id`'s sessions and boost in line with its gain, balance and equalizer (a
-    /// running boost follows a new curve by itself); `force` writes the volumes even when they
-    /// did not change (one may have been changed from outside). An app that plays nothing has no
-    /// boost (`streams_run`) and waits at the volume it has without one, above 100 % at its own.
+    /// running boost follows a new curve by itself); `force` writes the volumes even when they did
+    /// not change (one may have been changed from outside). An app that plays nothing has no boost
+    /// and waits at the volume it has without one, above 100 % at its own.
+    ///
+    /// Decision record: `docs/adr/0022-windows-audio-boost-order.md`.
+    /// Decision record: `docs/adr/0023-windows-audio-hush.md`.
+    /// Decision record: `docs/adr/0024-windows-audio-read-before-write.md`.
     fn apply(&mut self, id: u64, now: Instant, force: bool) {
         let Some(hold) = self.holds.get(&id) else {
             return;
@@ -1769,7 +1883,6 @@ impl State {
             return;
         }
         if self.held(id).next().is_none() {
-            // Its sessions are gone, or a newer tap holds them.
             if let Some(hold) = self.holds.get_mut(&id) {
                 hold.boost = None;
                 hold.applied = None;
@@ -1790,7 +1903,6 @@ impl State {
             .boost
             .as_ref()
             .is_some_and(|boost| boost.links.iter().any(|link| !link.alive()));
-        // As far as known without a plan; a dead boost is always due.
         let (boosted, resting) = sessions::boost_state(
             hold.wants_boost(self.can_boost),
             streams_run,
@@ -1817,8 +1929,6 @@ impl State {
         };
         let (want, resting) =
             sessions::boost_state(hold.wants_boost(self.can_boost), streams_run, true);
-        // The sessions or the processes changed since the boost started: it may no longer
-        // capture what it should, or play where it should.
         let replan = match &hold.boost {
             Some(boost) if force && want && !dead => {
                 Some(self.boost_plan(id, now).map(|plan| plan != boost.plan))
@@ -1854,7 +1964,6 @@ impl State {
                     now,
                 );
             }
-            // Silences the copy first, then the session gets its own volume back.
             if let Some(boost) = hold.boost.take()
                 && !(dead || refused || moved)
             {
@@ -1864,7 +1973,6 @@ impl State {
         }
         if starting {
             self.publish_pids();
-            // The capture can take a while: until then no session waits louder than its gain.
             let waiting = Playing {
                 gain,
                 balance,
@@ -1877,7 +1985,6 @@ impl State {
                 .held(id)
                 .map(|(_, claim)| {
                     let mut write = sessions::session_write(&claim.original, &waiting, false)?;
-                    // The app is still heard itself, so its channels keep the balance.
                     write.volumes.channels.clear();
                     Some(write)
                 })
@@ -1894,7 +2001,6 @@ impl State {
                 .collect();
             self.unnote(&changing);
             for ((session, claim), write) in self.held(id).zip(writes) {
-                // A volume from elsewhere hushes from here on, until it is observed.
                 session.boosted.store(true, Ordering::SeqCst);
                 if let Some(write) = write {
                     session.write(&claim.original, Some(write), relative, false, false);
@@ -1924,7 +2030,6 @@ impl State {
             }
         }
         if starting {
-            // The user may have moved the Windows mixer while the capture started.
             own = self.take_own(id);
         }
         let ready = self
@@ -2008,8 +2113,8 @@ impl State {
         }
     }
 
-    /// The volume hold `id`'s app has of its own (`session_model::loudest_own`), after a change
-    /// from outside was kept (`rebase`); its boost plays with it.
+    /// The volume hold `id`'s app has of its own ([`sessions::loudest_own`]), after a change from
+    /// outside was kept; its boost plays with it.
     fn take_own(&mut self, id: u64) -> f32 {
         self.rebase(id);
         let own = sessions::loudest_own(self.held(id).map(|(_, claim)| claim.original.volume));
@@ -2023,7 +2128,8 @@ impl State {
     }
 
     /// Keeps a volume changed from outside on a session of hold `id` as the session's own, where
-    /// `session_model::kept_write` says so (`rebased_original`), in its claim and in the list.
+    /// [`sessions::kept_write`] says so ([`sessions::rebased_original`]), in its claim and in the
+    /// list.
     fn rebase(&mut self, id: u64) {
         let mut changed = Vec::new();
         for (instance, claim) in &mut self.claims {
@@ -2129,16 +2235,18 @@ impl State {
             return;
         }
         let streams_run = self.streams_run(id, now);
-        let Some(hold) = self.holds.get(&id) else {
+        let Some(hold) = self.holds.get_mut(&id) else {
             return;
         };
         if hold.boost.is_some() {
             return;
         }
-        let running = hold
+        let ended = hold
             .sampling
-            .as_ref()
-            .is_some_and(|sampling| sampling.links.iter().all(Link::alive));
+            .take_if(|sampling| !sampling.links.iter().all(Link::alive))
+            .is_some();
+        hold.sampling_failed = sessions::sampling_failure(ended, hold.sampling_failed, now);
+        let running = hold.sampling.is_some();
         let listed = self
             .sessions
             .values()
@@ -2158,17 +2266,15 @@ impl State {
             return;
         };
         hold.sampling = None;
-        match started {
-            Some(Ok(sampling)) => {
-                hold.sampling = Some(sampling);
-                hold.sampling_failed = None;
-            }
-            Some(Err(error)) => {
-                log::warn!("no spectrum for this app for now: {error}");
-                hold.sampling_failed = Some(Instant::now());
-            }
-            None => {}
+        let Some(started) = started else {
+            return;
+        };
+        let failure = started.as_ref().err();
+        if let Some(line) = sessions::sampling_failure_line(&mut hold.sampling_logged, failure) {
+            log::warn!("{line}");
         }
+        hold.sampling_failed = failure.map(|_| Instant::now());
+        hold.sampling = started.ok();
     }
 
     /// Starts captures of hold `id`'s process trees that only keep the spectrum's samples. Any
@@ -2245,7 +2351,12 @@ impl State {
 
     /// Starts a volume tap (`volume`), which plays `equalizer`, or a passive meter on `pids`; a
     /// tap whose `output` is not the default output sends its apps there. A volume tap plays at
-    /// `level` from its first pass on.
+    /// `level` from its first pass on. The apps that were hushed play again when it returns, except
+    /// after a failed read of the sessions: they stay silent until their volumes, which are not
+    /// known then, were applied again.
+    ///
+    /// Decision record: `docs/adr/0024-windows-audio-read-before-write.md`.
+    /// Decision record: `docs/adr/0023-windows-audio-hush.md`.
     fn start_hold(
         &mut self,
         pids: &[crate::Pid],
@@ -2255,9 +2366,11 @@ impl State {
         output: Option<&str>,
     ) -> Result<(u64, Arc<TapMeter>), TapError> {
         self.take_hush();
-        self.read_sessions().map_err(|_| TapError::Failed {
+        self.read_sessions().map_err(|error| TapError::Failed {
             step: "read the app's sessions",
-            status: 0,
+            status: error
+                .downcast_ref::<::windows::core::Error>()
+                .map_or(0, |error| error.code().0),
         })?;
         let pids: Vec<u32> = pids.iter().map(|pid| pid.0).collect();
         if !self
@@ -2265,6 +2378,7 @@ impl State {
             .values()
             .any(|session| pids.contains(&session.pid))
         {
+            self.catch_up();
             return Err(TapError::ProcessesGone);
         }
         self.next_id += 1;
@@ -2276,30 +2390,11 @@ impl State {
             &self.catching_up,
             self.holds.values().map(|hold| &*hold.hush),
         );
-        self.holds.insert(
-            id,
-            Hold {
-                pids,
-                hush: Arc::new(hush),
-                meter: meter.clone(),
-                volume,
-                own: 1.0,
-                applied: None,
-                boost: None,
-                boost_retry_at: None,
-                boost_problem: None,
-                routed: None,
-                moved_at: None,
-                unsettled: None,
-                last_played: LastPlayed::default(),
-                sampling: None,
-                sampling_failed: None,
-            },
-        );
+        self.holds
+            .insert(id, Hold::new(pids, hush, meter.clone(), volume));
         self.publish_pids();
         if volume {
             match output.filter(|output| self.sends_away(output)) {
-                // Read again, so the boost starts from where the apps play after the move.
                 Some(output) if self.route(id, output) => {
                     let _ = self.read_sessions();
                 }
@@ -2310,29 +2405,26 @@ impl State {
         if self.catching_up.is_empty() {
             self.claim(id);
             self.apply(id, Instant::now(), true);
-        } else {
-            // The app that changed may be another one: its copy catches up too.
-            self.reapply();
         }
-        self.caught_up();
+        self.catch_up();
         Ok((id, meter))
     }
 
-    /// Ends tap, meter or level `id`; a tap's sessions that no newer tap holds get back what
-    /// they had or were set to from outside, as do those of its apps that no tap took yet
-    /// (`give_back_never_held`), and its routes are released (`release_routes`).
+    /// Ends tap, meter or level `id`; a tap's sessions that no newer tap holds get back what they
+    /// had or were set to from outside, as do those of its apps that no tap took yet, and its
+    /// routes are released ([`State::release_routes`]).
+    ///
+    /// Decision record: `docs/adr/0024-windows-audio-read-before-write.md`.
+    /// Decision record: `docs/adr/0022-windows-audio-boost-order.md`.
     fn end(&mut self, id: u64) {
         self.levels.remove(&id);
-        // A change in the Windows mixer may not be handled yet.
         self.rebase(id);
         let Some(hold) = self.holds.remove(&id) else {
             return;
         };
-        // The copy goes silent before the sessions come back up.
         drop(hold);
         self.publish_pids();
         if self.claims.values().any(|claim| claim.owner == id) {
-            // One that expired unnoticed is owed its volume before the open ones are written.
             let _ = self.read_sessions();
         }
         let mine: Vec<String> = self
@@ -2346,7 +2438,6 @@ impl State {
             let Some(claim) = self.claims.get(&instance) else {
                 continue;
             };
-            // A session that is gone keeps its entry, for when the app plays again.
             let must_write = self.ledger.must_write(&claim.identifier);
             let restored = self.sessions.get(&instance).map(|session| {
                 session.boosted.store(false, Ordering::SeqCst);
@@ -2359,7 +2450,6 @@ impl State {
             }
         }
         if !ended.is_empty() {
-            // Another session of the app may have opened since the last look.
             let _ = self.read_sessions();
         }
         let (given, awaited) = self.give_back_never_held(&ended);
@@ -2370,8 +2460,8 @@ impl State {
     }
 
     /// Gives the open sessions no tap holds or takes next of the apps in `ended` what they had
-    /// (`session_model::never_held`). Returns their items and the identifiers of those a tap
-    /// takes next, both for `forget_ended`.
+    /// ([`sessions::never_held`]). Returns their items and the identifiers of those a tap takes
+    /// next, both for [`State::forget_ended`].
     fn give_back_never_held(
         &mut self,
         ended: &[(String, bool)],
@@ -2404,8 +2494,8 @@ impl State {
             .any(|claim| claim.identifier == identifier)
     }
 
-    /// Forgets the entries `ended` sessions no longer need (`Ledger::forget_ended`), but for the
-    /// `awaited` identifiers (`give_back_never_held`).
+    /// Forgets the entries `ended` sessions no longer need ([`Ledger::forget_ended`]), but for the
+    /// `awaited` identifiers ([`State::give_back_never_held`]).
     fn forget_ended(&mut self, ended: &[(String, bool)], awaited: &BTreeSet<String>) {
         let claims = &self.claims;
         let held =
@@ -2428,10 +2518,11 @@ impl State {
     }
 
     /// Sends hold `id`'s apps to `output`, noting the device each had first; true when one was
-    /// moved (it was not there already). An app the system refuses stays where it plays, with
-    /// one line in the log. When the answers point at the interface itself
-    /// (`audio_model::route_outcome`), the per-app device choice is withdrawn for the run, so its
-    /// buttons disappear; the tap goes on where the apps play.
+    /// moved (it was not there already). An app the system refuses stays where it plays, with one
+    /// line in the log. When the answers point at the interface itself ([`model::route_outcome`]),
+    /// the per-app device choice is withdrawn for the run; the tap goes on where the apps play.
+    ///
+    /// Decision record: `docs/adr/0024-windows-audio-read-before-write.md`.
     fn route(&mut self, id: u64, output: &str) -> bool {
         let Some(hold) = self.holds.get(&id) else {
             return false;
@@ -2460,7 +2551,6 @@ impl State {
                     pids.iter().map(|&pid| policy.get(pid)).collect();
                 match reads.iter().find_map(|read| read.as_ref().ok()) {
                     Some(had) => {
-                        // Listed before the change, so a crash leaves it for the next start.
                         noted = self.ledger.note_route(&exe, had.clone());
                         if noted {
                             self.save_ledger();
@@ -2514,9 +2604,11 @@ impl State {
         moved
     }
 
-    /// Names on hold `id`'s meter the device its apps play on while none plays on the one it
-    /// sent them to (`session_model::kept_device`), and pushes the snapshot when that changes.
-    /// The route stays.
+    /// Names on hold `id`'s meter the device its apps play on while none plays on the one it sent
+    /// them to ([`sessions::kept_device`]), and pushes the snapshot when that changes. The route
+    /// stays.
+    ///
+    /// Decision record: `docs/adr/0024-windows-audio-read-before-write.md`.
     fn judge_route(&mut self, id: u64, now: Instant) {
         let judge = |state: &Self| {
             let hold = state.holds.get(&id)?;
@@ -2539,7 +2631,6 @@ impl State {
             return;
         };
         if kept.is_some() {
-            // The sessions on the chosen device may not be read yet.
             self.refresh();
             match judge(self) {
                 Some(fresh) => kept = fresh,
@@ -2553,9 +2644,9 @@ impl State {
         self.refresh();
     }
 
-    /// Takes tap `id` off the routes it holds. A route no tap holds any more is given back `now`
-    /// (`at_once`) or when `session_model::route_give_back_at` says, unless a new tap routes the
-    /// app first; an app whose processes all ended stays listed, for when it plays again.
+    /// Takes tap `id` off the routes it holds. A route no tap holds any more is given back now
+    /// (`at_once`) or when [`sessions::route_give_back_at`] says, unless a new tap routes the app
+    /// first; an app whose processes all ended stays listed, for when it plays again.
     fn release_routes(&mut self, id: u64, at_once: bool) {
         let now = Instant::now();
         let taps_left = self.holds.values().any(|hold| hold.volume);
@@ -2598,8 +2689,8 @@ impl State {
         self.give_back_due_routes(now);
     }
 
-    /// Gives every route no tap holds whose time has come (`RouteClaim::give_back_at`) the
-    /// device its app had, for the processes still running.
+    /// Gives every route no tap holds whose time has come ([`RouteClaim::give_back_at`]) the device
+    /// its app had, for the processes still running.
     fn give_back_due_routes(&mut self, now: Instant) {
         let due: Vec<String> = self
             .routes
@@ -2628,22 +2719,12 @@ impl State {
     }
 
     fn start_level(&mut self, side: AudioSide) -> Result<(u64, Arc<TapMeter>), TapError> {
-        let device = self.default_device(side).map_err(|_| match side {
-            AudioSide::Output => TapError::NoOutputDevice,
-            AudioSide::Input => TapError::Failed {
-                step: "find a microphone",
-                status: 0,
-            },
-        })?;
+        let device = level_device(side, self.default_endpoint(side))?;
         let level = match side {
             // SAFETY: plain values.
             AudioSide::Output => DeviceLevel::Output(
-                unsafe { device.Activate::<IAudioMeterInformation>(CLSCTX_ALL, None) }.map_err(
-                    |error| TapError::Failed {
-                        step: "read the output level",
-                        status: error.code().0,
-                    },
-                )?,
+                unsafe { device.Activate::<IAudioMeterInformation>(CLSCTX_ALL, None) }
+                    .map_err(failed("read the output level"))?,
             ),
             AudioSide::Input => DeviceLevel::Input(InputCapture::start(&device)?),
         };
@@ -2654,10 +2735,9 @@ impl State {
         Ok((self.next_id, meter))
     }
 
-    /// Makes `uid` the default device of `side`. A switch that fails for this device is an
-    /// error; when the answers point at the interface itself (`audio_model::choice_verdict`),
-    /// both device choices are withdrawn for the run, so the pickers disappear, and the error
-    /// says so once.
+    /// Makes `uid` the default device of `side`. A switch that fails for this device is an error;
+    /// when the answers point at the interface itself ([`model::choice_verdict`]), both device
+    /// choices are withdrawn for the run, and the error says so once.
     fn set_default(&self, side: AudioSide, uid: &str) -> Result<()> {
         let choice = match side {
             AudioSide::Output => Capability::OutputChoice,
@@ -2722,47 +2802,35 @@ impl State {
     }
 
     fn set_mute(&self, side: AudioSide, muted: bool) -> Result<()> {
-        let volume = self.default_volume(side)?;
+        let volume = self.default_volume(side, DeviceControl::Mute)?;
         // SAFETY: a live endpoint volume; no event context.
         unsafe { volume.SetMute(muted, std::ptr::null()) }
             .with_context(|| format!("could not change the {} mute", side_word(side)))
     }
 
     fn set_volume(&self, side: AudioSide, level: f32) -> Result<()> {
-        let volume = self.default_volume(side)?;
+        let volume = self.default_volume(side, DeviceControl::Volume)?;
         // SAFETY: a live endpoint volume; no event context.
         unsafe { volume.SetMasterVolumeLevelScalar(crate::clamp_volume(level), std::ptr::null()) }
             .with_context(|| format!("could not change the {} volume", side_word(side)))
     }
 
-    /// The default output's channel scalars; `None` without a device.
-    fn output_channels(&self) -> Result<Option<(IAudioEndpointVolume, Vec<f32>)>> {
-        let Ok(device) = self.default_device(AudioSide::Output) else {
+    fn balance(&self) -> Result<Option<f32>> {
+        let side = AudioSide::Output;
+        let Some(device) = found_device(side, self.default_endpoint(side))? else {
             return Ok(None);
         };
-        let volume = endpoint_volume(&device)?;
-        // SAFETY: a live endpoint volume; each channel is below its count.
-        let count = unsafe { volume.GetChannelCount() }?;
-        let channels = (0..count)
-            .map(|channel| unsafe { volume.GetChannelVolumeLevelScalar(channel) })
-            .collect::<::windows::core::Result<Vec<f32>>>()
-            .context("the channel volumes cannot be read")?;
-        Ok(Some((volume, channels)))
-    }
-
-    fn balance(&self) -> Result<Option<f32>> {
-        Ok(self
-            .output_channels()?
-            .and_then(|(_, channels)| model::balance(&channels)))
+        let Some(volume) = control_in(DeviceControl::Balance, endpoint_volume(&device))? else {
+            return Ok(None);
+        };
+        Ok(model::balance(&channels_of(&volume)?))
     }
 
     fn set_balance(&self, balance: f32) -> Result<()> {
-        let Some((volume, channels)) = self.output_channels()? else {
-            bail!("there is no audio output device");
-        };
-        let Some(levels) = model::with_balance(&channels, balance) else {
-            bail!("this output device has no balance control");
-        };
+        let (side, control) = (AudioSide::Output, DeviceControl::Balance);
+        let volume = self.default_volume(side, control)?;
+        let channels = channels_of(&volume)?;
+        let levels = control.there(side, Ok(model::with_balance(&channels, balance)))?;
         for (channel, (level, now)) in levels.into_iter().zip(channels).enumerate() {
             if level != now {
                 // SAFETY: a live endpoint volume; the channel is below its count.
@@ -2826,16 +2894,113 @@ fn side_word(side: AudioSide) -> &'static str {
     }
 }
 
-fn endpoint_volume(device: &IMMDevice) -> Result<IAudioEndpointVolume> {
-    // SAFETY: plain values.
-    Ok(unsafe { device.Activate::<IAudioEndpointVolume>(CLSCTX_ALL, None) }?)
+/// The default device of `side` from what the system `found`; `None` when it answered that there
+/// is none.
+fn found_device<T>(
+    side: AudioSide,
+    found: ::windows::core::Result<T>,
+) -> Result<Option<T>, TapError> {
+    none_if_absent(found).map_err(failed(find_step(side)))
 }
 
-fn mute_of(volume: &IAudioEndpointVolume) -> Option<bool> {
+/// The default device of `side` that was `found`, by the unique id that `id_of` reads (`None`: a
+/// text that cannot be read).
+///
+/// Decision record: `docs/adr/0037-audio-taps-and-settings.md`.
+fn named<T>(
+    side: AudioSide,
+    found: Result<Option<T>, TapError>,
+    id_of: impl FnOnce(T) -> ::windows::core::Result<Option<String>>,
+) -> DefaultDevice {
+    let step = find_step(side);
+    let id = |device| {
+        id_of(device)
+            .map_err(failed(step))?
+            .ok_or(TapError::Failed { step, status: 0 })
+    };
+    found.and_then(|device| device.map(id).transpose()).into()
+}
+
+/// The default device of `side` to read the level of, from what the system `found`.
+fn level_device<T>(side: AudioSide, found: ::windows::core::Result<T>) -> Result<T, TapError> {
+    match side {
+        AudioSide::Output => {
+            output_there(none_if_absent(found).map_err(failed("read the output level")))
+        }
+        AudioSide::Input => found.map_err(failed("find a microphone")),
+    }
+}
+
+/// `None` when the system answered that there is no such device; any other error stays.
+pub(super) fn none_if_absent<T>(
+    found: ::windows::core::Result<T>,
+) -> ::windows::core::Result<Option<T>> {
+    match found {
+        Err(error) if error.code() == ERROR_NOT_FOUND.to_hresult() => Ok(None),
+        found => found.map(Some),
+    }
+}
+
+/// A `step` that failed with a system error, with its code.
+fn failed(step: &'static str) -> impl Fn(::windows::core::Error) -> TapError {
+    move |error| TapError::Failed {
+        step,
+        status: error.code().0,
+    }
+}
+
+/// Why a `step` of the microphone's capture failed: no permission when Windows denied access,
+/// else [`failed`].
+fn no_capture(step: &'static str) -> impl Fn(::windows::core::Error) -> TapError {
+    move |error| match error.code() {
+        E_ACCESSDENIED => TapError::NoMicrophoneAccess,
+        _ => failed(step)(error),
+    }
+}
+
+/// `control` of a device from the interface that holds it, as Windows `answered`; `None` when the
+/// device does not support that interface.
+///
+/// Decision record: `docs/adr/0037-audio-taps-and-settings.md`.
+fn control_in<T>(
+    control: DeviceControl,
+    answered: ::windows::core::Result<T>,
+) -> Result<Option<T>, TapError> {
+    let answered = answered.map(Some).map_err(|error| error.code().0);
+    control.found(E_NOINTERFACE.0, answered)
+}
+
+fn endpoint_volume(device: &IMMDevice) -> ::windows::core::Result<IAudioEndpointVolume> {
+    // SAFETY: plain values.
+    unsafe { device.Activate::<IAudioEndpointVolume>(CLSCTX_ALL, None) }
+}
+
+/// The volume of each channel of `volume`.
+fn channels_of(volume: &IAudioEndpointVolume) -> Result<Vec<f32>> {
+    // SAFETY: a live endpoint volume; each channel is below its count.
+    let count = unsafe { volume.GetChannelCount() }?;
+    (0..count)
+        .map(|channel| unsafe { volume.GetChannelVolumeLevelScalar(channel) })
+        .collect::<::windows::core::Result<Vec<f32>>>()
+        .context("the channel volumes cannot be read")
+}
+
+fn mute_of(volume: &IAudioEndpointVolume) -> ::windows::core::Result<bool> {
     // SAFETY: a live endpoint volume.
-    unsafe { volume.GetMute() }
-        .ok()
-        .map(|muted| muted.as_bool())
+    unsafe { volume.GetMute() }.map(|muted| muted.as_bool())
+}
+
+/// The state a snapshot gives `control`, `read` from the interface that holds it, as Windows
+/// `answered` for it; absent when it was not asked for (`None`).
+fn control_state<V, T>(
+    control: DeviceControl,
+    answered: Option<&::windows::core::Result<V>>,
+    read: impl FnOnce(&V) -> ::windows::core::Result<T>,
+) -> ControlState<T> {
+    answered.map_or(ControlState::Absent, |answered| {
+        let value = answered.as_ref().map_err(Clone::clone).and_then(read);
+        control_in(control, value).into()
+    })
 }
 
 fn device_id(device: &IMMDevice) -> Option<String> {
@@ -3037,10 +3202,11 @@ fn ours(context: *const GUID) -> bool {
 /// One session's changes (state, volume from elsewhere, end): they wake the worker. On a
 /// session a boost holds, a volume from elsewhere or the start of playing also hushes its
 /// app's copy, and a change of state has the worker read the sessions at once.
+///
+/// Decision record: `docs/adr/0023-windows-audio-hush.md`.
 #[::windows::core::implement(IAudioSessionEvents)]
 struct SessionEvents {
     events: mpsc::Sender<Message>,
-    /// The session's process.
     pid: u32,
     boosted: Arc<AtomicBool>,
 }
@@ -3174,8 +3340,8 @@ impl AudioSource for WindowsAudioSource {
         Ok(Box::new(WindowsAudioWatch(id)))
     }
 
-    /// An `output` that is not the default output becomes the apps' own device while the tap
-    /// runs (`State::route`).
+    /// An `output` that is not the default output becomes the apps' own device while the tap runs
+    /// ([`State::route`]).
     fn start_tap(
         &self,
         pids: &[crate::Pid],
@@ -3231,5 +3397,434 @@ impl AudioSource for WindowsAudioSource {
 
     fn start_level(&self, side: AudioSide) -> Result<Box<dyn VolumeTap>, TapError> {
         ask_tap(move |state| state.start_level(side)).map(tap)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{Mutex, MutexGuard, PoisonError};
+
+    use ::windows::Win32::Foundation::E_FAIL;
+    use ::windows::Win32::Media::Audio::{
+        IMMDeviceCollection, IMMDeviceCollection_Impl, IMMDeviceEnumerator_Impl,
+    };
+
+    use super::*;
+
+    const MUSIC: u32 = 10;
+    const CHAT: u32 = 20;
+    const GONE_APP: u32 = 30;
+
+    #[::windows::core::implement(IMMDeviceCollection)]
+    struct NoEndpoints;
+
+    impl IMMDeviceCollection_Impl for NoEndpoints_Impl {
+        fn GetCount(&self) -> ::windows::core::Result<u32> {
+            Ok(0)
+        }
+
+        fn Item(&self, _: u32) -> ::windows::core::Result<IMMDevice> {
+            Err(E_FAIL.into())
+        }
+    }
+
+    /// An audio system without endpoints, whose list can be read while `readable`.
+    #[::windows::core::implement(IMMDeviceEnumerator)]
+    struct Silent {
+        readable: Arc<AtomicBool>,
+    }
+
+    impl IMMDeviceEnumerator_Impl for Silent_Impl {
+        fn EnumAudioEndpoints(
+            &self,
+            _: EDataFlow,
+            _: DEVICE_STATE,
+        ) -> ::windows::core::Result<IMMDeviceCollection> {
+            if self.readable.load(Ordering::SeqCst) {
+                Ok(NoEndpoints.into())
+            } else {
+                Err(E_FAIL.into())
+            }
+        }
+
+        fn GetDefaultAudioEndpoint(
+            &self,
+            _: EDataFlow,
+            _: ERole,
+        ) -> ::windows::core::Result<IMMDevice> {
+            Err(E_FAIL.into())
+        }
+
+        fn GetDevice(&self, _: &PCWSTR) -> ::windows::core::Result<IMMDevice> {
+            Err(E_FAIL.into())
+        }
+
+        fn RegisterEndpointNotificationCallback(
+            &self,
+            _: Ref<IMMNotificationClient>,
+        ) -> ::windows::core::Result<()> {
+            Err(E_FAIL.into())
+        }
+
+        fn UnregisterEndpointNotificationCallback(
+            &self,
+            _: Ref<IMMNotificationClient>,
+        ) -> ::windows::core::Result<()> {
+            Err(E_FAIL.into())
+        }
+    }
+
+    /// A worker that holds one tap on the music app and one on the chat app. The pending hushes are
+    /// one static of the process, so only one worker exists at a time.
+    struct Worker {
+        state: State,
+        readable: Arc<AtomicBool>,
+        _alone: MutexGuard<'static, ()>,
+    }
+
+    impl Worker {
+        fn new() -> Self {
+            static ALONE: Mutex<()> = Mutex::new(());
+            let alone = ALONE.lock().unwrap_or_else(PoisonError::into_inner);
+            audio_boost::take_hush([]);
+            let readable = Arc::new(AtomicBool::new(true));
+            let enumerator = Silent {
+                readable: readable.clone(),
+            };
+            let mut state = State::new(enumerator.into(), mpsc::channel().0, None);
+            for pid in [MUSIC, CHAT] {
+                let hush = Hush::new(&[pid], &ChangedApps::default(), []);
+                let meter = Arc::new(TapMeter::at(TapGain::centred(1.0)));
+                let mut hold = Hold::new(vec![pid], hush, meter, true);
+                hold.applied = Some(Playing {
+                    gain: 1.0,
+                    balance: 0.0,
+                    relative: false,
+                    boosted: false,
+                    resting: false,
+                    own: 1.0,
+                });
+                state.holds.insert(u64::from(pid), hold);
+            }
+            state.next_id = 100;
+            Self {
+                state,
+                readable,
+                _alone: alone,
+            }
+        }
+
+        fn start(&mut self) -> Option<TapError> {
+            self.state
+                .start_hold(
+                    &[crate::Pid(GONE_APP)],
+                    TapGain::centred(1.0),
+                    EqCurve::flat(),
+                    true,
+                    None,
+                )
+                .err()
+        }
+
+        /// Whether the copy of `pid` plays the blocks captured once the volumes settled.
+        fn plays(&self, pid: u32) -> bool {
+            let settled = audio_boost::clock() + audio_boost::ticks(SETTLE);
+            !self.state.holds[&u64::from(pid)]
+                .hush
+                .hushes(&sessions::Changed::new(), settled)
+        }
+
+        /// Whether the volumes of `pid`'s tap were applied since the worker started: without
+        /// sessions that forgets what was applied before.
+        fn applied_again(&self, pid: u32) -> bool {
+            self.state.holds[&u64::from(pid)].applied.is_none()
+        }
+    }
+
+    #[test]
+    fn only_a_worker_that_does_not_run_says_there_is_no_audio_thread() {
+        const SHORT: Duration = Duration::from_millis(20);
+        let told = |settled: bool, answer: &mpsc::Receiver<Result<u32>>| {
+            wait_for_answer(answer, &AtomicBool::new(settled), SHORT)
+                .map_err(|error| unanswered(&error))
+        };
+        let late = TapError::Failed {
+            step: "reach the audio thread",
+            status: 0,
+        };
+
+        let (reply, answer) = mpsc::channel();
+        assert_eq!(told(false, &answer), Err(late.clone()), "still busy");
+        reply.send(Ok(7)).unwrap();
+        assert_eq!(told(false, &answer), Ok(7));
+        drop(reply);
+        for settled in [false, true] {
+            assert_eq!(told(settled, &answer), Err(TapError::NoAudioThread));
+        }
+
+        let (reply, answer) = mpsc::channel();
+        let answers = thread::spawn(move || {
+            thread::sleep(SHORT * 5);
+            reply.send(Ok(8)).unwrap();
+        });
+        assert_eq!(told(true, &answer), Ok(8), "the answer is on its way");
+        answers.join().unwrap();
+
+        let never_started = NoAnswer::NotRunning("the audio devices cannot be read".into());
+        assert_eq!(unanswered(&never_started.into()), TapError::NoAudioThread);
+        assert_eq!(unanswered(&anyhow!("another error")), late);
+    }
+
+    #[test]
+    fn a_mute_without_an_answer_of_the_worker_is_a_failure_not_an_absent_mute() {
+        let known = [
+            ControlState::Present(true),
+            ControlState::Present(false),
+            ControlState::Absent,
+            ControlState::Failed(DeviceControl::Mute.failed(E_FAIL.0)),
+        ];
+        for state in known {
+            assert_eq!(mute_answered(Ok(state.clone())), state);
+        }
+        for error in [NoAnswer::Late, NoAnswer::ended()] {
+            let error = anyhow::Error::from(error);
+            let failed = ControlState::Failed(unanswered(&error));
+            assert_eq!(mute_answered(Err(error)), failed);
+        }
+    }
+
+    #[test]
+    fn a_level_has_no_output_device_only_when_windows_answers_with_none() {
+        use AudioSide::{Input, Output};
+        const NONE: HRESULT = HRESULT(0x8007_0490_u32 as i32);
+        const SERVICE_NOT_RUNNING: HRESULT = HRESULT(0x8889_0010_u32 as i32);
+        let failed = |step, code: HRESULT| {
+            let status = code.0;
+            Err(TapError::Failed { step, status })
+        };
+
+        for side in [Output, Input] {
+            assert_eq!(level_device(side, Ok(7)), Ok(7));
+        }
+        let answer = |side, code: HRESULT| level_device::<u32>(side, Err(code.into()));
+        assert_eq!(answer(Output, NONE), Err(TapError::NoOutputDevice));
+        assert_eq!(answer(Input, NONE), failed("find a microphone", NONE));
+        for code in [E_FAIL, E_ACCESSDENIED, SERVICE_NOT_RUNNING] {
+            let output = failed("read the output level", code);
+            assert_eq!(answer(Output, code), output);
+            assert_eq!(answer(Input, code), failed("find a microphone", code));
+        }
+    }
+
+    #[test]
+    fn a_change_finds_no_device_only_when_windows_answers_with_none() {
+        use AudioSide::{Input, Output};
+        const NONE: HRESULT = HRESULT(0x8007_0490_u32 as i32);
+        const SERVICE_NOT_RUNNING: HRESULT = HRESULT(0x8889_0010_u32 as i32);
+        for (side, word) in [(Output, "output"), (Input, "input")] {
+            assert_eq!(device_there(side, found_device(side, Ok(7))).unwrap(), 7);
+            assert_eq!(found_device(side, Ok(7)), Ok(Some(7)));
+            assert_eq!(found_device::<u32>(side, Err(NONE.into())), Ok(None));
+            let told = |code: HRESULT| {
+                let found = found_device::<u32>(side, Err(code.into()));
+                let error = device_there(side, found).unwrap_err();
+                format!("{error:#}")
+            };
+            assert_eq!(told(NONE), format!("there is no audio {word} device"));
+            for code in [E_FAIL, E_ACCESSDENIED, SERVICE_NOT_RUNNING] {
+                assert_eq!(
+                    told(code),
+                    format!(
+                        "the audio system could not find the default {word} device (error \
+                         0x{:08x})",
+                        code.0
+                    )
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_control_is_absent_only_when_windows_does_not_support_its_interface() {
+        const DEVICE_INVALIDATED: HRESULT = HRESULT(0x8889_0004_u32 as i32);
+        const NOT_FOUND: HRESULT = HRESULT(0x8007_0490_u32 as i32);
+        for (control, name) in [
+            (DeviceControl::Mute, "mute"),
+            (DeviceControl::Volume, "volume"),
+            (DeviceControl::Balance, "balance"),
+        ] {
+            assert_eq!(control_in(control, Ok(7)), Ok(Some(7)));
+            let unsupported = control_in::<u32>(control, Err(E_NOINTERFACE.into()));
+            assert_eq!(unsupported, Ok(None));
+            for code in [E_FAIL, E_ACCESSDENIED, DEVICE_INVALIDATED, NOT_FOUND] {
+                let found = control_in::<u32>(control, Err(code.into()));
+                let told = control.there(AudioSide::Output, found).unwrap_err();
+                assert_eq!(
+                    told.to_string(),
+                    format!(
+                        "the audio system could not look up the device's {name} control (error \
+                         0x{:08x})",
+                        code.0
+                    )
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_snapshot_says_no_control_only_when_windows_does_not_support_its_interface() {
+        const DEVICE_INVALIDATED: HRESULT = HRESULT(0x8889_0004_u32 as i32);
+        for control in [DeviceControl::Mute, DeviceControl::Volume] {
+            let read = |value: &u32| Ok(value + 1);
+            assert_eq!(
+                control_state(control, Some(&Ok(7)), read),
+                ControlState::Present(8)
+            );
+            assert_eq!(
+                control_state::<u32, u32>(control, None, read),
+                ControlState::Absent,
+                "not the default device"
+            );
+            assert_eq!(
+                control_state(control, Some(&Err(E_NOINTERFACE.into())), read),
+                ControlState::Absent
+            );
+            for code in [E_FAIL, E_ACCESSDENIED, DEVICE_INVALIDATED] {
+                let failed = ControlState::Failed(control.failed(code.0));
+                let no_interface = Err(code.into());
+                assert_eq!(control_state(control, Some(&no_interface), read), failed);
+                let unread = |_: &u32| -> ::windows::core::Result<u32> { Err(code.into()) };
+                assert_eq!(control_state(control, Some(&Ok(7)), unread), failed);
+            }
+        }
+    }
+
+    #[test]
+    fn a_snapshot_has_no_default_device_only_when_windows_answers_with_none() {
+        use AudioSide::{Input, Output};
+        const NONE: HRESULT = HRESULT(0x8007_0490_u32 as i32);
+        const SERVICE_NOT_RUNNING: HRESULT = HRESULT(0x8889_0010_u32 as i32);
+        for side in [Output, Input] {
+            let step = find_step(side);
+            let failed = |status| DefaultDevice::Failed(TapError::Failed { step, status });
+            let answer = |answered| {
+                named(side, found_device::<u32>(side, answered), |_| {
+                    Ok(Some("device".into()))
+                })
+            };
+            assert_eq!(answer(Ok(7)), DefaultDevice::Present("device".into()));
+            assert_eq!(answer(Err(NONE.into())), DefaultDevice::Missing);
+            for code in [E_FAIL, E_ACCESSDENIED, SERVICE_NOT_RUNNING] {
+                assert_eq!(answer(Err(code.into())), failed(code.0));
+            }
+            for code in [E_FAIL, NONE] {
+                let nameless = named(side, Ok(Some(7)), |_| Err(code.into()));
+                assert_eq!(nameless, failed(code.0), "a device whose id cannot be read");
+            }
+            assert_eq!(named(side, Ok(Some(7)), |_| Ok(None)), failed(0));
+            assert_eq!(Worker::new().state.default_named(side), failed(E_FAIL.0));
+        }
+    }
+
+    #[test]
+    fn mute_volume_and_balance_say_the_systems_error() {
+        let worker = Worker::new();
+        let state = &worker.state;
+        let told = |outcome: Result<()>| format!("{:#}", outcome.unwrap_err());
+        let failed = |word: &str| {
+            format!("the audio system could not find the default {word} device (error 0x80004005)")
+        };
+        for (side, word) in [(AudioSide::Output, "output"), (AudioSide::Input, "input")] {
+            assert_eq!(told(state.set_mute(side, true)), failed(word));
+            assert_eq!(told(state.set_volume(side, 0.5)), failed(word));
+        }
+        assert_eq!(told(state.set_balance(0.5)), failed("output"));
+        assert_eq!(told(state.balance().map(|_| ())), failed("output"));
+    }
+
+    #[test]
+    fn a_capture_step_says_no_permission_only_when_windows_denies_access() {
+        let step = "open the microphone";
+        const DEVICE_IN_USE: HRESULT = HRESULT(0x8889_000a_u32 as i32);
+        let told = |code: HRESULT| no_capture(step)(code.into());
+        assert_eq!(told(E_ACCESSDENIED), TapError::NoMicrophoneAccess);
+        for code in [E_FAIL, DEVICE_IN_USE] {
+            let status = code.0;
+            assert_eq!(told(code), TapError::Failed { step, status });
+        }
+    }
+
+    #[test]
+    fn a_level_that_cannot_read_the_default_device_fails_with_its_error() {
+        let mut worker = Worker::new();
+        for (side, step) in [
+            (AudioSide::Output, "read the output level"),
+            (AudioSide::Input, "find a microphone"),
+        ] {
+            let status = E_FAIL.0;
+            let error = worker.state.start_level(side).err();
+            assert_eq!(error, Some(TapError::Failed { step, status }));
+        }
+        assert!(worker.state.levels.is_empty());
+    }
+
+    #[test]
+    fn a_tap_on_a_gone_app_applies_the_volumes_and_lets_the_hushed_copy_play() {
+        let mut worker = Worker::new();
+        audio_boost::hush(Some(MUSIC));
+
+        assert_eq!(worker.start(), Some(TapError::ProcessesGone));
+
+        assert!(worker.applied_again(MUSIC));
+        assert!(worker.plays(MUSIC));
+        assert!(worker.plays(CHAT));
+        assert!(worker.state.catching_up.is_empty());
+        assert!(!audio_boost::hush_pending());
+        assert_eq!(worker.state.holds.len(), 2);
+    }
+
+    #[test]
+    fn a_tap_on_a_gone_app_lets_every_copy_play_after_a_change_of_an_unknown_app() {
+        let mut worker = Worker::new();
+        audio_boost::hush(None);
+
+        assert_eq!(worker.start(), Some(TapError::ProcessesGone));
+
+        for pid in [MUSIC, CHAT] {
+            assert!(worker.applied_again(pid));
+            assert!(worker.plays(pid));
+        }
+        assert!(worker.state.catching_up.is_empty());
+    }
+
+    #[test]
+    fn a_tap_on_a_gone_app_applies_nothing_again_without_a_hush() {
+        let mut worker = Worker::new();
+
+        assert_eq!(worker.start(), Some(TapError::ProcessesGone));
+
+        for pid in [MUSIC, CHAT] {
+            assert!(!worker.applied_again(pid));
+            assert!(worker.plays(pid));
+        }
+    }
+
+    #[test]
+    fn a_failed_read_keeps_the_changed_copy_silent_until_a_read_succeeds() {
+        let mut worker = Worker::new();
+        worker.readable.store(false, Ordering::SeqCst);
+        audio_boost::hush(Some(MUSIC));
+
+        assert!(matches!(worker.start(), Some(TapError::Failed { .. })));
+        assert!(!worker.plays(MUSIC));
+        assert!(worker.plays(CHAT));
+
+        worker.state.refresh();
+        assert!(!worker.plays(MUSIC));
+
+        worker.readable.store(true, Ordering::SeqCst);
+        assert_eq!(worker.start(), Some(TapError::ProcessesGone));
+        assert!(worker.applied_again(MUSIC));
+        assert!(worker.plays(MUSIC));
     }
 }

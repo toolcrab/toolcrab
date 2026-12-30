@@ -33,7 +33,6 @@ fn no_cli_or_mcp_process_checks_in_as_an_app() {
     std::thread::sleep(SETTLE);
 
     let mut pids = Vec::new();
-    // `clipboard list` finds no app in the empty home: a one-shot command that fails.
     for args in [
         &["--version"][..],
         &["--help"],

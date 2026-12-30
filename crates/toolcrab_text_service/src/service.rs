@@ -1,14 +1,15 @@
 //! The one owner of the local text model: its files in the models folder, their downloads and
-//! deletion, which one is chosen, the model in memory (through a `TextHolder`) and one status of
+//! deletion, which one is chosen, the model in memory (through a [`TextHolder`]) and one status of
 //! all of it, with subscriptions to its changes. Its parts (the folder, the fetch, the holder)
-//! are made at `start` and let go at `stop`. Starts no thread of its own.
+//! are made at [`TextService::start`] and let go at [`TextService::stop`]. Starts no thread of its
+//! own.
 
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 
-use toolcrab_fetch::set::{self, Downloads, Fetch, ModelState, Report};
+use toolcrab_fetch::set::{self, Downloads, FailureCause, Fetch, ModelState, Report};
 use toolcrab_llm::{ModelKind, Options};
 
 use crate::catalog::{self, Keep, TEXT_DIR, TEXT_MODELS};
@@ -18,19 +19,19 @@ use crate::prompt::{RewriteError, rewrite_error};
 /// The text models as the service knows them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TextModels {
-    /// The chosen model.
     pub chosen: ModelKind,
-    /// `catalog::advised` for `memory`; `None` when it is unknown.
+    /// [`catalog::advised`] for `memory`; `None` when it is unknown.
     pub advised: Option<ModelKind>,
     /// The machine's memory in bytes.
     pub memory: Option<u64>,
-    /// Every model of `catalog::TEXT_MODELS`, in its order.
+    /// Every model of [`TEXT_MODELS`], in its order.
     pub models: Vec<TextModelState>,
     /// The model in memory.
     pub loaded: Option<ModelKind>,
-    /// The last deletion that failed: its model and the file system's error. Cleared when a
-    /// `delete` or `download` of that model starts, and by `stop`.
-    pub delete_error: Option<(ModelKind, String)>,
+    /// The last deletion that failed: its model and why. Cleared when a
+    /// [`TextService::delete`] or [`TextService::download`] of that model starts, and by
+    /// [`TextService::stop`].
+    pub delete_error: Option<(ModelKind, DeleteFailure)>,
 }
 
 impl Default for TextModels {
@@ -62,6 +63,15 @@ pub struct TextModelState {
     pub state: ModelState,
 }
 
+/// Why the file system did not delete a model's file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeleteFailure {
+    /// What a window says.
+    pub cause: FailureCause,
+    /// The error as written, in English, for the CLI, MCP and the log.
+    pub detail: String,
+}
+
 /// Why the service did not do what it was asked.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Refused {
@@ -69,8 +79,8 @@ pub enum Refused {
     Stopped,
     /// The model downloads now.
     Downloading,
-    /// The file system refused; its error.
-    Failed(String),
+    /// The file system refused.
+    Failed(DeleteFailure),
 }
 
 impl fmt::Display for Refused {
@@ -78,7 +88,7 @@ impl fmt::Display for Refused {
         match self {
             Self::Stopped => f.write_str("the text model service is stopped"),
             Self::Downloading => f.write_str("the text model downloads now"),
-            Self::Failed(why) => write!(f, "the text model's file: {why}"),
+            Self::Failed(why) => write!(f, "the text model's file: {}", why.detail),
         }
     }
 }
@@ -88,17 +98,17 @@ impl std::error::Error for Refused {}
 /// Makes the holder of the model in memory.
 pub type MakeHolder = Box<dyn Fn() -> std::io::Result<Arc<dyn TextHolder>> + Send + Sync>;
 
-/// Makes the service's parts; called by `start` only.
+/// Makes the service's parts; called by [`TextService::start`] only.
 pub type MakeParts = Box<dyn Fn() -> std::io::Result<Parts> + Send + Sync>;
 
 /// What the service is made of while it runs.
 pub struct Parts {
-    /// The models folder; the text models live in its `catalog::TEXT_DIR`.
+    /// The models folder; the text models live in its [`TEXT_DIR`].
     pub models: PathBuf,
     pub fetch: Arc<dyn Fetch>,
     /// The machine's memory in bytes, for the advice; `None` when unknown.
     pub memory: Option<u64>,
-    /// Makes the holder; called by `start` only.
+    /// Makes the holder; called by [`TextService::start`] only.
     pub holder: MakeHolder,
 }
 
@@ -122,10 +132,10 @@ struct Started {
     fetch: Arc<dyn Fetch>,
     memory: Option<u64>,
     holder: Arc<dyn TextHolder>,
-    /// Whether each file of `TEXT_MODELS` was on disk at the last look.
+    /// Whether each file of [`TEXT_MODELS`] was on disk at the last look.
     present: [bool; TEXT_MODELS.len()],
-    /// `TextModels::delete_error`.
-    delete_error: Option<(ModelKind, String)>,
+    /// [`TextModels::delete_error`].
+    delete_error: Option<(ModelKind, DeleteFailure)>,
 }
 
 impl Started {
@@ -149,7 +159,7 @@ struct Shared {
     make: MakeParts,
     state: Mutex<State>,
     subscribers: Mutex<(u64, Vec<(u64, Callback)>)>,
-    /// Taken by `start` and `stop`: one holder at a time.
+    /// Taken by [`TextService::start`] and [`TextService::stop`]: one holder at a time.
     life: Mutex<()>,
 }
 
@@ -157,7 +167,7 @@ struct Shared {
 #[derive(Clone)]
 pub struct TextService(Arc<Shared>);
 
-/// A subscription of `TextService::subscribe`; dropping it removes the callback.
+/// A subscription of [`TextService::subscribe`]; dropping it removes the callback.
 #[must_use]
 pub struct Subscription {
     service: Weak<Shared>,
@@ -184,7 +194,7 @@ fn path(dir: &Path, kind: ModelKind) -> PathBuf {
 
 impl TextService {
     /// A stopped service with the default model chosen; calls nothing, spawns nothing and reads
-    /// nothing. `make` gives the parts at each `start`.
+    /// nothing. `make` gives the parts at each [`Self::start`].
     pub fn new(make: MakeParts) -> Self {
         Self(Arc::new(Shared {
             make,
@@ -207,6 +217,8 @@ impl TextService {
 
     /// Makes the parts and the holder, gives it the chosen model and looks which files are on
     /// disk; nothing when started. An error of either maker leaves the service stopped.
+    ///
+    /// Decision record: `docs/adr/0088-model-choice-and-deletion.md`.
     pub fn start(&self) -> std::io::Result<()> {
         {
             let _life = lock(&self.0.life);
@@ -227,7 +239,6 @@ impl TextService {
                     let state = lock(&self.0.state);
                     (state.choice, state.chosen, state.keep)
                 };
-                // Nothing is loaded yet, so this calls no subscriber.
                 holder.configure(kind, path(&dir, kind), keep);
                 let mut state = lock(&self.0.state);
                 if state.choice == choice {
@@ -251,7 +262,7 @@ impl TextService {
 
     /// Stops the download (its part is kept) and lets the parts go: the model leaves memory
     /// once no answer runs. The choice and the last download failure are kept, the last
-    /// deletion failure is not; `start` starts again.
+    /// deletion failure is not; [`Self::start`] starts again.
     pub fn stop(&self) {
         let started = {
             let _life = lock(&self.0.life);
@@ -264,6 +275,8 @@ impl TextService {
     }
 
     /// Chooses the model and how long it stays in memory after an answer.
+    ///
+    /// Decision record: `docs/adr/0088-model-choice-and-deletion.md`.
     pub fn configure(&self, kind: ModelKind, keep: Keep) {
         let mut seen = {
             let mut state = lock(&self.0.state);
@@ -272,8 +285,6 @@ impl TextService {
             state.choice += 1;
             (state.choice, kind, keep, state.holder())
         };
-        // Two at once may reach the holder in either order: whoever gave an older choice gives
-        // the latest one after it.
         while let (choice, kind, keep, Some((holder, dir))) = seen {
             holder.configure(kind, path(&dir, kind), keep);
             let state = lock(&self.0.state);
@@ -285,8 +296,9 @@ impl TextService {
         self.0.notify();
     }
 
-    /// While stopped: `chosen` as set, no model present (so not `ready`), `advised`, `memory`,
-    /// `loaded` and `delete_error` `None`; a download that still ends shows as `Downloads` tells.
+    /// While stopped: `chosen` as set, no model present (so not [`TextModels::ready`]), `advised`,
+    /// `memory`, `loaded` and `delete_error` `None`; a download that still ends shows as
+    /// [`Downloads`] tells.
     pub fn status(&self) -> TextModels {
         let (chosen, models, memory, holder, delete_error) = {
             let state = lock(&self.0.state);
@@ -321,10 +333,11 @@ impl TextService {
         }
     }
 
-    /// Calls `call` after each change of `status` until the `Subscription` is dropped. It runs
-    /// on the thread that made the change (a download's, an answer's, the holder's unloading
-    /// thread, a caller's), may still run once after the `Subscription` was dropped on another
-    /// thread, must be quick, and must not call `start`, `stop`, `configure`, `delete` or `run`.
+    /// Calls `call` after each change of [`Self::status`] until the [`Subscription`] is dropped. It
+    /// runs on the thread that made the change (a download's, an answer's, the holder's unloading
+    /// thread, a caller's), may still run once after the [`Subscription`] was dropped on another
+    /// thread, must be quick, and must not call [`Self::start`], [`Self::stop`],
+    /// [`Self::configure`], [`Self::delete`] or [`Self::run`].
     pub fn subscribe(&self, call: impl Fn() + Send + Sync + 'static) -> Subscription {
         let mut subscribers = lock(&self.0.subscribers);
         subscribers.0 += 1;
@@ -367,8 +380,10 @@ impl TextService {
 
     /// Deletes the file of `kind`, the chosen one too, after taking it out of memory (waits for
     /// an answer that runs); `false` when it was not there. Refused while it downloads or waits
-    /// to, and as `Stopped` when the service was stopped (and maybe started again) during the
-    /// wait. A `Refused::Failed` stays in `TextModels::delete_error`.
+    /// to, and as [`Refused::Stopped`] when the service was stopped (and maybe started again)
+    /// during the wait. A [`Refused::Failed`] stays in [`TextModels::delete_error`].
+    ///
+    /// Decision record: `docs/adr/0088-model-choice-and-deletion.md`.
     pub fn delete(&self, kind: ModelKind) -> Result<bool, Refused> {
         let (holder, dir, cleared) = {
             let mut state = lock(&self.0.state);
@@ -385,12 +400,10 @@ impl TextService {
         let model = catalog::text_model(kind).file;
         let mut result = Err(Refused::Stopped);
         holder.without(&path(&dir, kind), &mut || {
-            // Under the state lock, so no download of it starts between the look and the removal.
             let mut state = lock(&self.0.state);
             let State {
                 downloads, started, ..
             } = &mut *state;
-            // Another holder since the wait may have the model loaded: its file stays.
             let Some(started) = started
                 .as_mut()
                 .filter(|started| Arc::ptr_eq(&started.holder, &holder))
@@ -401,8 +414,12 @@ impl TextService {
             result = if downloads.holds(model.id) {
                 Err(Refused::Downloading)
             } else {
-                set::remove(&started.dir, &[model.fetch_file()])
-                    .map_err(|error| Refused::Failed(error.to_string()))
+                set::remove(&started.dir, &[model.fetch_file()]).map_err(|error| {
+                    Refused::Failed(DeleteFailure {
+                        cause: FailureCause::of_disk(&error),
+                        detail: error.to_string(),
+                    })
+                })
             };
             if let Err(Refused::Failed(why)) = &result {
                 started.delete_error = Some((kind, why.clone()));
@@ -414,9 +431,9 @@ impl TextService {
     }
 
     /// The answer of the chosen model to `user` under the instruction `system`, generated with
-    /// `opts` (`actions::options`), each piece to `on_piece` as it grows; waits for an answer
-    /// that runs. `RewriteError::NoModel` while stopped, `RewriteError::Cancelled` soon after
-    /// `cancel` is set, also while it waits.
+    /// `opts` ([`crate::actions::options`]), each piece to `on_piece` as it grows; waits for an
+    /// answer that runs. [`RewriteError::NoModel`] while stopped, [`RewriteError::Cancelled`] soon
+    /// after `cancel` is set, also while it waits.
     pub fn run(
         &self,
         system: &str,

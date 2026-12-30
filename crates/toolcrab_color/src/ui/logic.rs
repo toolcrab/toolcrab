@@ -1,11 +1,13 @@
-//! What the colour section shows (in the UI language) and how tall it is. Pure, no GPUI.
+//! What the colour section shows (in the UI language) and how tall it is. Pure: no window and no
+//! app state.
 
 use toolcrab_ui::{t, tokens};
 
+use crate::service::PickState;
 use crate::service::color::{Levels, Rgb, contrast, levels};
 use crate::service::format::{Format, ParseError};
 
-/// Height of the header (pick button and swatch), of one format row, of a contrast line.
+/// Height of the header (pick button and swatch).
 pub const HEADER_HEIGHT: f32 = 32.0;
 pub const FORMAT_ROW_HEIGHT: f32 = 26.0;
 pub const CONTRAST_LINE_HEIGHT: f32 = 22.0;
@@ -13,7 +15,21 @@ pub const SWATCH: f32 = 22.0;
 pub const SWATCH_GAP: f32 = 6.0;
 pub const HINT_HEIGHT: f32 = 16.0;
 
-/// The sentence under an input for a text `parse` refused.
+/// The sentence about the last pick when it failed or could not start; the next pick ends it.
+pub fn pick_failure_text(pick: &PickState) -> Option<String> {
+    pick_failure_text_in(&toolcrab_ui::i18n::locale(), pick)
+}
+
+fn pick_failure_text_in(locale: &str, pick: &PickState) -> Option<String> {
+    match pick {
+        PickState::Failed(_, failure) => {
+            Some(crate::service::failure_sentence_in(locale, failure.problem))
+        }
+        PickState::Idle | PickState::Picking(_) | PickState::Done(..) => None,
+    }
+}
+
+/// The sentence under an input for a text [`crate::service::format::parse`] refused.
 pub fn hint_text(error: &ParseError) -> String {
     match error {
         ParseError::Empty => t!("color.hint.empty"),
@@ -90,8 +106,10 @@ pub fn swatches_per_row(width: f32) -> usize {
     (((width + SWATCH_GAP) / (SWATCH + SWATCH_GAP)).floor() as usize).max(1)
 }
 
-/// The section's height for what it shows now.
+/// The section's height for what it shows now; `failure` is the height of the sentence about a
+/// failed pick, when it shows.
 pub fn section_height(
+    failure: Option<f32>,
     formats: usize,
     has_hint: bool,
     comparisons: usize,
@@ -108,9 +126,9 @@ pub fn section_height(
     } else {
         history_rows as f32 * SWATCH + (history_rows - 1) as f32 * SWATCH_GAP
     };
-    // Title line of the history (with "Clear"), then the grid.
     let history = tokens::FOOTER_BUTTON_HEIGHT + grid;
-    HEADER_HEIGHT + gap + input + gap + rows + gap + contrast + gap + history
+    let failure = failure.map_or(0.0, |height| height + gap);
+    HEADER_HEIGHT + gap + failure + input + gap + rows + gap + contrast + gap + history
 }
 
 #[cfg(test)]
@@ -252,23 +270,80 @@ mod tests {
 
     #[test]
     fn the_height_grows_with_rows_history_and_the_hint() {
-        let base = section_height(3, false, 2, 0, 300.0);
+        let base = section_height(None, 3, false, 2, 0, 300.0);
         assert_eq!(
-            section_height(4, false, 2, 0, 300.0),
+            section_height(None, 4, false, 2, 0, 300.0),
             base + FORMAT_ROW_HEIGHT
         );
-        assert_eq!(section_height(3, true, 2, 0, 300.0), base + HINT_HEIGHT);
         assert_eq!(
-            section_height(3, false, 1, 0, 300.0),
+            section_height(None, 3, true, 2, 0, 300.0),
+            base + HINT_HEIGHT
+        );
+        assert_eq!(
+            section_height(None, 3, false, 1, 0, 300.0),
             base - CONTRAST_LINE_HEIGHT
         );
         let per_row = swatches_per_row(300.0);
-        let one_row = section_height(3, false, 2, per_row, 300.0);
+        let one_row = section_height(None, 3, false, 2, per_row, 300.0);
         assert_eq!(one_row, base - HINT_HEIGHT + SWATCH);
         assert_eq!(
-            section_height(3, false, 2, per_row + 1, 300.0),
+            section_height(None, 3, false, 2, per_row + 1, 300.0),
             one_row + SWATCH + SWATCH_GAP,
             "one more wraps"
         );
+        assert_eq!(
+            section_height(Some(48.0), 3, false, 2, 0, 300.0),
+            base + 48.0 + tokens::GAP,
+            "a failure with its gap"
+        );
+    }
+
+    #[test]
+    fn only_a_failed_pick_has_a_sentence_and_it_holds_no_raw_text() {
+        use toolcrab_platform::{ColorPickFailure, ColorPickProblem};
+
+        let failed = |problem| {
+            PickState::Failed(
+                7,
+                ColorPickFailure {
+                    problem,
+                    detail: "Portal request failed (os error 13)".into(),
+                },
+            )
+        };
+        for (problem, sentence) in [
+            (
+                Some(ColorPickProblem::NoPicker),
+                "The colour was not picked: this desktop offers no colour picker. Type or paste \
+                 the colour instead.",
+            ),
+            (
+                Some(ColorPickProblem::Refused),
+                "The colour was not picked: the desktop refused it or could not do it. Try again.",
+            ),
+            (
+                None,
+                "The colour was not picked: something unexpected went wrong. Try again; the log \
+                 says why.",
+            ),
+        ] {
+            assert_eq!(
+                pick_failure_text_in("en", &failed(problem)).as_deref(),
+                Some(sentence)
+            );
+            for language in toolcrab_ui::i18n::LANGUAGES {
+                let text = pick_failure_text_in(language.code, &failed(problem)).unwrap();
+                assert!(!text.contains("os error"), "{}: {text}", language.code);
+                assert_eq!(text == sentence, language.code == "en", "{text}");
+            }
+        }
+        for quiet in [
+            PickState::Idle,
+            PickState::Picking(8),
+            PickState::Done(8, None),
+            PickState::Done(8, Some(Rgb::BLACK)),
+        ] {
+            assert_eq!(pick_failure_text_in("en", &quiet), None, "{quiet:?}");
+        }
     }
 }

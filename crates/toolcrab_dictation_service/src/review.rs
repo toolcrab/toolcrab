@@ -1,37 +1,37 @@
-//! Review after Stop (`[dictation] after_stop = review`): a stopped dictation is not delivered;
-//! the panel shows its text to edit, then pastes it into the app it started in on the user's
-//! word, copies it, closes, or records more words into it (a continuation). The words, the
-//! rule of a lost review and the controller's steps, with those of every paste (`Pending`).
+//! Review after Stop (`[dictation] after_stop = review`): a stopped dictation is not delivered; the
+//! panel shows its text to edit, then pastes it into the app it started in on the user's word,
+//! copies it, closes, or records more words into it (a continuation). The words, the rule of a lost
+//! review and the controller's steps, with those of every paste ([`Pending`]).
 
 use std::sync::mpsc;
 
-use toolcrab_core::notice::{Glyph, Label, Notice};
+use anyhow::Context;
+use toolcrab_core::notice::{Glyph, Label, Notice, Tone};
 use toolcrab_platform::{AppId, KeysDone};
 use toolcrab_speech::wav::{self, WavSink};
 
 use super::deliver::{self, Pending, Phase};
 use super::{
-    COPIED, Controller, Dictation, ENTER_FAILED, Error, Msg, NOT_PASTED_ACCESS, NOT_PASTED_APP,
-    NOT_PASTED_ELEVATED, NOT_PASTED_GONE, NOT_SENT, NOTICE, PASTE_DELAY_MS, PASTE_FAILED, Refusal,
-    SAVE_FAILED, SAVED, State,
+    COPIED, Controller, DELETE_FAILED, Dictation, ENTER_FAILED, Error, Fault, Msg,
+    NOT_PASTED_ACCESS, NOT_PASTED_APP, NOT_PASTED_ELEVATED, NOT_PASTED_GONE, NOT_SENT, NOTICE,
+    PASTE_DELAY_MS, PASTE_FAILED, Refusal, SAVE_FAILED, SAVED, State,
 };
 
 /// What a stopped dictation does (`[dictation] after_stop`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum AfterStop {
-    /// Delivered once transcribed (`deliver::decide`).
+    /// Delivered once transcribed ([`deliver::decide`]).
     #[default]
     Paste,
-    /// Delivered as `Paste`; a paste that happened is followed by an Enter (`SEND_DELAY_MS`).
+    /// Delivered as `Paste`; a paste that happened is followed by an Enter ([`SEND_DELAY_MS`]).
     PasteAndSend,
-    /// Kept in review (`Snapshot::review`) until the user pastes, copies or closes it.
+    /// Kept in review ([`crate::Snapshot::review`]) until the user pastes, copies or closes it.
     Review,
 }
 
 impl AfterStop {
     pub const ALL: [Self; 3] = [Self::Paste, Self::PasteAndSend, Self::Review];
 
-    /// The config word.
     pub fn as_config(self) -> &'static str {
         match self {
             Self::Paste => "paste",
@@ -46,8 +46,9 @@ impl AfterStop {
             .find(|after| after.as_config() == word)
     }
 
-    /// What it does where the review panel can show (`panel`: `Capability::OverlayWindows`)
-    /// or not: `Review` is `Paste` without it, as nothing would show the text.
+    /// What it does where the review panel can show (`panel`:
+    /// [`toolcrab_platform::Capability::OverlayWindows`]) or not: `Review` is `Paste` without it,
+    /// as nothing would show the text.
     pub fn with_panel(self, panel: bool) -> Self {
         if panel || self != Self::Review {
             self
@@ -58,8 +59,8 @@ impl AfterStop {
 }
 
 /// What the stop of a dictation does by `after`: one started with Toolcrab itself in front
-/// (`Snapshot::recording_in_toolcrab`) has nothing to paste into and is kept in review. Its
-/// automatic actions still run there.
+/// ([`crate::Snapshot::recording_in_toolcrab`]) has nothing to paste into and is kept in review.
+/// Its automatic actions still run there.
 pub fn ending(after: AfterStop, in_toolcrab: bool) -> AfterStop {
     if in_toolcrab {
         AfterStop::Review
@@ -83,7 +84,6 @@ pub enum ReviewHotkey {
 impl ReviewHotkey {
     pub const ALL: [Self; 3] = [Self::Paste, Self::PasteAndSend, Self::NewDictation];
 
-    /// The config word.
     pub fn as_config(self) -> &'static str {
         match self {
             Self::Paste => "paste",
@@ -99,16 +99,18 @@ impl ReviewHotkey {
     }
 }
 
-/// The dictation in review: from its stop until a paste lands, a copy, a close, the next start,
-/// its delete, a failed or empty transcription. With `AfterStop::Paste` or `PasteAndSend` only
-/// from the start of its automatic actions (`[dictation] auto_actions`) until they deliver it.
-/// Never kept across restarts of the service.
+/// The dictation in review: from its stop, or from a continuation begun with no review open, until
+/// a paste lands, a copy, a close, the next start, its delete, a failed or empty transcription.
+/// With [`AfterStop::Paste`] or [`AfterStop::PasteAndSend`] only from the start of its automatic
+/// actions (`[dictation] auto_actions`) until they deliver it. Never kept across restarts of the
+/// service.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Review {
-    /// The dictation; its text and state are in `Snapshot::dictations` (it may still be
+    /// The dictation; its text and state are in [`crate::Snapshot::dictations`] (it may still be
     /// transcribing).
     pub id: String,
-    /// The app in front at its start (`Dictation::app`); `None` when unknown.
+    /// The app in front at its start ([`Dictation::app`]); `None` when unknown, or when it no
+    /// longer runs as a continuation opens the review.
     pub app: Option<AppId>,
     /// Paste and paste-and-send are offered: this session sends the paste keys and brings
     /// another app to the front, and `app` is known. False (Wayland, an unknown app, a dictation
@@ -126,12 +128,12 @@ pub enum ReviewState {
     Pasting { send: bool },
     /// The last paste did not happen; the text is on the clipboard, the review stays open.
     Failed(ReviewFailure),
-    /// The result of the automatic actions of a paste-and-send (`[dictation] send_preview`):
-    /// pasted and sent by itself at `until_ms` (`Clock::now_ms`) unless held first.
+    /// The result of the automatic actions of a paste-and-send (`[dictation] send_preview`): pasted
+    /// and sent by itself at `until_ms` ([`crate::Clock::now_ms`]) unless held first.
     Sending { until_ms: u64 },
-    /// More words are recorded into it (`Dictation::continued`), then decoded; `Open` again
-    /// once they are in its text or cancelled. Every review call is refused meanwhile, a close
-    /// too; Stop and Cancel are those of a recording.
+    /// More words are recorded into it ([`Dictation::continued`]), then decoded; `Open` again once
+    /// they are in its text or cancelled. Every review call is refused meanwhile, a close too; Stop
+    /// and Cancel are those of a recording.
     Continuing,
 }
 
@@ -143,7 +145,7 @@ pub enum ReviewFailure {
     /// The app is not running any more, has no window, or the system refused to bring it
     /// forward; the system's reason.
     AppGone(String),
-    /// The app did not come to the front within `ACTIVATE_WAIT_MS`.
+    /// The app did not come to the front within [`ACTIVATE_WAIT_MS`].
     NotInFront,
     /// The app runs as administrator and Toolcrab does not: it takes no keys from Toolcrab.
     Elevated,
@@ -153,12 +155,13 @@ pub enum ReviewFailure {
 
 /// How long the app may take to come to the front after the request: 1 s. Ours.
 pub const ACTIVATE_WAIT_MS: u64 = 1_000;
-/// From the paste keys to the Enter of a paste-and-send (review or `AfterStop::PasteAndSend`): 250 ms, so that the app has taken the
-/// pasted text (some read the clipboard asynchronously) before Enter sends it. Ours.
+/// From the paste keys to the Enter of a paste-and-send (review or [`AfterStop::PasteAndSend`]):
+/// 250 ms, so that the app has taken the pasted text (some read the clipboard asynchronously)
+/// before Enter sends it. Ours.
 pub const SEND_DELAY_MS: u64 = 250;
 /// How long the answer to sent keys may take before they count as not sent, on
-/// `Clock::monotonic_ms`: the Linux portal's limit for sending them after the ask, on the same
-/// clock, plus `KEYS_SEND_MS`, 3 s; the keys never go out later.
+/// [`crate::Clock::monotonic_ms`]: the Linux portal's limit for sending them after the ask, on the
+/// same clock, plus [`KEYS_SEND_MS`], 3 s; the keys never go out later.
 pub const KEYS_ANSWER_MS: u64 =
     toolcrab_platform::linux::remote_desktop::KEYS_LIMIT.as_millis() as u64 + KEYS_SEND_MS;
 /// From the portal's decision to send the keys to their answer here: the key presses and the
@@ -192,13 +195,15 @@ impl Controller {
         }
     }
 
-    /// Records more words into `id` in review, to go into `text` (the field's text, saved as
-    /// the edit first; `None`: its text) at byte offset `at` (`dictation::caret`; `None`: the
-    /// end) once decoded. Refused while anything records, a paste or a send is under way or a
-    /// text action works on it. With no review open, a done `id` opens its own, continued from
+    /// Records more words into `id` in review, to go into `text` (the field's text, saved as the
+    /// edit first; `None`: its text) at byte offset `at` ([`crate::dictation::caret`]; `None`: the
+    /// end) once decoded. Refused while anything records, a paste or a send is under way or a text
+    /// action works on it. With no review open, a done `id` opens its own, continued from
     /// Toolcrab's window: it pastes into the app it started in while that app runs
-    /// (`open_review`); where the panel cannot show, none opens and the text is delivered once
-    /// decoded.
+    /// ([`Self::open_review`]); where the panel cannot show, none opens and the text is delivered
+    /// once decoded.
+    ///
+    /// Decision record: `docs/adr/0081-dictation-review-and-continuation.md`.
     pub(super) fn review_continue(
         &mut self,
         id: &str,
@@ -229,14 +234,15 @@ impl Controller {
         let audio = self
             .store
             .audio_path(id)
-            .map_err(|error| Error::Failed(format!("{error:#}")))?;
+            .map_err(|error| Error::Failed(Fault::of(error)))?;
         let samples = wav::sample_count(&audio)
-            .map_err(|error| Error::Failed(format!("the recording cannot be read: {error}")))?;
+            .context("the recording cannot be read")
+            .map_err(|error| Error::Failed(Fault::of(error)))?
+            .min(self.list[i].audio_end());
         let (capture, on_air) = self.take_mic()?;
         if !field.trim().is_empty() {
             self.review_edit(id, Some(&field))?;
         }
-        // The paste target stays the one of its first start, though Toolcrab is in front now.
         let target = match &self.review {
             Some(review) => review.app.clone(),
             None => self.paste_target(id, true).0,
@@ -251,14 +257,14 @@ impl Controller {
             None if self.outlet.panel_offered() => {
                 self.open_review(id, ReviewState::Continuing, true);
             }
-            // Delivered once decoded, as a stop without review delivers.
             None => {}
         }
         Ok(())
     }
 
     /// Ends the continuation of `id`, whose recording just ended: its audio is cut back and
-    /// its review, when open, takes the text as it was.
+    /// its review, when open, takes the text as it was. Audio that cannot be cut back is
+    /// [`Error::Logged`]; the continuation has ended all the same.
     pub(super) fn cancel_continuation(&mut self, id: &str, from: u32) -> Result<(), Error> {
         if let Some(current) = self.current.as_ref().filter(|c| c.id == id) {
             current.abort();
@@ -267,18 +273,14 @@ impl Controller {
         let cut = self
             .store
             .audio_path(id)
-            .map_err(|error| format!("{error:#}"))
-            .and_then(|path| {
-                WavSink::append(&path, from)
-                    .and_then(WavSink::finish)
-                    .map_err(|error| error.to_string())
-            });
-        if let Err(error) = cut {
-            log::warn!("dictation {id}: the cancelled part stays in the audio: {error}");
-        }
+            .and_then(|path| Ok(WavSink::append(&path, from).and_then(WavSink::finish)?));
         self.step(id, Dictation::cancel)?;
         self.continued_done(id);
-        Ok(())
+        cut.map(drop).map_err(|error| {
+            let fault = Fault::of(error.context("the cancelled part stays in the audio"));
+            log::warn!("{DELETE_FAILED}: dictation {id}: {fault}");
+            Error::Logged(fault)
+        })
     }
 
     /// The continuation of `id` ended: its review, when open, waits for the user again.
@@ -290,8 +292,9 @@ impl Controller {
     }
 
     /// The continuation of `id` ended: nothing is delivered. The new words, if any were heard
-    /// (`added`), are in its text: its review shows them, or `SAVED` says so when that is gone
-    /// (a restart, a newer dictation, a failed decode).
+    /// (`added`), are in its text: its review shows them, or [`SAVED`] says so when that is gone (a
+    /// restart, a newer dictation, a failed decode). After a quiet stop, or for a dictation
+    /// recovered from an interruption, nothing is said.
     pub(super) fn merged(&mut self, id: &str, added: bool) {
         if self.review.as_ref().is_some_and(|r| r.id == id) {
             self.continued_done(id);
@@ -305,10 +308,9 @@ impl Controller {
         }
     }
 
-    /// Saves `text`, when given, as the edit of `id` through `Dictation::edit`, the main
-    /// window's path: the same text (trimmed) changes and writes nothing. A failed write
-    /// (`Error::Failed`) shows `SAVE_FAILED`; every review call that takes the field's text
-    /// keeps the review open then.
+    /// Saves `text`, when given, as the edit of `id`: the same text (trimmed) changes and writes
+    /// nothing. A failed write ([`Error::Failed`]) shows [`SAVE_FAILED`]; every review call that
+    /// takes the field's text keeps the review open then.
     pub(super) fn review_edit(&mut self, id: &str, text: Option<&str>) -> Result<(), Error> {
         let Some(text) = text else { return Ok(()) };
         self.not_rewriting(id)?;
@@ -322,10 +324,10 @@ impl Controller {
         edited
     }
 
-    /// Shows `SAVE_FAILED` when `written` is a failed write.
+    /// Shows [`SAVE_FAILED`] when `written` is a failed write.
     pub(super) fn not_saved(&self, written: &Result<(), Error>) {
-        if let Err(Error::Failed(reason)) = written {
-            let notice = super::failure_notice(SAVE_FAILED, reason.clone());
+        if let Err(Error::Failed(fault)) = written {
+            let notice = super::failure_notice(SAVE_FAILED, fault);
             self.glances.notice(notice);
         }
     }
@@ -388,7 +390,7 @@ impl Controller {
         Ok(())
     }
 
-    /// `deliver::takes_keys` for `app` now.
+    /// [`deliver::takes_keys`] for `app` now.
     fn takes_keys(&self, app: &AppId) -> bool {
         let front = self.outlet.frontmost();
         deliver::takes_keys(app, front.as_ref(), self.outlet.toolcrab_active())
@@ -406,9 +408,11 @@ impl Controller {
         }
     }
 
-    /// Runs the step of the paste under way that is due at `now`. The keys go out only while
-    /// the target app still takes them (`deliver::turned_away`); else the text stays copied,
-    /// or, already pasted, stays unsent.
+    /// Runs the step of the paste under way that is due at `now`. The keys go out only while the
+    /// target app still takes them ([`deliver::turned_away`]); else the text stays copied, or,
+    /// already pasted, stays unsent.
+    ///
+    /// Decision record: `docs/adr/0076-dictation-delivery.md`.
     pub(super) fn delivery_due(&mut self, now: u64) {
         let Some(pending) = self.pending.take() else {
             return;
@@ -432,13 +436,10 @@ impl Controller {
         };
         match pending.phase {
             Phase::Answer { enter } => {
-                // The answer may have come before its wake-up was handled.
                 let answered = self.answer.as_ref().and_then(|a| a.try_recv().ok());
                 let waited = self.clock.monotonic_ms().saturating_sub(self.answer_asked);
                 let result = match answered {
                     Some(result) => result,
-                    // The wall clock jumped (a suspend, a clock step): the system's limit for
-                    // the keys has not run out on its own clock, so they may still go out.
                     None if waited < KEYS_ANSWER_MS && self.answer.is_some() => {
                         let left = KEYS_ANSWER_MS - waited;
                         self.pending = Some(next(pending.phase, now + left));
@@ -482,8 +483,8 @@ impl Controller {
         }
     }
 
-    /// Sends the paste keys, or the Enter when `enter`, of `pending`; their answer is taken at
-    /// once when given before the send returns, else awaited as `Phase::Answer`.
+    /// Sends the paste keys, or the Enter when `enter`, of `pending`; their answer is taken at once
+    /// when given before the send returns, else awaited as [`Phase::Answer`].
     fn send_keys(&mut self, pending: Pending, enter: bool, now: u64) {
         let (reply, answer) = mpsc::channel();
         let wake = self.tx.clone();
@@ -511,7 +512,7 @@ impl Controller {
         }
     }
 
-    /// Takes the answer to the keys of `Phase::Answer` when it came; one for keys no longer
+    /// Takes the answer to the keys of [`Phase::Answer`] when it came; one for keys no longer
     /// awaited is dropped.
     pub(super) fn keys_answer_came(&mut self) {
         let Some(result) = self.answer.as_ref().and_then(|a| a.try_recv().ok()) else {
@@ -539,6 +540,8 @@ impl Controller {
     }
 
     /// The keys of `pending`, its Enter when `enter`, went out at `now` or did not (`result`).
+    ///
+    /// Decision record: `docs/adr/0076-dictation-delivery.md`.
     fn keys_answered(
         &mut self,
         pending: Pending,
@@ -575,11 +578,10 @@ impl Controller {
                 self.sent(now);
                 self.delivered(&pending);
             }
-            // The text went in: a failed Enter must not offer a second paste.
             (true, Err(error)) => {
                 self.delivered(&pending);
-                let notice = Notice::new(NOTICE, Glyph::Dictation, Label::key(ENTER_FAILED))
-                    .detail(format!("{error:#}"));
+                log::warn!("the Enter was not sent: {error:#}");
+                let notice = Notice::new(NOTICE, Glyph::Dictation, Label::key(ENTER_FAILED));
                 self.glances.notice(notice);
             }
         }
@@ -596,11 +598,11 @@ impl Controller {
 
     /// The paste could not be sent: `reason`, the system's.
     fn delivery_failed(&mut self, pending: &Pending, reason: String) {
+        log::warn!("the paste was not sent: {reason}");
         if pending.review {
             self.review_failed(ReviewFailure::Failed(reason));
         } else {
-            let notice = super::failure_notice(PASTE_FAILED, reason);
-            self.glances.notice(notice);
+            self.glances.notice(paste_failed());
         }
     }
 
@@ -612,7 +614,7 @@ impl Controller {
         self.end_review();
     }
 
-    /// Keeps the review open as `Failed(why)` and says so beside the copy.
+    /// Keeps the review open as [`Failed(why)`](ReviewState::Failed) and says so beside the copy.
     fn review_failed(&mut self, why: ReviewFailure) {
         self.pending.take_if(|p| p.review);
         self.paste_stopped();
@@ -621,7 +623,7 @@ impl Controller {
             ReviewFailure::AppGone(_) => self.copied(Some(NOT_PASTED_GONE)),
             ReviewFailure::NotInFront => self.copied(Some(NOT_PASTED_APP)),
             ReviewFailure::Elevated => self.copied(Some(NOT_PASTED_ELEVATED)),
-            ReviewFailure::Failed(reason) => super::failure_notice(PASTE_FAILED, reason.clone()),
+            ReviewFailure::Failed(_) => paste_failed(),
         };
         self.glances.notice(notice);
         if let Some(review) = &mut self.review {
@@ -630,7 +632,7 @@ impl Controller {
         self.dirty = true;
     }
 
-    /// The paste target of a review of `id` (`Review::app`, `Review::can_paste`): the app it
+    /// The paste target of a review of `id` ([`Review::app`], [`Review::can_paste`]): the app it
     /// started in; one opened `later` from the list keeps it only while it runs.
     fn paste_target(&self, id: &str, later: bool) -> (Option<AppId>, bool) {
         let app = self
@@ -642,8 +644,8 @@ impl Controller {
         (app, can_paste)
     }
 
-    /// Opens the review of `id` in `state`, as a stop with `AfterStop::Review` does; `later`:
-    /// from the list, long after its stop (`paste_target`).
+    /// Opens the review of `id` in `state`, as a stop with [`AfterStop::Review`] does; `later`:
+    /// from the list, long after its stop ([`Self::paste_target`]).
     pub(super) fn open_review(&mut self, id: &str, state: ReviewState, later: bool) {
         let (app, can_paste) = self.paste_target(id, later);
         self.review = Some(Review {
@@ -655,7 +657,7 @@ impl Controller {
         self.dirty = true;
     }
 
-    /// When the preview of a paste-and-send ends (`ReviewState::Sending`).
+    /// When the preview of a paste-and-send ends ([`ReviewState::Sending`]).
     pub(super) fn preview_due(&self) -> Option<u64> {
         match self.review.as_ref()?.state {
             ReviewState::Sending { until_ms } => Some(until_ms),
@@ -663,8 +665,8 @@ impl Controller {
         }
     }
 
-    /// The review's window is on screen (`on`) or not. A send preview once hidden is held for
-    /// good (`review_hold`): it must never send by itself when shown again much later.
+    /// The review's window is on screen (`on`) or not. A send preview once hidden is held for good
+    /// ([`Self::review_hold`]): it must never send by itself when shown again much later.
     pub(super) fn set_review_on_screen(&mut self, on: bool) {
         self.review_on_screen = on;
         if let Some(id) = self.review.as_ref().filter(|_| !on).map(|r| r.id.clone()) {
@@ -713,15 +715,15 @@ impl Controller {
         }
     }
 
-    /// A paste from review stopped: before its keys the copy stays plain; after them (its Enter
-    /// not sent) what the pasteboard held still goes back at `put_back_at`.
+    /// A paste from review stopped: before its keys the copy stays plain; after them (its Enter not
+    /// sent) what the pasteboard held still goes back at [`Self::put_back_at`].
     fn paste_stopped(&mut self) {
         if self.put_back_at.is_none() {
             self.not_pasted();
         }
     }
 
-    /// The `COPIED` notice, with the key of why it was not pasted.
+    /// The [`COPIED`] notice, with the key of why it was not pasted.
     fn copied(&self, why: Option<&'static str>) -> Notice {
         let notice = Notice::new(NOTICE, Glyph::Dictation, Label::key(COPIED));
         match why {
@@ -733,6 +735,10 @@ impl Controller {
     pub(super) fn notice_copied(&self, why: Option<&'static str>) {
         self.glances.notice(self.copied(why));
     }
+}
+
+fn paste_failed() -> Notice {
+    Notice::new(NOTICE, Glyph::Dictation, Label::key(PASTE_FAILED)).tone(Tone::Error)
 }
 
 #[cfg(test)]

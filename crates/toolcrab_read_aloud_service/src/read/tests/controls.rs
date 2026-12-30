@@ -128,12 +128,10 @@ pub(super) fn play(rig: &Rig, ms: u64) {
     });
 }
 
-/// The output is held.
 fn held(rig: &Rig) -> bool {
     rig.sounds.hold.load(Ordering::SeqCst)
 }
 
-/// Holds the output by its budget from now on.
 fn hold_by_budget(rig: &Rig) {
     *lock(&rig.sounds.budget) = Some(0);
     rig.sounds.hold.store(false, Ordering::SeqCst);
@@ -346,7 +344,7 @@ fn a_resume_whose_output_cannot_start_ends_the_reading_as_failed_and_tells() {
     rig.sounds.fail_start.store(true, Ordering::SeqCst);
     assert_eq!(control(&rig, Control::Resume), Ok(()));
     assert!(!paused(&rig), "the answer is the state asked for");
-    let failed = ReadError::Failed("the device is gone".into());
+    let failed = Failure::output("the device is gone");
     assert_eq!(rig.ended(id), Outcome::Failed(failed.clone()));
     assert_eq!(rig.cues(), [Cue::Accepted, Cue::Error]);
     assert_eq!(rig.sounds.notices(), [failed]);

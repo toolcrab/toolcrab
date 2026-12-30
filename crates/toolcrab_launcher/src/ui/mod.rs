@@ -1,11 +1,10 @@
-//! The "Launcher" section (gpui + gpui-component): a search field over a grid of tiles, the same
-//! in the popover, the island and the main window; in the launcher window each tile has a row of
-//! its own (`Layout`). A click on an app's tile opens it through
-//! `Launcher`, one on a tile of Toolcrab's own actions runs it through the `UiRegistry`; the keys
-//! are optional extras. The microphone button in the field fills it with one spoken phrase
-//! (`Phrase`), which opens nothing by itself; without the speech model the line under the field
-//! offers its download (`phrase_line`). Only the rows in view are built, and only their icons are
-//! loaded.
+//! The "Launcher" section (gpui + gpui-component): a search field over a grid of tiles, the same in
+//! the popover, the island and the main window; in the launcher window each tile has a row of its
+//! own ([`Layout`]). A click on an app's tile opens it through [`Launcher`], one on a tile of
+//! Toolcrab's own actions runs it through the [`UiRegistry`]; the keys are optional extras. The
+//! microphone button in the field fills it with one spoken phrase ([`Phrase`]), which opens nothing
+//! by itself; without the speech model the line under the field offers its download
+//! ([`mod@phrase_line`]). Only the rows in view are built, and only their icons are loaded.
 
 mod card;
 pub mod contract;
@@ -31,16 +30,17 @@ use std::time::{Duration, Instant};
 use futures::StreamExt;
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, ClickEvent, Context, Div, Entity, EntityId, EntityInputHandler, FocusHandle,
-    Focusable, FontWeight, Image, ImageFormat, KeyBinding, KeyDownEvent, KeyUpEvent, Keystroke,
-    Modifiers, MouseButton, NoAction, ObjectFit, Role, ScrollHandle, SharedString, Subscription,
-    WeakEntity, Window, WindowTextSystem, actions, canvas, div, img, px,
+    AnyElement, App, Context, Div, Entity, EntityId, EntityInputHandler, FocusHandle, Focusable,
+    FontWeight, Image, ImageFormat, KeyBinding, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers,
+    MouseButton, NoAction, ObjectFit, Role, ScrollHandle, SharedString, Subscription, WeakEntity,
+    Window, WindowTextSystem, actions, canvas, div, img, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{ActiveTheme, Icon, Sizable, h_flex, v_flex};
 use toolcrab_platform::{AppId, utc_offset};
+use toolcrab_ui::clicks::{OnEachPress, OnFirstClick};
 use toolcrab_ui::feature::{Action, OnChange, UiRegistry};
 use toolcrab_ui::phrase::{self, Mic, Phrase, SetupButton};
 use toolcrab_ui::rows::Rows;
@@ -62,12 +62,12 @@ use times::{Period, Times};
 
 const CONTEXT: &str = "LauncherSection";
 const ICON_SIZE: f32 = 32.0;
-/// The size of an icon beside its title (`Layout::List`).
+/// The size of an icon beside its title ([`Layout::List`]).
 const LINE_ICON_SIZE: f32 = 28.0;
 /// The largest icon drawn, sharp at 2×.
 const ICON_PIXELS: u32 = 64;
 const NAME_SIZE: f32 = 12.0;
-/// The size of a title beside its icon (`Layout::List`).
+/// The size of a title beside its icon ([`Layout::List`]).
 const LINE_NAME_SIZE: f32 = 17.0;
 const MIC_SIZE: f32 = 28.0;
 /// Beside a chip's name, inside the outline.
@@ -83,30 +83,26 @@ const LOOK_GAP: Duration = Duration::from_secs(5 * 60);
 actions!(
     launcher,
     [
-        /// Select the tile to the left.
         SelectLeft,
-        /// Select the tile to the right.
         SelectRight,
-        /// Select the tile above.
         SelectUp,
-        /// Select the tile below.
         SelectDown,
-        /// End the drag of a file, else the listening, else list the files of all times again, else
-        /// clear the search, or close when it is empty.
+        /// End the drag of a file, else the listening, else go back from the files of one mass or
+        /// one time, else clear the search, or close when it is empty.
         Dismiss,
     ]
 );
 
 /// Registers the section's key bindings. Call once, after `gpui_component::init`.
+///
+/// Decision record: `docs/adr/0045-launcher-keyboard-stays-in-field.md`.
 pub fn init(cx: &mut App) {
-    // For the field too: it binds these keys itself, and the deepest context wins.
     for context in [CONTEXT, "LauncherSection > Input"] {
         cx.bind_keys([
             KeyBinding::new("left", SelectLeft, Some(context)),
             KeyBinding::new("right", SelectRight, Some(context)),
             KeyBinding::new("up", SelectUp, Some(context)),
             KeyBinding::new("down", SelectDown, Some(context)),
-            // An action cannot tell a held key; the section's `on_key_down` opens the tile.
             KeyBinding::new("enter", NoAction {}, Some(context)),
             KeyBinding::new("escape", Dismiss, Some(context)),
         ]);
@@ -121,7 +117,7 @@ const LEFT_OUT: [&str; 4] = [
     "audio.mic_mute",
 ];
 
-/// The actions the section offers now, without those of `LEFT_OUT`; none without a registry.
+/// The actions the section offers now, without those of [`LEFT_OUT`]; none without a registry.
 pub fn offered(cx: &App) -> Vec<Action> {
     let Some(uis) = cx.try_global::<UiRegistry>() else {
         return Vec::new();
@@ -148,21 +144,22 @@ struct Failure {
     number: u64,
 }
 
-/// The launcher as a GPUI entity: it wakes its observers when the list, an icon, the last
-/// failure, the state of a folder of the file search or its index changed, or an answer of that
-/// search or the picture of a file came.
-/// It is the one owner of `Files::on_change`, `FileSearch::on_change` and `Pictures::on_change`.
+/// The launcher as a GPUI entity: it wakes its observers when the list, an icon, the last failure,
+/// the state of a folder of the file search or its index changed, or an answer of that search or
+/// the picture of a file came. It is the one owner of
+/// [`crate::service::files::service::Files::on_change()`], [`FileSearch::on_change()`] and
+/// [`Pictures::on_change()`].
 pub struct LauncherModel {
     launcher: Arc<Launcher>,
     files: Arc<crate::service::files::service::Files>,
     file_search: Arc<FileSearch>,
-    /// `FileSearch::results` as the observers were last told of them. Every section sees an answer
-    /// here before one that lacks its own can ask again, which would replace that answer.
+    /// [`FileSearch::results`] as the observers were last told of them. Every section sees an
+    /// answer here before one that lacks its own can ask again, which would replace that answer.
     file_results: Arc<FileResults>,
     pictures: Pictures,
-    /// As `Files::folders` gave them last.
+    /// As [`crate::service::files::service::Files::folders`] gave them last.
     folders: Vec<crate::service::files::service::FolderStatus>,
-    /// Those of `folders` that were read before (`folders::was_read`).
+    /// Those of `folders` that were read before ([`folders::was_read`]).
     read_before: std::collections::HashSet<std::path::PathBuf>,
     /// [`searched::settled`] of `folders`.
     settled: Vec<crate::service::files::service::FolderStatus>,
@@ -173,17 +170,18 @@ pub struct LauncherModel {
     /// Whether a reading the user waits for has not ended, as last seen.
     is_reading: bool,
     /// Grows when `is_reading` ended, and when the first reading of a folder did while others are
-    /// still read: a section then asks for its files again.
+    /// still read.
     readings: u64,
     /// Whether what [`Self::look_again`] asked for has not ended, as last looked at.
     is_looking_again: bool,
-    /// `Files::index` as last looked at, also after a reading that no state shows.
+    /// [`crate::service::files::service::Files::index`] as last looked at, also after a reading
+    /// that no state shows.
     index: Weak<FileIndex>,
-    /// The user's own folders, which `card.rs` offers to search; none until `offer_folders`.
+    /// The user's own folders, which [`card`] offers to search; none until [`Self::offer_folders`].
     offered: Vec<std::path::PathBuf>,
     /// Whether the last try to open the system's folder window failed.
     picker_failed: bool,
-    /// By `Item::key`; `None` while an icon loads and for an app without one.
+    /// By [`crate::service::Item::key`]; `None` while an icon loads and for an app without one.
     icons: HashMap<String, Option<Arc<Image>>>,
     failed: Option<Failure>,
     failures: u64,
@@ -194,7 +192,7 @@ pub struct LauncherModel {
 }
 
 impl LauncherModel {
-    /// Creates the model and starts listening for changes. Create it once per app.
+    /// Create it once per app.
     pub fn with_files(
         launcher: Arc<Launcher>,
         files: Arc<crate::service::files::service::Files>,
@@ -260,10 +258,10 @@ impl LauncherModel {
     }
 
     /// Takes the folders' states and the index from the service; true when one changed or a reading
-    /// or a look ended.
+    /// or a look ended. A folder that went, came back and was read since the last look shows no
+    /// reading.
     fn take_folders(&mut self) -> bool {
         use crate::service::files::roots::FolderState::{Reading, Waiting};
-        // Of one moment: with the end of a reading or a look its index is seen too.
         let seen = self.files.seen();
         let (now, index) = (seen.folders, seen.index);
         let has_looked = self.is_looking_again && !seen.is_looking_again;
@@ -273,7 +271,6 @@ impl LauncherModel {
         let is_reading = now
             .iter()
             .any(|status| matches!(status.state, Waiting | Reading));
-        // A folder that went, came back and was read since the last look shows no reading.
         let is_anew = self.folders.iter().any(|old| {
             now.iter()
                 .any(|status| status.chosen == old.chosen && status.added != old.added)
@@ -297,13 +294,13 @@ impl LauncherModel {
     }
 
     /// Asks for a picture of the file at `path` that fits in `width` × `height` points at `scale`
-    /// pixels per point; gives the `Picture::generation` of the answer ([`Pictures::ask`]).
+    /// pixels per point; gives the [`Picture::generation`] of the answer ([`Pictures::ask`]).
     pub fn ask_picture(&self, path: &std::path::Path, width: f64, height: f64, scale: f64) -> u64 {
         self.pictures.ask(path, width, height, scale)
     }
 
-    /// The last answer to `ask_picture`, also while a newer one is awaited; none after
-    /// `forget_picture`.
+    /// The last answer to [`Self::ask_picture`], also while a newer one is awaited; none after
+    /// [`Self::forget_picture`].
     pub fn picture(&self) -> Option<Arc<Picture>> {
         self.pictures.latest()
     }
@@ -374,7 +371,8 @@ impl LauncherModel {
         self.files.refresh_now();
     }
 
-    /// Reads again the folders that are old or quick to read; returns at once and shows nothing.
+    /// [`Files::refresh`](crate::service::files::service::Files::refresh); returns at once and
+    /// shows nothing.
     fn refresh_old_folders(&self) {
         self.files.refresh();
     }
@@ -402,7 +400,6 @@ impl LauncherModel {
         }
     }
 
-    /// Stops the reading of the folder `chosen`.
     pub fn stop_reading(&self, chosen: &std::path::Path) {
         self.files.stop_reading(chosen);
     }
@@ -435,7 +432,6 @@ impl LauncherModel {
     fn open(&mut self, key: &str, title: String, cx: &mut Context<Self>) {
         let opening = self.launcher.open(key);
         cx.spawn(async move |model, cx| {
-            // Cancelled: the feature was turned off.
             let Ok(result) = opening.await else { return };
             let _ = model.update(cx, |model, cx| {
                 if let Some(failed) = logic::fails(&result) {
@@ -487,8 +483,7 @@ impl LauncherModel {
     }
 }
 
-/// The section for `presentation`. `model` is the app's one `LauncherModel`; `close` closes the
-/// window it is shown in.
+/// `model` is the app's one [`LauncherModel`]; `close` closes the window it is shown in.
 pub fn section(
     model: Entity<LauncherModel>,
     close: CloseSection,
@@ -539,7 +534,7 @@ pub struct LauncherSection {
     /// The number of its newest request for the files to go on with, or of a newer one of another
     /// section whose answer it took.
     newest_recent: u64,
-    /// `LauncherModel::index` when the files were last asked for.
+    /// [`LauncherModel::index`] when the files were last asked for.
     asked_index: Weak<FileIndex>,
     /// When it last had the folders looked at again because a text found no file; `None` after an
     /// opening, and once the user asks for something [`LOOK_GAP`] later.
@@ -551,9 +546,10 @@ pub struct LauncherSection {
     offers_recent: bool,
     /// As last looked at.
     file_state: FileState,
-    /// `LauncherModel::has_first_reading` as last looked at.
+    /// [`LauncherModel::has_first_reading`] as last looked at.
     has_first_reading: bool,
-    /// `LauncherModel::readings` when the files were last asked for or that number last looked at.
+    /// [`LauncherModel::readings`] when the files were last asked for or that number last looked
+    /// at.
     readings: u64,
     card: card::Card,
     /// The lines of the text that says where files were searched, as last measured, also before it
@@ -600,7 +596,7 @@ pub struct LauncherSection {
     /// The state gpui keeps while the section is drawn frame after frame; another one tells
     /// that the section was opened, also by the pointer or by going back to its tab.
     shown: Option<EntityId>,
-    /// Whether this opening has not chosen the offered folders yet (`choose_for_user`).
+    /// Whether this opening has not chosen the offered folders yet ([`Self::choose_for_user`]).
     awaits_user: bool,
     /// The tiles held after the last open or action, after the user asked for the files of a time
     /// or a mass or pressed a chip of what was understood, or after the list or the notice above it
@@ -634,6 +630,7 @@ pub struct LauncherSection {
 }
 
 impl LauncherSection {
+    /// Decision record: `docs/adr/0045-launcher-keyboard-stays-in-field.md`.
     fn new(
         model: Entity<LauncherModel>,
         close: CloseSection,
@@ -646,7 +643,6 @@ impl LauncherSection {
         let search = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder.clone()));
         let mut subscriptions = vec![
             cx.observe(&model, |this, model, cx| {
-                // An icon that came changes no tile.
                 let snapshot = model.read(cx).launcher.snapshot();
                 if !Arc::ptr_eq(&snapshot, &this.snapshot) {
                     this.follow_list(cx);
@@ -655,7 +651,6 @@ impl LauncherSection {
                 cx.notify();
             }),
             cx.subscribe(&search, |this, search, event: &InputEvent, cx| {
-                // Only the user's change comes here: `set_value` emits none.
                 if matches!(event, InputEvent::Change) {
                     this.end_phrase(cx);
                     let query = search.read(cx).value().to_string();
@@ -663,7 +658,6 @@ impl LauncherSection {
                 }
             }),
         ];
-        // The user may come back from the system's settings.
         subscriptions.push(cx.observe_window_activation(window, |this, window, cx| {
             if window.is_window_active() {
                 this.model.read(cx).refresh_refused_folders();
@@ -797,6 +791,8 @@ impl LauncherSection {
     /// either while an input method composes text in the field: that is typing too, but the field
     /// emits no change until the text is committed. The new tiles are held: an Enter pressed now may
     /// be meant for those before.
+    ///
+    /// Decision record: `docs/adr/0049-launcher-render-follows-state.md`.
     fn take_phrase(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(result) = self.phrase.take(cx) else {
             return;
@@ -812,7 +808,6 @@ impl LauncherSection {
             }
             Err(reason) => self.phrase_reason = Some(reason),
         }
-        // For the island, which read this section's height before.
         window.request_animation_frame();
     }
 
@@ -824,8 +819,9 @@ impl LauncherSection {
     }
 
     /// Puts `text` in the field and searches for it.
+    ///
+    /// Decision record: `docs/adr/0045-launcher-keyboard-stays-in-field.md`.
     fn replace_text(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
-        // `set_value` emits no change event.
         self.search
             .update(cx, |search, cx| search.set_value(text, window, cx));
         let query = self.search.read(cx).value().to_string();
@@ -850,8 +846,8 @@ impl LauncherSection {
         changed
     }
 
-    /// Makes the tiles again from the launcher's list and the actions, each where it was, and
-    /// fits the selection. The first list of apps is ordered anew.
+    /// Makes the tiles again from the launcher's list and the actions, each where it was, and fits
+    /// the selection. The first list of apps is ordered anew while the field is blank.
     fn follow_list(&mut self, cx: &App) {
         let snapshot = self.model.read(cx).launcher.snapshot();
         let ended = logic::first_scan_ended(&self.snapshot, &snapshot);
@@ -886,7 +882,6 @@ impl LauncherSection {
             self.awaits_first_file = !self.answer.is_for(&self.asked.name);
             let is_free = self.rows.wheel_moves() == self.wheel_moves;
             if self.select_first_file() && is_free && self.show_first_file() {
-                // The apps above the files keep their rows but not their places on the screen.
                 self.guard.hold_every(cx.background_executor().now());
             }
         }
@@ -990,16 +985,15 @@ impl LauncherSection {
         )
     }
 
+    /// Decision record: `docs/adr/0049-launcher-render-follows-state.md`.
     fn lay_out(&mut self) {
         let asked = &self.asked;
         let files = match self.file_state {
-            // A file that is not found may be in a folder that is still read.
             FileState::Ready if self.has_first_reading => FileState::Reading,
             state => state,
         };
         let head = logic::files_head(&self.tiles, &self.answer, asked, self.file_state);
         let state = logic::state_line(&self.snapshot, files, asked, &self.tiles, &head);
-        // The line would else show until the section is drawn, which asks for the look.
         let is_looking_again = self.is_looking_again || self.wants_look();
         let state = logic::settled_line(state, files, &self.answer, asked, is_looking_again);
         let bare_at = logic::bare_head_place(&self.tiles, &self.answer, asked);
@@ -1017,7 +1011,6 @@ impl LauncherSection {
 
     /// Lists what `query`, the new text of the field, asks for.
     fn search_for(&mut self, query: String, cx: &mut Context<Self>) {
-        // The user goes on with another search.
         self.model.update(cx, |model, _| model.kept_search = None);
         self.query = query;
         self.read_field(cx);
@@ -1043,11 +1036,11 @@ impl LauncherSection {
         }
     }
 
+    /// Decision record: `docs/adr/0045-launcher-keyboard-stays-in-field.md`.
     fn clear(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.query.is_empty() {
             return;
         }
-        // `set_value` emits no change event.
         self.search
             .update(cx, |search, cx| search.set_value("", window, cx));
         self.search_for(String::new(), cx);
@@ -1067,7 +1060,6 @@ impl LauncherSection {
         self.selected = logic::moved(self.rows.keys(), self.selected, self.column, step);
         self.picture.has_moved = true;
         match logic::row_of(self.rows.keys(), self.selected) {
-            // The headings above the first tile show with it.
             Some(row) if logic::is_first_line(self.rows.keys(), row) => self.rows.to_top(),
             Some(row) => self.rows.reveal(row),
             None => {}
@@ -1177,7 +1169,6 @@ impl LauncherSection {
         last: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        // A last row that is not full keeps its tiles as wide as the others.
         let empty = self.columns.saturating_sub(tiles.len());
         h_flex()
             .w_full()
@@ -1188,6 +1179,7 @@ impl LauncherSection {
             .into_any_element()
     }
 
+    /// Decision record: `docs/adr/0040-launcher-double-click.md`.
     fn render_tile(&self, index: usize, cx: &mut Context<Self>) -> AnyElement {
         let tile = self.tiles[index].clone();
         let image = match tile.kind {
@@ -1267,30 +1259,15 @@ impl LauncherSection {
             .tooltip(move |window, cx| {
                 Tooltip::new(toolcrab_ui::tooltip::text(&title)).build(window, cx)
             })
-            .on_click(cx.listener(move |this, event, window, cx| {
-                this.click(&tile, FileUse::Open, event, window, cx);
+            .on_first_click(cx.listener(move |this, _, window, cx| {
+                this.open(tile.clone(), FileUse::Open, window, cx);
             }))
             .into_any_element()
     }
 
-    fn click(
-        &mut self,
-        tile: &Tile,
-        file_use: FileUse,
-        event: &ClickEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        // A slow double click outlasts the guard, and another tile may be here by then.
-        // 0 is a first click too: macOS counts so the release of a long press.
-        if event.click_count() <= 1 {
-            self.open(tile.clone(), file_use, window, cx);
-        }
-    }
-
     /// The chips, each as wide as `widths` tells and never wider than the section; those that do
     /// not fit go on in another row. The chosen one is filled and bold. A width after those of
-    /// `Filter::ALL` is that of the refresh button.
+    /// [`Filter::ALL`] is that of the refresh button.
     fn render_chips(&self, widths: &[f32], cx: &Context<Self>) -> impl IntoElement + use<> {
         let locale = shown_locale(cx);
         let chips = Filter::ALL.iter().zip(widths).map(|(&filter, &width)| {
@@ -1313,7 +1290,9 @@ impl LauncherSection {
                 .px(px(CHIP_PADDING))
                 .toggled(chosen)
                 .tab_stop(true)
-                .on_click(cx.listener(move |this, _, window, cx| this.choose(filter, window, cx)));
+                .on_first_click(
+                    cx.listener(move |this, _, window, cx| this.choose(filter, window, cx)),
+                );
             match chosen {
                 true => chip.primary(),
                 false => chip.outline(),
@@ -1346,7 +1325,7 @@ impl LauncherSection {
             .tooltip(toolcrab_ui::tooltip::text(label))
             .tab_stop(true)
             .loading(is_reading)
-            .on_click(cx.listener(|this, _, _, cx| this.refresh(cx)));
+            .on_first_click(cx.listener(|this, _, _, cx| this.refresh(cx)));
         Self::keeping_keyboard(button, cx)
     }
 
@@ -1369,7 +1348,6 @@ impl LauncherSection {
     fn refresh(&mut self, cx: &mut Context<Self>) {
         self.forget_no_picture(cx);
         self.model.update(cx, |model, cx| {
-            // The button may be drawn from before the reading began.
             if !model.is_reading() {
                 model.refresh_folders();
                 cx.notify();
@@ -1406,7 +1384,7 @@ impl LauncherSection {
                 this.child(
                     Button::new("launcher-try-again")
                         .label(t!("launcher.section.try_again"))
-                        .on_click(move |_, _, _| launcher.refresh()),
+                        .on_first_click(move |_, _, _| launcher.refresh()),
                 )
             })
             .into_any_element()
@@ -1461,7 +1439,7 @@ fn shown_locale(cx: &App) -> String {
     own.map_or_else(i18n::locale, |locale| locale.0.into())
 }
 
-/// The width of each chip of `Filter::ALL`: its name in bold, also while it is not chosen, so a
+/// The width of each chip of [`Filter::ALL`]: its name in bold, also while it is not chosen, so a
 /// choice moves no chip. In the theme's font and size, as `Root` draws, so it needs no window.
 fn chip_widths(text_system: &WindowTextSystem, cx: &App) -> [f32; Filter::ALL.len()] {
     let theme = cx.theme();
@@ -1512,7 +1490,7 @@ fn file_heading_name(heading: FileHeading, locale: &str) -> String {
     }
 }
 
-/// The name of month `month` (1 to 12) as it stands alone.
+/// The key of the name of month `month` (1 to 12) as it stands alone.
 fn month_key(month: i64) -> &'static str {
     match month {
         1 => key!("launcher.section.files_month.january"),
@@ -1546,6 +1524,8 @@ fn heading(group: Group) -> impl IntoElement {
 }
 
 impl Render for LauncherSection {
+    /// Decision record: `docs/adr/0045-launcher-keyboard-stays-in-field.md`.
+    /// Decision record: `docs/adr/0049-launcher-render-follows-state.md`.
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let shown = window.use_keyed_state("launcher-shown", cx, |_, _| ());
         if self.shown.replace(shown.entity_id()) != Some(shown.entity_id()) {
@@ -1569,7 +1549,6 @@ impl Render for LauncherSection {
                 this.leave_drag(cx);
             }));
             self.sort(cx);
-            // For the island, as below.
             window.request_animation_frame();
         }
         self.restore_search(window, cx);
@@ -1577,10 +1556,7 @@ impl Render for LauncherSection {
         self.take_phrase(window, cx);
         self.measure_phrase(window, cx);
         let mic = self.phrase.mic(cx);
-        // A changed setting only redraws. A section that is not drawn must not ask: its request
-        // would take the place of that of the one the user sees.
         if self.follow_file_state(cx) | self.look_again(cx) {
-            // For the island, as below.
             window.request_animation_frame();
         }
         self.measure_card(window, cx);
@@ -1593,9 +1569,7 @@ impl Render for LauncherSection {
                 search.set_placeholder(placeholder, window, cx)
             });
         }
-        // What no signal tells: a feature turned on or off, or another language, only redraws.
         if self.follow_actions(cx) {
-            // The next frame, for the island: it read this section's height before.
             window.request_animation_frame();
         }
         self.follow_strip(window, cx);
@@ -1617,10 +1591,8 @@ impl Render for LauncherSection {
         let chip_rows = logic::chip_rows(&chip_widths, tokens::GAP, self.width.get());
         if chip_rows != self.chip_rows {
             self.chip_rows = chip_rows;
-            // For the island, as above.
             window.request_animation_frame();
         }
-        // The real width; a change draws the section again next frame.
         let width = self.width.clone();
         let measure = canvas(
             move |bounds, window, _| {
@@ -1668,11 +1640,9 @@ impl Render for LauncherSection {
                 if keystroke.key != "enter" {
                     return;
                 }
-                // On a chip or on "Try again" Enter presses that.
                 if !this.search.focus_handle(cx).is_focused(window) {
                     return;
                 }
-                // Unhandled, macOS may hand a held Enter to the field as text.
                 cx.stop_propagation();
                 if this.key_pressed(event.is_held, cx)
                     && let Some(tile) = this.tiles.get(this.selected).cloned()
@@ -1686,10 +1656,8 @@ impl Render for LauncherSection {
                 }
             }))
             .on_action(cx.listener(|this, _: &Dismiss, window, cx| this.dismiss(window, cx)))
-            // A press anywhere in the section leaves the keyboard with the field; without this
-            // the surface around the section, focusable too, takes it.
-            .on_mouse_down(
-                MouseButton::Left,
+            .on_each_press(
+                Some(MouseButton::Left),
                 cx.listener(|this, _, window, cx| {
                     this.focus_field(window, cx);
                     window.prevent_default();
@@ -1728,6 +1696,7 @@ mod tests {
     use gpui_component::Root;
     use serde_json::json;
     use toolcrab_core::{Command, Settings};
+    use toolcrab_ui::clicks::OnEachClick;
     use toolcrab_ui::feature::{Done, FeatureUi, Run, Toggle};
     use toolcrab_ui::host::Host;
     use toolcrab_ui::phrase::{Hearing, Offer, Setup};
@@ -1853,7 +1822,7 @@ mod tests {
                 .id(("surface", self.place))
                 .size_full()
                 .track_focus(&self.focus)
-                .on_click(cx.listener(|this, _, _, _| this.clicks += 1))
+                .on_each_click(cx.listener(|this, _, _, _| this.clicks += 1))
                 .children(self.shown.then(|| self.section.clone()))
                 .when(self.has_other_drag, |this| {
                     let other = div()
@@ -2065,7 +2034,6 @@ mod tests {
             usage.get(key).map_or(0, |used| used.count)
         }
 
-        /// The state word of the tile at `index`.
         fn word(&mut self, index: usize) -> Option<String> {
             self.window.read(|cx| {
                 let tile = &self.view.read(cx).tiles[index];
@@ -2161,7 +2129,6 @@ mod tests {
     #[gpui::test]
     fn a_click_opens_the_tile_and_the_main_window_stays(cx: &mut TestAppContext) {
         let mut rig = Rig::ready("launcher-ui-click", Presentation::Window, cx);
-        // Under the field and the heading, the second of three columns.
         let y = LIST_TOP + logic::HEADING_HEIGHT + logic::TILE_HEIGHT / 2.0;
         rig.click(154.0, y);
         assert_eq!(rig.launched(), ["com.siri.one"]);
@@ -2197,7 +2164,6 @@ mod tests {
         assert!(rig.field_focused(), "an app");
         rig.window.simulate_input("zed");
         assert_eq!(rig.state().0, "zed");
-        // The focus left the section, as when the island opened by the pointer.
         rig.window.update(|window, cx| window.blur(cx));
         assert!(!rig.field_focused());
         rig.click(toggle.0, toggle.1);
@@ -2424,7 +2390,6 @@ mod tests {
         assert_eq!(rig.line(), Some(StateLine::Failed));
         assert_eq!(rig.system.get(|world| world.scans), 1, "no scan by itself");
         rig.system.set(|world| world.apps = Some(APPS.to_vec()));
-        // The button is the lower half of the state line.
         let y = LIST_TOP + 0.7 * tokens::EMPTY_STATE_HEIGHT;
         rig.click(154.0, y);
         assert_eq!(rig.line(), None);
@@ -2533,7 +2498,6 @@ mod tests {
             (long, Some("Nichtstummgeschaltetodersoähnlich"), 1.0),
             ("Start", Some("Nicht stumm geschaltet oder so"), 1.0),
         ];
-        // Three columns: of the narrowest tiles there are, then of the popover's.
         let narrowest = 3.0 * logic::TILE_MIN_WIDTH + 2.0 * logic::TILE_GAP;
         let runs = [narrowest, 308.0]
             .into_iter()
@@ -2660,7 +2624,6 @@ mod tests {
             rig.advance(OPEN_GUARD);
             assert_eq!(rig.state().2[..2], most_used);
         }
-        // An app under the most used ones: it joins them at the next opening only.
         rig.click(
             x,
             y + logic::TILE_HEIGHT + logic::TILE_GAP + logic::HEADING_HEIGHT,
@@ -3032,7 +2995,6 @@ mod tests {
         rig.keys("escape");
         rig.window.simulate_input("two");
         assert_eq!(rig.state().2, ["action:fake.two"]);
-        // As the app does after a module was turned off: a redraw, no signal of the feature.
         rig.window.update(|window, cx| {
             cx.update_global(|fake: &mut Fake, _| fake.off = true);
             window.refresh();
@@ -3127,7 +3089,6 @@ mod tests {
         assert_eq!((rig.state().2.len(), rig.line()), (1, None));
         rig.click_chip(Filter::All);
         rig.system.set(|world| world.apps = Some(APPS.to_vec()));
-        // "Try again", under the heading and the row of the one action.
         let tiles = logic::HEADING_HEIGHT + logic::TILE_HEIGHT + logic::TILE_GAP;
         rig.click(154.0, LIST_TOP + tiles + 0.7 * tokens::EMPTY_STATE_HEIGHT);
         assert_eq!(rig.line(), None);
@@ -3263,7 +3224,6 @@ mod tests {
         for filter in Filter::ALL {
             rig.click_chip(filter);
             let line = match filter {
-                // The card that offers folders stands there.
                 Filter::Files => None,
                 _ => Some(StateLine::NoMatch(filter)),
             };
@@ -3456,6 +3416,40 @@ mod tests {
         }
     }
 
+    #[gpui::test]
+    fn a_chip_takes_the_first_click_of_a_row(cx: &mut TestAppContext) {
+        let mut rig = Rig::ready("launcher-ui-chip-row", Presentation::Window, cx);
+        let center = rig.chip(Filter::Apps).center();
+        let (x, y) = (center.x.into(), center.y.into());
+        for (click_count, filter) in [
+            (2, Filter::All),
+            (3, Filter::All),
+            (1, Filter::Apps),
+            (2, Filter::Apps),
+        ] {
+            rig.click_number(click_count, x, y);
+            assert_eq!(rig.filter(), filter, "{click_count}");
+        }
+    }
+
+    #[gpui::test]
+    fn try_again_takes_the_first_click_of_a_row(cx: &mut TestAppContext) {
+        let system = FakeSystem::default();
+        let mut rig = Rig::open("launcher-ui-again-row", system, Presentation::Window, cx);
+        rig.work();
+        rig.click_chip(Filter::Apps);
+        assert_eq!(rig.line(), Some(StateLine::Failed));
+        rig.system.set(|world| world.apps = Some(APPS.to_vec()));
+        let state = rig.window.debug_bounds("launcher-state").expect("drawn");
+        let y = f32::from(state.top()) + 0.7 * tokens::EMPTY_STATE_HEIGHT;
+        for click_count in [2, 3] {
+            rig.click_number(click_count, 154.0, y);
+            assert_eq!(rig.line(), Some(StateLine::Failed), "{click_count}");
+        }
+        rig.click_number(1, 154.0, y);
+        assert_eq!(rig.line(), None);
+    }
+
     /// A ready section with a source of phrases.
     fn with_phrases(name: &str, cx: &mut TestAppContext) -> (Rig, Rc<FakePhrases>) {
         let fake = cx.update(FakePhrases::install);
@@ -3506,6 +3500,25 @@ mod tests {
     }
 
     const LISTENING: &str = "Listening… Click to stop";
+
+    #[gpui::test]
+    fn a_double_click_on_the_microphone_starts_and_does_not_stop(cx: &mut TestAppContext) {
+        let (mut rig, fake) = with_phrases("launcher-ui-mic-row", cx);
+        let center = rig.window.debug_bounds("launcher-mic").unwrap().center();
+        let (x, y) = (center.x.into(), center.y.into());
+        for (click_count, calls, mic) in [
+            (2, &[][..], Mic::Idle),
+            (1, &["start 1"], Mic::Listening),
+            (2, &[], Mic::Listening),
+            (3, &[], Mic::Listening),
+            (1, &["stop 1"], Mic::Listening),
+        ] {
+            rig.click_number(click_count, x, y);
+            assert_eq!(fake.calls(), calls, "{click_count}");
+            rig.tell(&fake);
+            assert_eq!(rig.mic(), mic, "{click_count}");
+        }
+    }
 
     #[gpui::test]
     fn the_microphone_stands_at_the_edge_and_only_while_phrases_are_offered(
@@ -3680,7 +3693,6 @@ mod tests {
             assert_eq!(value(&mut rig), "mai");
             assert_eq!((rig.mic(), rig.phrase_line()), (Mic::Idle, None));
             assert!(fake.slot.borrow().is_none(), "the source keeps no text");
-            // What the input method commits takes the place of what it composed.
             rig.window.update(|window, cx| {
                 field.update(cx, |field, cx| {
                     field.replace_text_in_range(None, "il", window, cx);
@@ -3690,7 +3702,6 @@ mod tests {
             assert_eq!(rig.state(), ("mail".into(), 0, vec!["org.a.mail".into()]));
             rig.keys("escape");
         }
-        // Given up, a composition holds no phrase back.
         rig.click_mic();
         compose(&mut rig, "i");
         compose(&mut rig, "");
@@ -3819,16 +3830,18 @@ mod tests {
     }
 
     #[gpui::test]
-    fn a_long_reason_takes_two_lines_and_a_longer_one_no_more(cx: &mut TestAppContext) {
+    fn a_reason_takes_the_height_of_all_its_lines_until_the_next_key(cx: &mut TestAppContext) {
+        use toolcrab_ui::failure_line::{FAILURE_LINE_HEIGHT, failure_height};
         let (mut rig, fake) = with_phrases("launcher-ui-mic-wrap", cx);
         let height = |rig: &mut Rig| rig.window.read(|cx| rig.view.read(cx).height());
         let before = (rig.chip(Filter::All).top(), height(&mut rig));
         let long = "Nothing heard. Say the phrase again, a little closer.".to_string();
-        for (why, lines) in [("busy", 1), (&long, 2), (&long.repeat(9), 2), ("busy", 1)] {
+        for (why, least) in [("busy", 1), (&long, 1), (&long.repeat(9), 5), ("busy", 1)] {
             rig.click_mic();
             rig.hears(&fake, not_heard(why));
             let line = rig.window.debug_bounds("launcher-phrase-line").unwrap();
-            let text = logic::phrase_height(PhraseSize::new(lines, false));
+            let text = (rig.window).update(|_, cx| failure_height(why, line.size.width.into(), cx));
+            assert!(text >= least as f32 * FAILURE_LINE_HEIGHT, "{why}");
             assert_eq!(line.size.height, px(text), "{why}");
             let more = text + tokens::GAP;
             let after = (rig.chip(Filter::All).top(), height(&mut rig));

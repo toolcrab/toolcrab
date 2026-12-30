@@ -74,7 +74,7 @@ impl ModelKind {
         Self::ALL.into_iter().find(|kind| kind.id() == id)
     }
 
-    /// See `Spec::thinks`.
+    /// See [`Spec::thinks`].
     pub const fn thinks(self) -> bool {
         self.spec().thinks
     }

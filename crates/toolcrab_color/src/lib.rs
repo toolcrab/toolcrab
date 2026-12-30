@@ -1,6 +1,6 @@
 //! Colour picker: the system loupe, several text formats, a contrast check and a history, saved
-//! under `<app data>/color/`. `service` holds the logic and must not import gpui; `ui` holds the
-//! section and the quick-strip button.
+//! under `<app data>/color/`. [`service`] holds the logic and must not import gpui; [`ui`] holds
+//! the section and the quick-strip button.
 
 pub mod service;
 pub mod ui;
@@ -11,7 +11,7 @@ use std::time::Duration;
 use anyhow::{Result, bail};
 use serde_json::{Value, json};
 use toolcrab_core::notice::Notifier;
-use toolcrab_core::{Command, CommandSpec, Effect, Feature, LogArgs};
+use toolcrab_core::{Command, CommandSpec, Effect, Feature, LogArgs, Logged};
 
 use service::color::{Rgb, contrast, levels};
 use service::format::{Format, parse};
@@ -81,7 +81,7 @@ impl ColorHandle {
         &self.shared
     }
 
-    /// Applies `[color]` (the app calls it at start and after a change in Settings).
+    /// Applies `[color]`.
     pub fn set_settings(&self, settings: ColorSettings) {
         self.shared.set_settings(settings);
     }
@@ -121,7 +121,6 @@ fn specs() -> Vec<CommandSpec> {
              error saying why the pick failed.",
             Effect::Changes,
         )
-        // The loupe must not sample the app's own panels.
         .clears_screen(PANEL_CLOSE_DELAY)
         .logs(LogArgs::All),
         CommandSpec {
@@ -273,7 +272,10 @@ impl Feature for ColorFeature {
         let args = &command.args;
         let shared = &self.shared;
         match command.name.as_str() {
-            PICK => Ok(pending(shared.pick(self.picker.as_ref())?)),
+            PICK => {
+                let number = shared.pick(self.picker.as_ref()).map_err(Logged::mark)?;
+                Ok(pending(number))
+            }
             PICK_STATUS => {
                 let wanted = args["pick"].as_u64().unwrap_or_default();
                 match shared.pick_state() {
@@ -284,8 +286,8 @@ impl Feature for ColorFeature {
                     PickState::Done(number, None) if number == wanted => {
                         Ok(json!({ "cancelled": true }))
                     }
-                    PickState::Failed(number, reason) if number == wanted => {
-                        bail!("pick {number} failed: {reason}")
+                    PickState::Failed(number, failure) if number == wanted => {
+                        bail!("pick {number} failed: {}", failure.detail)
                     }
                     _ => bail!("pick {wanted} is over or unknown"),
                 }
@@ -347,8 +349,8 @@ impl Feature for ColorFeature {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use service::tests::{FakePasteboard, FakePicker};
-    use toolcrab_core::testing::TempDir;
+    use service::tests::{BrokenPicker, FakePasteboard, FakePicker, failure};
+    use toolcrab_core::testing::{TempDir, capture_logs, logged_here};
     use toolcrab_core::{ErrorCode, Registry};
 
     fn registry(dir: &TempDir) -> (Registry, FakePasteboard, FakePicker, ColorHandle) {
@@ -396,7 +398,7 @@ mod tests {
         let cancelled = run(&mut registry, PICK_STATUS, again["poll"]["args"].clone()).unwrap();
         assert_eq!(cancelled, json!({ "cancelled": true }));
         let failing = run(&mut registry, PICK, json!({})).unwrap();
-        picker.end(Err("the portal denied it".into()));
+        picker.end(Err(failure(None, "the portal denied it")));
         let failed = run(&mut registry, PICK_STATUS, failing["poll"]["args"].clone()).unwrap_err();
         assert_eq!(
             failed.to_string(),
@@ -411,6 +413,36 @@ mod tests {
             run(&mut registry, PICK_STATUS, json!({ "pick": 0 })).is_err(),
             "below the minimum"
         );
+    }
+
+    #[test]
+    fn a_pick_that_cannot_start_is_logged_once_and_says_so() {
+        let dir = TempDir::new("color-feature-no-start");
+        let (pasteboard, dir_path) = (FakePasteboard::default(), dir.path().to_path_buf());
+        let mut registry = Registry::default();
+        registry.register(Box::new(ColorFeature {
+            picker: Box::new(BrokenPicker(|| {
+                let error = std::io::Error::other("os error 35");
+                anyhow::Error::from(error).context("no thread")
+            })),
+            fake: Some((pasteboard, dir_path)),
+            ..ColorFeature::default()
+        }));
+        assert!(registry.sync(&|_| true).is_empty());
+        capture_logs();
+        let before = logged_here().len();
+        let refused = run(&mut registry, PICK, json!({})).unwrap_err();
+        assert_eq!(
+            logged_here()[before..],
+            ["the colour pick did not start: no thread: os error 35"]
+        );
+        assert_eq!(refused.message, "no thread: os error 35");
+        assert_eq!(refused.code, ErrorCode::Internal);
+        assert!(refused.is_logged(), "the app's buttons add no line");
+
+        let nothing = run(&mut registry, COPY, json!({})).unwrap_err();
+        assert!(!nothing.is_logged(), "nobody has logged this one");
+        assert_eq!(logged_here().len(), before + 1);
     }
 
     #[test]

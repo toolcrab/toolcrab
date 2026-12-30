@@ -8,15 +8,16 @@ use std::sync::{Arc, Weak};
 use futures::channel::oneshot;
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, ClickEvent, Context, ExternalDragPayload, FileDragPaths, FocusHandle,
-    FontWeight, MouseButton, ObjectFit, Pixels, Point, RenderImage, Role, SharedString, WeakEntity,
-    Window, div, img, phi, point, px,
+    AnyElement, App, Context, ExternalDragPayload, FileDragPaths, FocusHandle, FontWeight,
+    MouseButton, ObjectFit, Pixels, Point, RenderImage, Role, SharedString, WeakEntity, Window,
+    div, img, phi, point, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{ActiveTheme, Icon, IconName, Sizable, h_flex, v_flex};
 use serde_json::json;
 use toolcrab_platform::utc_offset;
+use toolcrab_ui::clicks::{OnEachPress, OnFirstClick};
 use toolcrab_ui::{Lucide, Presentation, host, i18n, key, labelled_icon_button, t, tokens};
 
 use super::logic::{
@@ -136,7 +137,8 @@ pub(super) fn end_drag(drag: &WeakEntity<DraggedName>, window: &mut Window, cx: 
 }
 
 impl LauncherModel {
-    /// Asks for the files that match `text`; the number of the request (`FileSearch::ask_phrase`).
+    /// Asks for the files that match `text`; the number of the request
+    /// ([`crate::service::files::search::FileSearch::ask_phrase`]).
     pub fn ask_files(
         &self,
         text: &str,
@@ -155,7 +157,8 @@ impl LauncherModel {
         self.file_results.clone()
     }
 
-    /// Asks for the files to go on with; the number of the request (`FileSearch::ask_recent`).
+    /// Asks for the files to go on with; the number of the request
+    /// ([`crate::service::files::search::FileSearch::ask_recent`]).
     pub fn ask_recent_files(&self) -> u64 {
         self.file_search.ask_recent()
     }
@@ -249,6 +252,8 @@ impl LauncherSection {
 
     /// The row of the file or the mass of files at `index`, the same in both layouts but for the
     /// sizes that match the apps beside it. `last`: no row follows.
+    ///
+    /// Decision record: `docs/adr/0040-launcher-double-click.md`.
     pub(super) fn render_file(
         &self,
         index: usize,
@@ -325,7 +330,6 @@ impl LauncherSection {
             .tooltip(move |window, cx| {
                 Tooltip::new(toolcrab_ui::tooltip::text(&whole)).build(window, cx)
             });
-        // Newer than the mark of the row.
         let is_in_cloud = index == self.selected && self.is_picture_in_cloud(cx);
         let has_cloud = is_in_cloud || file.is_cloud_only && tile.mass().is_none();
         let cloud = has_cloud.then(|| {
@@ -376,8 +380,8 @@ impl LauncherSection {
             .child(text)
             .children(cloud)
             .child(reveal_button(&id, &tile, cx))
-            .on_click(cx.listener(move |this, event, window, cx| {
-                this.click(&tile, FileUse::Open, event, window, cx);
+            .on_first_click(cx.listener(move |this, _, window, cx| {
+                this.open(tile.clone(), FileUse::Open, window, cx);
             }))
             .when_some(dragged, |this, dragged| {
                 this.on_drag(dragged, move |dragged, at, _, cx| {
@@ -388,7 +392,6 @@ impl LauncherSection {
                 })
                 .external_drag_payload(|dragged: &DraggedFile, _, _| Some(dragged.payload()))
             });
-        // The gap is outside the row, so a click on it opens nothing.
         div()
             .w_full()
             .when(!last, |this| this.pb(px(logic::TILE_GAP)))
@@ -408,7 +411,6 @@ impl LauncherSection {
         if !self.drag.is_upgradable() {
             return;
         }
-        // Any window will do: it is only drawn again.
         let is_seen = cx.windows().into_iter().any(|window| {
             let ended = window.update(cx, |_, window, cx| end_drag(&self.drag, window, cx));
             ended.is_ok()
@@ -437,7 +439,6 @@ impl LauncherSection {
         cx: &mut Context<Self>,
     ) {
         self.focus_field(window, cx);
-        // The way back from a mass leads to the time that was chosen before.
         let narrows = only.is_some() && only != self.answer.only;
         self.answer.only = only;
         self.answer.mass = None;
@@ -514,6 +515,8 @@ impl LauncherSection {
     /// button that lists the files of that time alone; there it has the button back to all times,
     /// or to the whole stretch of time that the text names. That of a mass has the button back to
     /// what was listed before, that of the files to go on with the button that ends their offer.
+    ///
+    /// Decision record: `docs/adr/0040-launcher-double-click.md`.
     pub(super) fn render_file_heading(
         &mut self,
         heading: FileHeading,
@@ -573,11 +576,8 @@ impl LauncherSection {
                 .track_focus(focus)
                 .tab_stop(true)
                 .child(content)
-                .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
-                    // The second click of a double click may land on another control.
-                    if event.click_count() <= 1 {
-                        this.show_only(Some(period), window, cx);
-                    }
+                .on_first_click(cx.listener(move |this, _, window, cx| {
+                    this.show_only(Some(period), window, cx);
                 }))
                 .into_any_element();
         }
@@ -594,11 +594,9 @@ impl LauncherSection {
                 .tooltip(toolcrab_ui::tooltip::text(label))
                 .track_focus(&focus)
                 .tab_stop(true)
-                .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
-                    if event.click_count() <= 1 {
-                        let only = this.answer.only.filter(|_| is_mass);
-                        this.show_only(only, window, cx);
-                    }
+                .on_first_click(cx.listener(move |this, _, window, cx| {
+                    let only = this.answer.only.filter(|_| is_mass);
+                    this.show_only(only, window, cx);
                 }))
         });
         let hide = (heading == FileHeading::Recent).then(|| self.render_hide_recent(&locale, cx));
@@ -631,6 +629,9 @@ impl LauncherSection {
     }
 
     /// The button that turns the setting `launcher.recent` off.
+    ///
+    /// Decision record: `docs/adr/0040-launcher-double-click.md`.
+    /// Decision record: `docs/adr/0043-launcher-host-calls.md`.
     fn render_hide_recent(&mut self, locale: &str, cx: &Context<Self>) -> Button {
         let label = hide_recent_label(locale);
         let focus = self.heading_focus(FileHeading::Recent, cx);
@@ -641,19 +642,14 @@ impl LauncherSection {
             .tooltip(toolcrab_ui::tooltip::text(label))
             .track_focus(&focus)
             .tab_stop(true)
-            .on_click(move |event: &ClickEvent, window, cx| {
-                if event.click_count() > 1 {
-                    return;
-                }
-                // Stored outside of an update of the view: the host may look at any section.
+            .on_first_click(move |_, window, cx| {
                 host::store("launcher.recent", json!(false), cx);
-                // The draw after a stored setting takes the files away.
                 let _ = view.update(cx, |this, cx| this.focus_field(window, cx));
             })
     }
 
     /// Whether the row of what was understood in the text has its room above the list, where files
-    /// alone are listed. Among all matches it is a row of the list (`Row::Understood`).
+    /// alone are listed. Among all matches it is a row of the list ([`Row::Understood`]).
     pub(super) fn has_understood(&self) -> bool {
         self.filter == Filter::Files && logic::shows_understood(&self.asked, self.file_state)
     }
@@ -685,7 +681,6 @@ impl LauncherSection {
                 id: "launcher-understood-time",
                 icon: None,
                 text,
-                // Whatever is chosen, it is a part of the whole stretch.
                 is_in_force: is_phrase && (between.is_some() || is_chosen),
             };
             (time.range.start, chip)
@@ -740,7 +735,6 @@ impl LauncherSection {
         if self.is_composing(window, cx) {
             return;
         }
-        // The chip may be drawn from before the text changed.
         let Some(range) = self.understood_range(part) else {
             return;
         };
@@ -953,7 +947,6 @@ impl LauncherSection {
         self.follow_offer(cx);
         self.asked_index = self.model.read(cx).index.clone();
         let times = Times::at(self.model.read(cx).launcher.unix_now(), utc_offset);
-        // On another day the same words, and the same name of a period, mean another time.
         let is_same_day = times.today() == self.answer.times.today();
         let is_not_set_up = self.file_state == FileState::NotSetUp;
         let is_whole = self.asked.is_whole;
@@ -980,7 +973,6 @@ impl LauncherSection {
         if asked.asks_files() {
             // Untrimmed: the answer is known by its text too.
             let model = self.model.read(cx);
-            // Without a search a chosen time would only show its heading, over no file.
             let answers = matches!(self.file_state, FileState::Reading | FileState::Ready);
             let only = self.answer.only.filter(|_| is_same_day && answers);
             self.answer.only = only.filter(|period| times.span(*period).is_some());
@@ -1040,7 +1032,6 @@ impl LauncherSection {
             let has_lost_all = is_same && results.rows.is_empty();
             self.answer.results = results;
             self.follow_meaning();
-            // The last file turned out to be gone: the text taken the other way may find some.
             if has_lost_all && self.asked.is_phrase() {
                 self.ask_files(cx);
             }
@@ -1101,7 +1092,6 @@ impl LauncherSection {
         let is_file = |tile: &Tile| matches!(tile.kind, TileKind::File(_));
         let had_mass = self.answer.mass.is_some();
         let answers = matches!(state, FileState::Reading | FileState::Ready);
-        // Without a search such a list is asked for anew once there is one.
         let is_of_stretch = answers && self.answer.between.is_some();
         let is_by_time = had_mass
             || is_of_stretch
@@ -1125,7 +1115,6 @@ impl LauncherSection {
             self.ask_files(cx);
         }
         if had_mass && self.answer.mass.is_none() {
-            // The heading of the old tiles has lost its name.
             self.replace_tiles(self.fresh_tiles(cx), cx);
         } else if is_withdrawn {
             let tiles = logic::with_files_of(&self.tiles, self.fresh_tiles(cx));
@@ -1208,6 +1197,8 @@ pub(super) fn hide_recent_label(locale: &str) -> String {
 
 /// The button of `chip`, filled while it is in force and outlined otherwise, as wide in both: it
 /// takes the words for a name.
+///
+/// Decision record: `docs/adr/0040-launcher-double-click.md`.
 fn render_chip(
     chip: UnderstoodChip,
     focus: &FocusHandle,
@@ -1243,11 +1234,8 @@ fn render_chip(
         .tab_stop(true)
         .children(icon)
         .child(text)
-        .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
-            // The second click of a double click may land on the chip that took the place.
-            if event.click_count() <= 1 {
-                this.take_as_name(part, window, cx);
-            }
+        .on_first_click(cx.listener(move |this, _, window, cx| {
+            this.take_as_name(part, window, cx);
         }));
     match is_in_force {
         true => button.primary().px(px(CHIP_PADDING + CHIP_OUTLINE)),
@@ -1257,6 +1245,8 @@ fn render_chip(
 
 /// The button of `bar`, as wide as its name needs: it lists the files of its time alone, the chosen
 /// one those of all times again, or of the whole stretch of time that the text names.
+///
+/// Decision record: `docs/adr/0040-launcher-double-click.md`.
 fn render_bar(
     bar: &Bar,
     focus: &FocusHandle,
@@ -1311,16 +1301,15 @@ fn render_bar(
         .track_focus(focus)
         .tab_stop(true)
         .child(content)
-        .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
-            // The second click of a double click may land on another control.
-            if event.click_count() <= 1 {
-                this.show_only(only, window, cx);
-            }
+        .on_first_click(cx.listener(move |this, _, window, cx| {
+            this.show_only(only, window, cx);
         }))
 }
 
 /// The button that shows the file of `tile`, whose row has `id`, in its folder. Not a tab stop:
 /// the keyboard has a key for it.
+///
+/// Decision record: `docs/adr/0040-launcher-double-click.md`.
 fn reveal_button(id: &str, tile: &Tile, cx: &Context<LauncherSection>) -> Button {
     let id = format!("{id}-reveal");
     let label = t!("launcher.section.show_file_in_folder", file = tile.title);
@@ -1334,18 +1323,17 @@ fn reveal_button(id: &str, tile: &Tile, cx: &Context<LauncherSection>) -> Button
             "launcher.section.show_in_folder"
         )))
         .tab_stop(false)
-        .on_mouse_down(
-            MouseButton::Left,
+        .on_each_press(
+            Some(MouseButton::Left),
             cx.listener(|this, _, window, cx| {
                 // Else a press that moves drags the row too. The section does not see it then.
                 cx.stop_propagation();
                 this.focus_field(window, cx);
             }),
         )
-        .on_click(cx.listener(move |this, event, window, cx| {
-            // Else the row opens the file too.
+        .on_first_click(cx.listener(move |this, _, window, cx| {
             cx.stop_propagation();
-            this.click(&tile, FileUse::Reveal, event, window, cx);
+            this.open(tile.clone(), FileUse::Reveal, window, cx);
         }))
 }
 

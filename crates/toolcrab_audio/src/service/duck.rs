@@ -15,23 +15,24 @@ pub const FALL: Duration = Duration::from_millis(500);
 pub const RISE: Duration = Duration::from_millis(800);
 
 /// The factor apps' volumes are multiplied with over time: from `from` at `start` to `to`
-/// after `length`, eased at both ends (`ease`).
+/// after `length`, eased at both ends ([`ease`]).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Ramp {
     pub from: f32,
     pub to: f32,
     pub start: Instant,
     pub length: Duration,
-    /// Held at `from` until `go`: its taps are being made, and no gain is written meanwhile.
+    /// Held at `from` until [`Ramp::go`]: its taps are being made, and no gain is written
+    /// meanwhile.
     pub waiting: bool,
-    /// The length of a full fall (see `FALL`).
+    /// The length of a full fall (see [`FALL`]).
     pub fall: Duration,
-    /// The length of a full rise (see `RISE`).
+    /// The length of a full rise (see [`RISE`]).
     pub rise: Duration,
 }
 
 impl Ramp {
-    /// At 1 (nothing lowered) and settled, with the `FALL` and `RISE` lengths.
+    /// At 1 (nothing lowered) and settled, with the [`FALL`] and [`RISE`] lengths.
     pub fn idle(now: Instant) -> Self {
         Self::with_lengths(now, FALL, RISE)
     }
@@ -81,8 +82,8 @@ impl Ramp {
         self.start + self.length
     }
 
-    /// True once the ramp and the fades of the taps that joined at `joined` (`factor_joined`)
-    /// are over: no gain changes any more.
+    /// True once the ramp and the fades of the taps that joined at `joined`
+    /// ([`Self::factor_joined`]) are over: no gain changes any more.
     pub fn quiet(&self, now: Instant, joined: impl IntoIterator<Item = Instant>) -> bool {
         let end = joined
             .into_iter()
@@ -99,7 +100,7 @@ impl Ramp {
         }
     }
 
-    /// Heads for `target` (see `toolcrab_core::duck::fraction`) from the factor at `now`, so a
+    /// Heads for `target` (see [`toolcrab_core::duck::fraction`]) from the factor at `now`, so a
     /// reversal mid-way continues from the same value; the length is the full one times the
     /// distance.
     pub fn toward(&mut self, target: f32, now: Instant) {
@@ -159,7 +160,7 @@ pub struct Duck {
     /// The apps (keys) that play sound now.
     pub playing: BTreeSet<String>,
     /// The apps (keys) that play to another device than the default output themselves: a tap
-    /// would move their sound to it (`plays_elsewhere`).
+    /// would move their sound to it ([`crate::service::volume::plays_elsewhere`]).
     pub elsewhere: BTreeSet<String>,
     /// Call apps are lowered too: the user allows controlling them (`[audio] allow_call_apps`).
     pub calls: bool,
@@ -177,7 +178,7 @@ impl Duck {
 }
 
 /// True when the app (key) is lowered by a duck: never music production apps or Toolcrab, and
-/// call apps only with `allow_calls` (see `duck_denial`).
+/// call apps only with `allow_calls` (see [`duck_denial`]).
 pub fn duckable(app: &str, allow_calls: bool) -> bool {
     duck_denial(&AppId::parse(app), allow_calls).is_none()
 }

@@ -1,6 +1,6 @@
 //! The pill's keys in `[selection]`, next to the clipboard's: `buttons` (the pill on, by
 //! default), `button_size` and `pinned` (the text actions shown as buttons, the others in
-//! their service's "…" menu), with the rule of what `pinned` shows (`pinned`, `pin`).
+//! their service's "…" menu), with the rule of what `pinned` shows ([`pinned()`], [`pin`]).
 
 use gpui::App;
 use serde_json::json;
@@ -23,7 +23,6 @@ pub enum ButtonSize {
 impl ButtonSize {
     pub const ALL: [ButtonSize; 2] = [ButtonSize::Compact, ButtonSize::Large];
 
-    /// Its word in the config.
     pub fn as_config(self) -> &'static str {
         match self {
             ButtonSize::Compact => "compact",
@@ -54,7 +53,7 @@ pub struct PillSettings {
     /// The pill shows at a selection. Default on.
     pub buttons: bool,
     pub button_size: ButtonSize,
-    /// The ids of the selection actions shown as buttons (`pinned`). Default none.
+    /// The ids of the selection actions shown as buttons ([`pinned()`]). Default none.
     pub pinned: Vec<String>,
 }
 
@@ -89,7 +88,7 @@ pub fn pinned<'a>(actions: &[&'a str], list: &[String]) -> Vec<&'a str> {
 }
 
 /// `list` after `id` among `actions` (ids in rank order) is pinned (`on`) or unpinned: the
-/// ids of `actions` pinned after the change (`pinned` before it, `id` added or taken away),
+/// ids of `actions` pinned after the change ([`pinned()`] before it, `id` added or taken away),
 /// in rank order after every other id of `list`, which stay in their order.
 pub fn pin(actions: &[&str], list: &[String], id: &str, on: bool) -> Vec<String> {
     let before = pinned(actions, list);
@@ -103,12 +102,10 @@ pub fn pin(actions: &[&str], list: &[String], id: &str, on: bool) -> Vec<String>
         .collect()
 }
 
-/// The pill's settings now.
 pub fn read(cx: &App) -> PillSettings {
     crate::settings::section(cx, SELECTION)
 }
 
-/// The pill's settings in `settings`, for a Settings page drawn from them.
 pub fn read_from(settings: &Settings) -> PillSettings {
     toolcrab_ui::host::read_section(settings, SELECTION).0
 }

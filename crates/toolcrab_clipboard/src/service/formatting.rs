@@ -1,13 +1,13 @@
 //! Basic formatting of a text entry for display: bold, italic, underline, strikethrough, links
 //! and code, as style spans over the entry's PLAIN text. Pure, no GPUI.
 //!
-//! The spans come from the stored HTML through a small parser for a fixed tag set (no
-//! network, no WebKit). Colours, backgrounds, font families and sizes are never taken.
-//! The HTML's text is aligned with the plain text: whitespace (also non-breaking and
-//! zero-width) does not count, and up to `MAX_BULLET_SKIP` characters at the start of a plain
-//! line may be skipped (list bullets or numbers the copying app added). At the first character
-//! that does not match, alignment stops: the spans before it are kept (every styled character
-//! matched exactly), the rest stays plain.
+//! The spans come from the stored HTML through a small parser for a fixed tag set (no network, no
+//! WebKit). Colours, backgrounds, font families and sizes are never taken, except that a monospace
+//! family marks the text as code. The HTML's text is aligned with the plain text: whitespace (also
+//! non-breaking and zero-width) does not count, and up to [`MAX_BULLET_SKIP`] characters at the
+//! start of a plain line may be skipped (list bullets or numbers the copying app added). At the
+//! first character that does not match, alignment stops: the spans before it are kept (every styled
+//! character matched exactly), the rest stays plain.
 
 use std::ops::Range;
 
@@ -81,7 +81,7 @@ impl Change {
     }
 }
 
-/// Spans for `plain` from the stored `html` bytes (only the first `MAX_HTML_BYTES`).
+/// Spans for `plain` from the stored `html` bytes (only the first [`MAX_HTML_BYTES`]).
 pub fn spans_from_html(plain: &str, html: &[u8]) -> Vec<Span> {
     let html = String::from_utf8_lossy(&html[..html.len().min(MAX_HTML_BYTES)]);
     align(plain, &html_chars(&html))
@@ -101,7 +101,7 @@ pub fn html_chars(html: &str) -> Vec<(char, Style)> {
         }
         if rest.starts_with('<') {
             let Some(end) = rest.find('>') else {
-                break; // A tag cut off: nothing more is text.
+                break;
             };
             let tag = &rest[1..end];
             rest = &rest[end + 1..];
@@ -347,7 +347,7 @@ fn ignorable(c: char) -> bool {
 
 /// Spans over `plain` from the styled HTML characters (see the module doc for the rule).
 pub fn align(plain: &str, html: &[(char, Style)]) -> Vec<Span> {
-    let mut styles: Vec<(usize, usize, Option<Style>)> = Vec::new(); // (start, end, style)
+    let mut styles: Vec<(usize, usize, Option<Style>)> = Vec::new();
     let mut html = html.iter().filter(|(c, _)| !ignorable(*c)).peekable();
     let mut line_start = true;
     let mut skipped_on_line = 0;
@@ -369,7 +369,6 @@ pub fn align(plain: &str, html: &[(char, Style)]) -> Vec<Span> {
             styles.push((at, end, Some(*style)));
             line_start = false;
         } else if line_start && skipped_on_line < MAX_BULLET_SKIP {
-            // A bullet the app added: shown plain, never styled by its neighbours.
             skipped_on_line += 1;
             styles.push((at, end, Some(Style::default())));
         } else {
@@ -382,7 +381,6 @@ pub fn align(plain: &str, html: &[(char, Style)]) -> Vec<Span> {
 /// Merges per-character styles into spans. Whitespace between two characters takes the styles
 /// both share (a link's underline continues across a space); plain parts give no span.
 fn spans_of(styles: &[(usize, usize, Option<Style>)]) -> Vec<Span> {
-    // The next matched style after each position, found in one backward pass.
     let mut after: Vec<Option<Style>> = vec![None; styles.len()];
     let mut next = None;
     for (index, (_, _, style)) in styles.iter().enumerate().rev() {
@@ -499,7 +497,6 @@ mod tests {
             s.bold = true;
             s.italic = true
         });
-        // <b>x<i>y</b>z</i>: closing b also closes the inner i (it was opened inside).
         assert_eq!(
             styled("xyz", "<b>x<i>y</b>z</i>"),
             [("x".into(), BOLD), ("y".into(), both)]
@@ -532,6 +529,7 @@ mod tests {
         assert_eq!(styled("name", r#"<a name="top">name</a>"#), []);
     }
 
+    /// Decision record: `docs/adr/0052-clipboard-history-on-disk.md`.
     #[test]
     fn the_other_tags_and_inline_styles() {
         assert_eq!(styled("u", "<u>u</u>")[0].1, with(|s| s.underline = true));
@@ -560,7 +558,6 @@ mod tests {
                 s.strike = true
             })
         );
-        // Google Docs wraps the whole copy in a bold tag that its style turns off.
         assert_eq!(
             styled(
                 "plain bold",

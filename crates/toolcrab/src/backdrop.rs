@@ -1,8 +1,8 @@
 //! What windows have behind their content: `[general] window_background` (the kind) and
-//! `window_opacity`, for every window. What is shown also depends on what the system offers and
-//! on its Reduce Transparency and Increase Contrast, followed while the app runs
-//! (`toolcrab_ui::glass`); the stored word stays as the user chose it. The defaults are
-//! `toolcrab_ui::glass::DEFAULT_BACKDROP` and `DEFAULT_OPACITY`.
+//! `window_opacity`, for every window. What is shown also depends on what the system offers and on
+//! its Reduce Transparency and Increase Contrast, followed while the app runs
+//! ([`toolcrab_ui::glass`]); the stored word stays as the user chose it. The defaults are
+//! [`DEFAULT_BACKDROP`] and [`DEFAULT_OPACITY`].
 
 use futures::StreamExt;
 use futures::channel::mpsc;
@@ -181,7 +181,7 @@ pub(crate) fn system_changed(now: System, cx: &mut App) {
     }
 }
 
-/// Gives the saved choice to every window; part of showing a theme (`theme::reshow`), which
+/// Gives the saved choice to every window; part of showing a theme ([`theme::reshow`]), which
 /// strengthens the text colours for it.
 pub(crate) fn show(cx: &mut App) {
     let (kind, opacity) = chosen(settings::get(cx));
@@ -396,12 +396,12 @@ pub(crate) mod tests {
         lines
     }
 
+    /// Decision record: `docs/adr/0073-tests-on-every-system.md`.
     #[gpui::test]
     fn the_start_reads_the_system_and_tells_of_a_watch_that_failed(cx: &mut gpui::TestAppContext) {
         capture_logs();
         cx.update(|cx| {
             let truth = mistake_the_system(cx);
-            // A test is not on the main thread, where macOS wants its watch.
             let failed = toolcrab_platform::watch_display_needs(Box::new(|| {}))
                 .is_err_and(|error| !toolcrab_platform::is_unsupported(&error));
             init(cx);
@@ -426,7 +426,13 @@ pub(crate) mod tests {
 
     #[gpui::test]
     fn each_change_reads_the_system_again_while_the_watch_is_kept(cx: &mut gpui::TestAppContext) {
-        struct Watch(#[allow(dead_code)] Rc<()>);
+        struct Watch(
+            #[expect(
+                dead_code,
+                reason = "held only for its strong count, which shows when the watch is dropped"
+            )]
+            Rc<()>,
+        );
         impl DisplayNeedsWatch for Watch {}
 
         let held = Rc::new(());

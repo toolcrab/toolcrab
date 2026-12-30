@@ -4,7 +4,7 @@
 //! rule (the app saves them). The text of
 //! an entry marked as a likely password is masked in `list` and `get`, unless `get` names it
 //! by id with `reveal`; `copy` always writes the real text (the app refuses an agent's copy of
-//! a likely password, see `names_likely_password`). They
+//! a likely password, see [`names_likely_password`]). They
 //! run on the main thread; the only disk work is the small history save and, for `copy`,
 //! reading an image's PNG or a text's formatting files (each at most 1 MiB).
 
@@ -13,13 +13,14 @@ use toolcrab_platform::Capability;
 
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
-use toolcrab_core::{Command, CommandSpec, Effect, Gate, LogArgs, When};
+use toolcrab_core::{Command, CommandSpec, Effect, Gate, LogArgs, When, acting_agent};
 #[cfg(test)]
 use toolcrab_platform::AppIdKind;
 use toolcrab_platform::{AppId, Pasteboard, PasteboardContent, RichText};
 
 use crate::service::{
-    AppRule, AppRules, ClipboardService, Entry, EntryKind, SelectAppRule, matches_shown,
+    AppRule, AppRules, ClipboardService, Entry, EntryKind, SelectAppRule, files_left_notice,
+    matches_shown, removed_until_restart_notice,
 };
 
 pub const LIST: &str = "clipboard.list";
@@ -83,6 +84,7 @@ fn entry_params() -> Value {
     })
 }
 
+/// Decision record: `docs/adr/0053-clipboard-log-privacy.md`.
 fn entry_spec(name: &str, description: &str, effect: Effect) -> CommandSpec {
     CommandSpec {
         name: name.into(),
@@ -91,10 +93,11 @@ fn entry_spec(name: &str, description: &str, effect: Effect) -> CommandSpec {
         effect,
         rules: Default::default(),
     }
-    // An entry is named by index or id, and both are kept out of the agent log.
     .logs(LogArgs::Safe)
 }
 
+/// Decision record: `docs/adr/0051-agent-facing-commands.md`.
+/// Decision record: `docs/adr/0053-clipboard-log-privacy.md`.
 pub fn specs() -> Vec<CommandSpec> {
     vec![
         CommandSpec {
@@ -171,20 +174,24 @@ pub fn specs() -> Vec<CommandSpec> {
         entry_spec(
             PIN,
             "Pin a clipboard history entry. It stays on top and is never dropped by the limit.",
-            // Pinning moves the entry, so the same index then names another one.
             Effect::Changes,
         ),
         entry_spec(UNPIN, "Unpin a clipboard history entry.", Effect::Changes),
         entry_spec(
             DELETE,
-            "Delete one entry from the clipboard history.",
+            "Delete one entry from the clipboard history. `written` false = the history cannot be \
+             saved now, so the entry is deleted only until Toolcrab restarts. `damaged_files_left` = how many \
+             damaged history files are still on disk; they may hold the deleted text.",
             Effect::Destructive,
         ),
         CommandSpec {
             name: CLEAR.into(),
             description: "Clear the clipboard history: delete every unpinned entry. With --all, \
-                          pinned entries too. The user's clear also deletes the entries kept \
-                          aside when some could not be read; a whole history moved aside stays."
+                          pinned entries too. The user's clear also deletes the damaged history \
+                          files that were kept aside (`damaged_files_deleted`); an agent's clear leaves them. \
+                          `damaged_files_left` = how many are still there; they may hold deleted text. `written` false = \
+                          the history cannot be saved now, so the entries are deleted only until \
+                          Toolcrab restarts."
                 .into(),
             params: json!({
                 "type": "object",
@@ -232,7 +239,6 @@ pub fn specs() -> Vec<CommandSpec> {
             effect: Effect::Idempotent,
             rules: Default::default(),
         }
-        // A bundle id can say what the user works with; the rule word is safe.
         .logs(LogArgs::Safe)
         .needs(Some(Capability::SourceApp)),
         CommandSpec {
@@ -272,6 +278,8 @@ pub fn specs() -> Vec<CommandSpec> {
 
 /// Runs a validated clipboard command on the running service. `pasteboard` is written by
 /// `copy`.
+///
+/// Decision record: `docs/adr/0055-clipboard-watching-and-own-writes.md`.
 pub fn handle(
     service: &ClipboardService,
     pasteboard: &dyn Pasteboard,
@@ -286,7 +294,6 @@ pub fn handle(
             let entry = find(&entries, wanted)?;
             let plain = command.args["plain"].as_bool().unwrap_or(false);
             let rich = written_rich(plain, || service.rich_text(entry));
-            // Marked, so other clipboard managers and Universal Clipboard skip it too.
             let concealed = entry.is_likely_secret();
             let content = content_of(entry, &image_path)?;
             service.own_write(
@@ -313,11 +320,24 @@ pub fn handle(
             if !service.delete(&id)? {
                 bail!("no entry with id `{id}`");
             }
-            Ok(json!({ "id": id, "deleted": true }))
+            Ok(removal(service, json!({ "id": id, "deleted": true }), 1))
         }
         CLEAR => {
             let all = command.args["all"].as_bool().unwrap_or(false);
-            Ok(json!({ "removed": service.clear(all)? }))
+            let cleared = service.clear(all)?;
+            let mut answer = json!({ "removed": cleared.removed });
+            if cleared.damaged_files > 0 {
+                answer["damaged_files_deleted"] = json!(cleared.damaged_files);
+            }
+            let answer = removal(service, answer, cleared.removed);
+            let told = answer.get("written").is_some();
+            if let Some(left) = answer["damaged_files_left"].as_u64()
+                && !told
+                && acting_agent().is_none()
+            {
+                service.notice(files_left_notice(left as usize));
+            }
+            Ok(answer)
         }
         APPS => Ok(apps(&service.app_rules())),
         APP_RULE => {
@@ -341,7 +361,27 @@ pub fn handle(
     }
 }
 
-/// `apps`: one `{ app, rule }` per rule, the app as `AppId` text (a bundle id on macOS).
+/// `answer` to a command that removed `count` entries, with `"written": false` when a restart
+/// brings them back ([`ClipboardService::saving_off`]); a user, not an agent, gets a notice too.
+/// `"damaged_files_left"` counts the damaged history files that may still hold a deleted text
+/// ([`ClipboardService::damaged_files_left`]); absent when there is none.
+///
+/// Decision record: `docs/adr/0052-clipboard-history-on-disk.md`.
+fn removal(service: &ClipboardService, mut answer: Value, count: usize) -> Value {
+    if count > 0 && service.saving_off() {
+        answer["written"] = json!(false);
+        if acting_agent().is_none() {
+            service.notice(removed_until_restart_notice());
+        }
+    }
+    let left = service.damaged_files_left();
+    if left > 0 {
+        answer["damaged_files_left"] = json!(left);
+    }
+    answer
+}
+
+/// `apps`: one `{ app, rule }` per rule, the app as [`AppId`] text (a bundle id on macOS).
 fn apps(rules: &AppRules) -> Value {
     rules
         .iter()
@@ -349,7 +389,7 @@ fn apps(rules: &AppRules) -> Value {
         .collect()
 }
 
-/// The app (trimmed, not empty, read as `AppId` text) and rule (`None` for `save`) of
+/// The app (trimmed, not empty, read as [`AppId`] text) and rule (`None` for `save`) of
 /// validated `app_rule` args.
 fn app_rule(args: &Value) -> Result<(AppId, Option<AppRule>)> {
     let app = app_arg(args)?;
@@ -360,7 +400,7 @@ fn app_rule(args: &Value) -> Result<(AppId, Option<AppRule>)> {
     Ok((app, rule))
 }
 
-/// The `app` of validated args: trimmed, not empty, read as `AppId` text.
+/// The `app` of validated args: trimmed, not empty, read as [`AppId`] text.
 fn app_arg(args: &Value) -> Result<AppId> {
     let app = args["app"].as_str().unwrap_or_default().trim();
     if app.is_empty() {
@@ -393,12 +433,12 @@ fn read(
     }
 }
 
-/// What to put on the pasteboard for an entry. An image is read from its PNG file.
 /// The formatting a `copy` writes next to the text: none for a plain copy, else the stored.
 fn written_rich(plain: bool, stored: impl FnOnce() -> RichText) -> RichText {
     if plain { RichText::default() } else { stored() }
 }
 
+/// What to put on the pasteboard for an entry. An image is read from its PNG file.
 fn content_of(
     entry: &Entry,
     image_path: &dyn Fn(&str) -> Option<PathBuf>,
@@ -543,7 +583,7 @@ pub(crate) fn type_name(kind: &EntryKind) -> &'static str {
     }
 }
 
-/// Up to `PREVIEW_CHARS` characters of `text` on one line, with `…` when cut.
+/// Up to [`PREVIEW_CHARS`] characters of `text` on one line, with `…` when cut.
 pub(crate) fn one_line(text: &str) -> String {
     let mut line: String = text
         .trim()
@@ -557,7 +597,8 @@ pub(crate) fn one_line(text: &str) -> String {
     line
 }
 
-/// One line: up to 200 characters of text (with `…` when cut), `WxH image`, or file names.
+/// One line: up to [`PREVIEW_CHARS`] characters of text (with `…` when cut), `WxH image`, or
+/// file names.
 pub(crate) fn preview(kind: &EntryKind) -> String {
     match kind {
         EntryKind::Text { text } | EntryKind::Link { url: text } => one_line(text),
@@ -754,7 +795,6 @@ mod tests {
         assert_eq!(count(2), 2);
         assert_eq!(count(999), 999);
         assert_eq!(count(1000), 1000);
-        // Bounds are enforced by the registry's validation; here a larger value is harmless.
         assert_eq!(count(1001), 1001);
         assert_eq!(count(5000), 1001);
     }

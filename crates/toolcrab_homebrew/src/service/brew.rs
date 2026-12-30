@@ -1,10 +1,10 @@
 //! Running `brew`: where it is, which package names may be passed to it, the argv of each
-//! action, and the `Runner` that starts it (the system, or a fake in tests). `brew` always
+//! action, and the [`Runner`] that starts it (the system, or a fake in tests). `brew` always
 //! runs without a shell, with stdin closed and auto-update and analytics off.
 
 use std::io::{self, BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::thread;
@@ -35,7 +35,7 @@ pub const CANCEL_GRACE: Duration = Duration::from_secs(3);
 const DRAIN: Duration = Duration::from_secs(1);
 const POLL: Duration = Duration::from_millis(50);
 
-/// The first `brew` among `KNOWN_PLACES`, then the directories of `path_var`, for which
+/// The first `brew` among [`KNOWN_PLACES`], then the directories of `path_var`, for which
 /// `is_file` holds.
 pub fn locate(is_file: impl Fn(&Path) -> bool, path_var: Option<&str>) -> Option<PathBuf> {
     let known = KNOWN_PLACES.iter().map(PathBuf::from);
@@ -64,7 +64,6 @@ pub fn valid_name(name: &str) -> bool {
         })
 }
 
-/// Formula or cask.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Kind {
@@ -121,15 +120,38 @@ impl Action {
 /// renews it.
 pub const INDEX_FILE: &str = "api/formula.jws.json";
 
-/// The arguments of the two reads.
 pub const OUTDATED_ARGS: [&str; 2] = ["outdated", "--json=v2"];
 pub const INSTALLED_ARGS: [&str; 3] = ["info", "--json=v2", "--installed"];
+
+/// How a `brew` ended.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Exit {
+    /// `None` when ended by a signal.
+    pub code: Option<i32>,
+    /// The number of that signal; always `None` on Windows.
+    pub signal: Option<i32>,
+}
+
+impl From<ExitStatus> for Exit {
+    fn from(status: ExitStatus) -> Self {
+        #[cfg(unix)]
+        let signal = std::os::unix::process::ExitStatusExt::signal(&status);
+        #[cfg(not(unix))]
+        let signal = None;
+        Self {
+            code: status.code(),
+            signal,
+        }
+    }
+}
 
 /// A finished read.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Output {
     /// `None` when ended by a signal (also after a timeout).
     pub code: Option<i32>,
+    /// As [`Exit::signal`].
+    pub signal: Option<i32>,
     pub stdout: String,
     pub stderr: String,
     pub timed_out: bool,
@@ -149,30 +171,29 @@ pub trait Runner: Send + Sync {
         timeout: Duration,
         stop: &AtomicBool,
     ) -> io::Result<Output>;
-    /// When the package index (`INDEX_FILE`) was last renewed; `None` when that cannot be told
+    /// When the package index ([`INDEX_FILE`]) was last renewed; `None` when that cannot be told
     /// (no such file: Homebrew without its API, or never updated).
     fn index_updated(&self, brew: &Path, stop: &AtomicBool) -> Option<SystemTime>;
     /// Runs `brew args`, handing each output line (stdout and stderr) to `line` as it comes.
-    /// Once `cancel` is true the child gets SIGTERM, then SIGKILL after `CANCEL_GRACE`.
-    /// Returns the exit code (`None` when ended by a signal).
+    /// Once `cancel` is true the child gets SIGTERM, then SIGKILL after [`CANCEL_GRACE`].
     fn stream(
         &self,
         brew: &Path,
         args: &[String],
         cancel: &AtomicBool,
         line: &mut dyn FnMut(String),
-    ) -> io::Result<Option<i32>>;
+    ) -> io::Result<Exit>;
 }
 
 /// The real `brew`.
 pub struct SystemRunner;
 
+/// Decision record: `docs/adr/0085-homebrew-processes.md`.
 fn command(brew: &Path, args: &[impl AsRef<str>]) -> Command {
     let mut command = Command::new(brew);
     command
         .args(args.iter().map(AsRef::as_ref))
         .envs(ENV)
-        // No terminal and no input: a `sudo` password prompt fails at once instead of waiting.
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -204,8 +225,10 @@ const TERM_GRACE: Duration = Duration::from_secs(1);
 
 /// Ends `child` and, on Unix, its process group: the read's own (`process_group(0)`), so a
 /// grandchild such as `brew update`'s `git fetch` does not live on holding the pipes. The group
-/// gets SIGTERM, then SIGKILL for whatever is left after `TERM_GRACE`; returns as soon as it is
+/// gets SIGTERM, then SIGKILL for whatever is left after a grace time; returns as soon as it is
 /// gone. Never reads the pipes.
+///
+/// Decision record: `docs/adr/0085-homebrew-processes.md`.
 fn kill_group(child: &mut Child) {
     #[cfg(unix)]
     if let Ok(pid) = libc::pid_t::try_from(child.id()) {
@@ -215,7 +238,6 @@ fn kill_group(child: &mut Child) {
         signal(libc::SIGTERM);
         let until = Instant::now() + TERM_GRACE;
         loop {
-            // The child is reaped first: as a zombie it still counts as a member.
             let reaped = matches!(child.try_wait(), Ok(Some(_)));
             if reaped && signal(0) != 0 {
                 break;
@@ -249,6 +271,7 @@ impl Runner for SystemRunner {
         locate(|path| path.is_file(), path.as_deref())
     }
 
+    /// Decision record: `docs/adr/0085-homebrew-processes.md`.
     fn read(
         &self,
         brew: &Path,
@@ -269,7 +292,6 @@ impl Runner for SystemRunner {
                 break status;
             }
             if stop.load(Ordering::SeqCst) {
-                // A read changes nothing, so a kill is safe.
                 kill_group(&mut child);
                 let _ = child.wait();
                 return Err(io::Error::new(io::ErrorKind::Interrupted, "stopped"));
@@ -281,8 +303,10 @@ impl Runner for SystemRunner {
             }
             thread::sleep(POLL);
         };
+        let Exit { code, signal } = status.into();
         Ok(Output {
-            code: status.code(),
+            code,
+            signal,
             stdout: stdout.recv_timeout(DRAIN).unwrap_or_default(),
             stderr: stderr.recv_timeout(DRAIN).unwrap_or_default(),
             timed_out,
@@ -300,19 +324,20 @@ impl Runner for SystemRunner {
             .ok()
     }
 
+    /// Decision record: `docs/adr/0085-homebrew-processes.md`.
     fn stream(
         &self,
         brew: &Path,
         args: &[String],
         cancel: &AtomicBool,
         line: &mut dyn FnMut(String),
-    ) -> io::Result<Option<i32>> {
+    ) -> io::Result<Exit> {
         let mut child = command(brew, args).spawn()?;
         let (sender, lines) = mpsc::channel();
         send_lines(child.stdout.take().expect("piped"), sender.clone());
         send_lines(child.stderr.take().expect("piped"), sender);
         let mut terminated_at: Option<Instant> = None;
-        let mut ended: Option<(Instant, Option<i32>)> = None;
+        let mut ended: Option<(Instant, Exit)> = None;
         loop {
             match lines.recv_timeout(POLL) {
                 Ok(text) => line(text),
@@ -326,11 +351,10 @@ impl Runner for SystemRunner {
             }
             if ended.is_none() {
                 if let Some(status) = child.try_wait()? {
-                    ended = Some((Instant::now(), status.code()));
+                    ended = Some((Instant::now(), status.into()));
                 } else if cancel.load(Ordering::SeqCst) {
                     match terminated_at {
                         None => {
-                            // The child we spawned, by its own pid only.
                             let _ = toolcrab_platform::stop_process(
                                 toolcrab_platform::Pid(child.id()),
                                 toolcrab_platform::StopMode::AskToClose,
@@ -353,7 +377,7 @@ impl Runner for SystemRunner {
         while let Ok(text) = lines.try_recv() {
             line(text);
         }
-        Ok(ended.and_then(|(_, code)| code))
+        Ok(ended.map(|(_, exit)| exit).unwrap_or_default())
     }
 }
 
@@ -525,6 +549,11 @@ mod tests {
             (output.code, output.stdout.as_str(), output.stderr.as_str()),
             (Some(3), "out\n", "err\n")
         );
+        assert_eq!(output.signal, None);
+        let killed = ["-c", "kill -KILL $$"];
+        let output = runner.read(sh, &killed, READ_TIMEOUT, &never).unwrap();
+        assert_eq!((output.code, output.signal), (None, Some(libc::SIGKILL)));
+        assert!(!output.timed_out);
         let slow = runner
             .read(
                 sh,
@@ -550,17 +579,18 @@ mod tests {
 
         let mut lines = Vec::new();
         let args = ["-c".to_string(), "echo a; echo b >&2; exit 0".to_string()];
-        let code = runner
+        let exit = runner
             .stream(sh, &args, &never, &mut |line| lines.push(line))
             .unwrap();
         lines.sort();
-        assert_eq!((code, lines), (Some(0), vec!["a".into(), "b".into()]));
+        assert_eq!((exit.code, exit.signal), (Some(0), None));
+        assert_eq!(lines, ["a", "b"]);
 
         let cancel = AtomicBool::new(true);
         let started = Instant::now();
         let args = ["-c".to_string(), "exec sleep 30".to_string()];
-        let code = runner.stream(sh, &args, &cancel, &mut |_| {}).unwrap();
-        assert_eq!(code, None, "ended by SIGTERM");
+        let exit = runner.stream(sh, &args, &cancel, &mut |_| {}).unwrap();
+        assert_eq!((exit.code, exit.signal), (None, Some(libc::SIGTERM)));
         assert!(started.elapsed() < Duration::from_secs(10));
     }
 
@@ -626,8 +656,6 @@ mod tests {
         let _ = std::fs::remove_file(&file);
         assert!(gone(grandchild), "the grandchild {grandchild} was killed");
 
-        // A grandchild that cleans up on SIGTERM (as `git` removes its lock files) gets the
-        // chance, and the read does not wait out the grace.
         let dir = std::env::temp_dir().join(format!("toolcrab-brew-term-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -660,7 +688,6 @@ mod tests {
         let grandchild: libc::pid_t = output.stdout.trim().parse().unwrap();
         assert!(gone(grandchild), "the grandchild {grandchild} ended");
 
-        // One that ignores SIGTERM is killed once the grace is over.
         let started = Instant::now();
         let output = runner
             .read(

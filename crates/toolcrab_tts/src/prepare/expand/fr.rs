@@ -8,9 +8,9 @@
 //!
 //! Invariants:
 //! - Words go only into French-evident text: French has a join table, so the evidence rule of
-//!   `prepare` holds for it (French must beat each of its rivals alone: English, German, Spanish,
-//!   Italian and Portuguese). A sentence without a number needs no evidence, so its short forms
-//!   are said; a sentence with a number that is not evident goes as written whole.
+//!   [`mod@crate::prepare`] holds for it (French must beat each of its rivals alone: English,
+//!   German, Spanish, Italian and Portuguese). A sentence without a number needs no evidence, so
+//!   its short forms are said; a sentence with a number that is not evident goes as written whole.
 //! - A number whose words depend on the gender of the noun after it (one that ends in 1 but not in
 //!   11, 71 or 91: "un / une", "vingt-et-un / vingt-et-une", "deux cent un / une") stays as written
 //!   before an ordinary word and alone; hundreds and thousands carry no gender ("vingt-et-un mille
@@ -20,32 +20,36 @@
 //!   feminine noun ("1,5 h"; "2,5 h" is "deux virgule cinq heures"); money with cents takes the
 //!   currency's gender ("1,50 £" is "une livre cinquante").
 //! - `None` from the CLDR rules leaves the token as written.
-//! - Ten digits that start with 0 in groups of 2–3 ("06 12 34 56 78") are a phone; with a word that
-//!   may be a noun after them, only with a cue word (`PHONE_CUES`) among the three words before.
-//!   Two-digit groups are said as numbers ("zéro six, douze, trente-quatre").
-//! - `H:MM` is a time only with a cue (`TIME_BEFORE`, "de … à …", "h" after it) or a two-digit
-//!   hour, never with a ratio or score word (`RATIOS`) among the three words before it. "18h30",
+//! - Ten digits that start with 0 in groups of 2–3 ("06 12 34 56 78") are a phone; in one run, or
+//!   with a word that may be a noun after them, only with a cue word ([`PHONE_CUES`],
+//!   [`DOUBTFUL_PHONE_CUES`]), as [`Phone`] says. Two-digit groups are said as numbers ("zéro six,
+//!   douze, trente-quatre").
+//! - `H:MM` is a time only with a cue ([`TIME_BEFORE`], "de … à …", "h" after it) or a two-digit
+//!   hour, never with a ratio or score word ([`RATIOS`]) among the three words before it. "18h30",
 //!   "18 h 30" and "21h" are times; "21 h" is hours ("vingt-et-une heures"), never "ans".
 //!
 //! Words chosen: decimals "trois virgule cinq" (1–2 decimals with no leading zero as a number,
 //! more or a leading zero digit by digit); money "douze euros cinquante"; ranges "trois à cinq
 //! jours"; times "dix-huit heures trente", "vingt-et-une heures", "zéro heure trente"; years and
 //! dates with the numbering words ("mille neuf cent quatre-vingt-dix-neuf", not "dix-neuf-cent");
-//! day 1 "premier" ("le premier mai"); "un million d'euros"; "M." before a name "monsieur".
+//! day 1 "premier" ("le premier mai"); "un million d'euros", also for "1 M€", with "Md" / "Mds" for
+//! "milliard" and "k" for thousands; "M." before a name "monsieur".
 //! As written: the gender cases above, ordinals over 10 with digits ("21e"), "1e" (either
-//! gender), "1ère", "+33 6 12 34 56 78", "1 000 000 d'euros" (a written-out noun with an elided
-//! "d'"), "9h-18h", "18h30min", "18 h 30-19 h", the hour mark before the hour noun ("à 21h
-//! heures"), a sign-first amount said with "un" / "une" first after "de" or "que" ("de €1"), a
+//! gender), "1ère", "M", "Md" or "k" after a number with no currency after it ("5 M") or with the
+//! sign before the number ("€5 M"), "+33 6 12 34 56 78", "1 000 000 d'euros" (a written-out noun
+//! with an elided "d'"), "9h-18h", "18h30min", "18 h 30-19 h", the hour mark before the hour noun
+//! ("à 21h heures"), a sign-first amount said with "un" / "une" first after "de" or "que" ("de €1"), a
 //! Roman numeral with a mark not right before "siècle".
-//! Known ceilings: ARCHITECTURE.md §8 and the test `known_ceilings`.
+//! Known ceilings: ARCHITECTURE.md §8 and this file's tests.
 
 use super::super::split::Joins;
 use super::Gender::{F, M, N};
 use super::ShortKind::{Lead, Number, Plain};
 use super::romance::{self, Marks, Phone, Romance, Time, cardinal, forms, phrase, plain_ordinal};
 use super::{
-    Kind, Lang, Language, Latin, Noun, Phrase, Run, Said, Short, Token, Words, is, money, noun,
-    short,
+    Case, Found, Kind, Lang, Language, Latin, Noun, Phrase, Run, Said, Shape, Short, Token, Value,
+    Words, after_hyphened_word, group_space, is, money, named, noun, noun_at, said_once, shape,
+    short, written,
 };
 
 const CENTIME: Noun = noun(&[], forms("centime", "centimes"), M);
@@ -262,7 +266,9 @@ static LATIN: Latin = Latin {
         Language::Pt,
     ],
     scales: &SCALES,
-    scales_written: &["mille"],
+    scales_written: &["mille", "m", "md", "mds", "mm", "k"],
+    scale_links: &["de", "d'"],
+    homonyms: &["livres"],
     token,
     number,
 };
@@ -272,23 +278,40 @@ fn gendered(n: u64) -> bool {
     n % 10 == 1 && !matches!(n % 100, 11 | 71 | 91)
 }
 
-/// Words, lower case, one of which among the three words before ten digits with a word that may
-/// be a noun after them makes them a phone number.
+/// [`Phone::cues`] of ten digits.
 const PHONE_CUES: &[&str] = &[
     "tél",
     "téléphone",
-    "portable",
-    "mobile",
     "fax",
-    "numéro",
-    "whatsapp",
-    "appelle",
-    "appelez",
-    "appeler",
-    "rappelle",
-    "rappelez",
-    "rappeler",
-    "joindre",
+    "appelle-moi",
+    "appelle-nous",
+    "appelez-moi",
+    "appelez-nous",
+    "rappelle-moi",
+    "rappelle-nous",
+    "rappelez-moi",
+    "rappelez-nous",
+];
+/// [`Phone::doubtful_cues`]: "un ordinateur portable", "le numéro de dossier", "ce que l'on appelle",
+/// "je rappelle que", "joindre une facture", the company WhatsApp.
+const DOUBTFUL_PHONE_CUES: &[&str] = &[
+    "portable", "mobile", "numéro", "whatsapp", "appelle", "appelez", "appeler", "rappelle",
+    "rappelez", "rappeler", "joindre",
+];
+/// [`Phone::other_numbers`] of ten digits that may start with 0.
+const OTHER_NUMBERS: &[&str] = &[
+    "référence",
+    "réf",
+    "dossier",
+    "facture",
+    "commande",
+    "contrat",
+    "compte",
+    "colis",
+    "suivi",
+    "série",
+    "matricule",
+    "isbn",
 ];
 /// Words, lower case, right before a time ("à 9:30").
 const TIME_BEFORE: &[&str] = &["à", "vers", "dès"];
@@ -450,6 +473,9 @@ static FR: Romance = Romance {
         before_noun: &[],
         neutral: &["e", "ème"],
         glued: &[],
+        singular: &[],
+        degree_words: &[],
+        degree_ends: &[],
     },
     centuries: &[],
     ordinal_centuries: false,
@@ -458,6 +484,8 @@ static FR: Romance = Romance {
         digits: 10,
         first: "0",
         cues: PHONE_CUES,
+        doubtful_cues: DOUBTFUL_PHONE_CUES,
+        other_numbers: Some(OTHER_NUMBERS),
         pairs: true,
         longest: 3,
     },
@@ -473,7 +501,10 @@ static FR: Romance = Romance {
     year_set: "spellout-numbering",
     elision: ("d'", "aeiouyhàâéèêëîïôûü"),
     elided: &["de", "que"],
-    #[allow(clippy::reversed_empty_ranges)]
+    #[expect(
+        clippy::reversed_empty_ranges,
+        reason = "an empty range on purpose: French leaves no year as written"
+    )]
     written_years: 1..=0,
     first_day_ordinal: true,
 };
@@ -489,7 +520,86 @@ fn token(lang: &Lang, t: &[Token], i: usize) -> Option<Said> {
 }
 
 fn number(lang: &Lang, t: &[Token], i: usize, run: &Run) -> Option<Said> {
-    romance::number(&FR, lang, t, i, run)
+    multiple(lang, t, i, run).or_else(|| romance::number(&FR, lang, t, i, run))
+}
+
+/// A number at `i` and a short form of thousands, millions or milliards after it: with a currency
+/// after that, by its sign or its name, the amount in words ("5 M€", "2,5 Md d'euros", "1,5 k€":
+/// "mille cinq cents euros"); with none, both as written ("5 M", "3 K"). Also as written: another
+/// short form of one or two letters with a currency sign glued to it ("5 MM€", "5 m€"). `None`
+/// for every other word, and for "M." that is [`monsieur`].
+///
+/// Decision record: `docs/adr/0103-tts-numbers-only-when-sure.md`.
+fn multiple(lang: &Lang, t: &[Token], i: usize, run: &Run) -> Option<Said> {
+    let at = run.end + usize::from(group_space(t.get(run.end)));
+    let short = t.get(at).filter(|token| token.kind == Kind::Word)?.text;
+    if after_hyphened_word(t, i) || monsieur(t, at).is_some() {
+        return None;
+    }
+    let sign = t.get(at + 1).is_some_and(|sign| {
+        (UNITS.iter()).any(|n| n.is_currency() && n.short.contains(&sign.text))
+    });
+    let scale = match short {
+        "M" => Some(&SCALES[0]),
+        "Md" | "Mds" => Some(&SCALES[1]),
+        "k" | "K" => None,
+        _ if sign && short.chars().count() <= 2 => return Some(written(t, i, at + 2)),
+        _ => return None,
+    };
+    let Some(first) = currency(lang, t, at + 1) else {
+        return Some(written(t, i, at + 1));
+    };
+    let words = || {
+        let Some(Shape::Amount(value)) = shape(lang, run, true) else {
+            return None;
+        };
+        let value = if scale.is_some() {
+            value
+        } else {
+            thousands(value)?
+        };
+        let (unit, next, dot) = said_once(lang, t, &value, scale, first);
+        let phrase = Phrase::Amount {
+            value,
+            case: Case::Nom,
+            gender: unit.gender,
+            scale,
+            unit: Some(unit),
+        };
+        let words = say(lang, phrase)?;
+        Some((format!("{words}{}", if dot { "." } else { "" }), next))
+    };
+    Some(words().map_or_else(
+        || written(t, i, first.1),
+        |said| romance::elision(&FR, t, i, said),
+    ))
+}
+
+/// The currency at `j` after a short form of a multiple ("€", " €", " d'euros"): the noun, the index after it and whether its dot ends the sentence.
+/// `None` for a sign glued to a number after it ("5 M €6").
+fn currency(lang: &Lang, t: &[Token], j: usize) -> Option<(&'static Noun, usize, bool)> {
+    let by_sign = match noun_at(lang, lang.units, t, j) {
+        Some(Found::Short(unit, next, dot))
+            if !is(t.get(j), Kind::Space) || group_space(t.get(j)) =>
+        {
+            (!is(t.get(next), Kind::Num)).then_some((unit, next, dot))
+        }
+        _ => named(lang, t, j),
+    };
+    by_sign.filter(|(unit, ..)| unit.is_currency())
+}
+
+/// `value` times 1000; `None` with more than 3 decimals.
+fn thousands(value: Value) -> Option<Value> {
+    Some(match value {
+        Value::Int(n) => Value::Int(n.checked_mul(1000)?),
+        Value::Range(a, b) => Value::Range(a.checked_mul(1000)?, b.checked_mul(1000)?),
+        Value::Decimal(n, digits) if digits.len() <= 3 => {
+            let part: u64 = format!("{digits:0<3}").parse().ok()?;
+            Value::Int(n.checked_mul(1000)?.checked_add(part)?)
+        }
+        Value::Decimal(..) => return None,
+    })
 }
 
 /// A Roman numeral 1–30 with a mark glued ("XXIe", "Ier", "XIXème"), a space and "siècle" or
@@ -521,21 +631,187 @@ fn century(t: &[Token], i: usize) -> Option<Said> {
     Some((words, i + 1))
 }
 
-/// "M." before a capitalised word that does not open a sentence (`JOINS.starts`), not after an
-/// initial or a capitalised word other than one of `JOINS.starts` ("J. M. Dupont", "J.-M.
-/// Dupont", "Pierre M. Dupont"; "Selon M. Martin" is "monsieur"): "monsieur".
+/// Capitalised words that may stand before "M." and are no first name, beyond [`Joins::starts`]:
+/// greetings, adverbs, prepositions, determiners, days, verbs and forms of address to the reader. Not a title: after
+/// "Monsieur" or "Docteur" the "M." is an initial.
+const BEFORE_MONSIEUR: &[&str] = &[
+    "Bonjour",
+    "Bonsoir",
+    "Salut",
+    "Coucou",
+    "Allô",
+    "Allo",
+    "Cher",
+    "Bienvenue",
+    "Félicitations",
+    "Bravo",
+    "Adieu",
+    "Désolé",
+    "Désolée",
+    "Pardon",
+    "Attention",
+    "Ainsi",
+    "Certes",
+    "Cependant",
+    "Pourtant",
+    "Toutefois",
+    "Néanmoins",
+    "Désormais",
+    "Finalement",
+    "Heureusement",
+    "Malheureusement",
+    "Parfois",
+    "Souvent",
+    "Récemment",
+    "Actuellement",
+    "Soudain",
+    "Hélas",
+    "Lorsque",
+    "Puisque",
+    "Quoique",
+    "Ni",
+    "Soit",
+    "Contre",
+    "Vers",
+    "Dès",
+    "Devant",
+    "Derrière",
+    "Malgré",
+    "Parmi",
+    "Outre",
+    "Sauf",
+    "Hormis",
+    "Excepté",
+    "Envers",
+    "Concernant",
+    "Suivant",
+    "Lundi",
+    "Mardi",
+    "Mercredi",
+    "Jeudi",
+    "Vendredi",
+    "Samedi",
+    "Dimanche",
+    "Appelez",
+    "Contactez",
+    "Demandez",
+    "Prévenez",
+    "Remerciez",
+    "Voyez",
+    "Appeler",
+    "Contacter",
+    "Demander",
+    "Prévenir",
+    "Remercier",
+    "Voir",
+    "Était",
+    "Sont",
+    "Bientôt",
+    "Aussitôt",
+    "Tantôt",
+    "Autrefois",
+    "Jadis",
+    "Auparavant",
+    "Dernièrement",
+    "Prochainement",
+    "Immédiatement",
+    "Soudainement",
+    "Évidemment",
+    "Effectivement",
+    "Apparemment",
+    "Naturellement",
+    "Certainement",
+    "Probablement",
+    "Justement",
+    "Également",
+    "Notamment",
+    "Seulement",
+    "Généralement",
+    "Habituellement",
+    "Officiellement",
+    "Personnellement",
+    "Premièrement",
+    "Deuxièmement",
+    "Autrement",
+    "Sinon",
+    "Bref",
+    "Ailleurs",
+    "Partout",
+    "Là",
+    "Même",
+    "Seul",
+    "Quel",
+    "Aucun",
+    "Dont",
+    "Jusque",
+    "Hors",
+    "Via",
+    "Moyennant",
+    "Nonobstant",
+    "Signé",
+    "Saluez",
+    "Félicitez",
+    "Accueillez",
+    "Accompagnez",
+    "Rencontrez",
+    "Suivez",
+    "Écoutez",
+    "Regardez",
+    "Informez",
+    "Rappelez",
+    "Rejoignez",
+    "Invitez",
+    "Attendez",
+    "Consultez",
+    "Interrogez",
+    "Aidez",
+    "Laissez",
+    "Excusez",
+    "Saluons",
+    "Remercions",
+    "Félicitons",
+    "Accueillons",
+    "Écoutons",
+    "Rencontrer",
+    "Rappeler",
+    "Informer",
+    "Saluer",
+    "Inviter",
+    "Étaient",
+    "Seront",
+];
+
+/// Whether `word` is capitalised and may be a first name: no word that opens a sentence
+/// ([`Joins::starts`], [`BEFORE_MONSIEUR`]) and no lower-case word after an elision ("D'après").
+fn first_name(word: &Token) -> bool {
+    let elided = word
+        .text
+        .split_once(['\'', '’', 'ʼ'])
+        .is_some_and(|(_, rest)| rest.starts_with(char::is_lowercase));
+    word.kind == Kind::Word
+        && word.text.starts_with(char::is_uppercase)
+        && !elided
+        && !JOINS.starts.contains(&word.text)
+        && !BEFORE_MONSIEUR.contains(&word.text)
+}
+
+/// "M." before a capitalised word that does not open a sentence ([`Joins::starts`]), not after an
+/// initial or a [`first_name`] ("J. M. Dupont", "J.-M. Dupont", "Pierre M. Dupont"; "Selon M.
+/// Martin" and "Bonjour M. Martin" are "monsieur"): "monsieur".
+///
+/// Decision record: `docs/adr/0103-tts-numbers-only-when-sure.md`.
 fn monsieur(t: &[Token], i: usize) -> Option<Said> {
-    let capitalised =
-        |word: &Token| word.kind == Kind::Word && word.text.starts_with(char::is_uppercase);
     let initial = i >= 1 && t[i - 1].text == "-"
         || i >= 2
             && t[i - 1].kind == Kind::Space
-            && (t[i - 2].text == "."
-                || capitalised(&t[i - 2]) && !JOINS.starts.contains(&t[i - 2].text));
+            && (t[i - 2].text == "." || first_name(&t[i - 2]));
     let name = t.get(i + 1).is_some_and(|dot| dot.text == ".")
         && is(t.get(i + 2), Kind::Space)
-        && t.get(i + 3)
-            .is_some_and(|word| capitalised(word) && !JOINS.starts.contains(&word.text));
+        && t.get(i + 3).is_some_and(|word| {
+            word.kind == Kind::Word
+                && word.text.starts_with(char::is_uppercase)
+                && !JOINS.starts.contains(&word.text)
+        });
     (t[i].text == "M" && name && !initial).then(|| ("monsieur".to_owned(), i + 2))
 }
 
@@ -663,6 +939,166 @@ mod tests {
                 "€5 millions",
                 "$5 millions",
                 "US$5",
+            ],
+        );
+    }
+
+    #[test]
+    fn a_currency_named_again_is_said_once() {
+        check(
+            Language::Fr,
+            &[
+                ("€1 000 000 d'euros", "un million d'euros"),
+                ("€1 000 000 d’euros.", "un million d'euros."),
+                ("€2.000.000 d'euros", "deux millions d'euros"),
+                (
+                    "Il a payé €3 000 000 d'euros en mai.",
+                    "Il a payé trois millions d'euros en mai.",
+                ),
+                ("$1 000 000 de dollars", "un million de dollars"),
+                ("€1 000 000 euros", "un million d'euros"),
+                ("€1 000 000 d'aide", "un million d'euros d'aide"),
+                ("$1 000 000 d'euros", "un million de dollars d'euros"),
+                (
+                    "€1 000 000 d'euros-obligations",
+                    "un million d'euros d'euros-obligations",
+                ),
+                ("€1 000 000\nd'euros", "un million d'euros\nd'euros"),
+                ("£10 de livres", "dix livres de livres"),
+                ("£12,50 de livres", "douze livres cinquante de livres"),
+                (
+                    "J'ai acheté £10 de livres d'occasion.",
+                    "J'ai acheté dix livres de livres d'occasion.",
+                ),
+                ("£1 000 000 de livres", "un million de livres"),
+                ("£10 livres", "dix livres"),
+            ],
+        );
+        as_written(Language::Fr, &["€1 million d'euros", "€5 millions d'euros"]);
+    }
+
+    #[test]
+    fn a_currency_named_again_after_its_sign_is_said_once() {
+        check(
+            Language::Fr,
+            &[
+                ("1 000 000 € d'euros", "un million d'euros"),
+                ("1 000 000 € d’euros.", "un million d'euros."),
+                ("5 € euros", "cinq euros"),
+                ("5 £ livres", "cinq livres"),
+                ("1 000 000 £ de livres", "un million de livres"),
+                ("10 £ de livres", "dix livres de livres"),
+                ("0 £ de livres", "zéro livres de livres"),
+                (
+                    "1 500 000 £ de livres",
+                    "un million cinq cent mille livres de livres",
+                ),
+                ("12,50 £ de livres", "douze livres cinquante de livres"),
+                ("5 € EUR", "cinq euros"),
+                ("12,50 € euros", "douze euros cinquante"),
+                (
+                    "Il a payé 3 000 000 € d'euros en mai.",
+                    "Il a payé trois millions d'euros en mai.",
+                ),
+                ("1 000 000 € d'aide", "un million d'euros d'aide"),
+                ("1 000 000 € de dollars", "un million d'euros de dollars"),
+                (
+                    "1 000 000 € d'euros-obligations",
+                    "un million d'euros d'euros-obligations",
+                ),
+                ("1 000 000 €\nd'euros", "un million d'euros\nd'euros"),
+                ("5 € €6", "cinq euros six euros"),
+                ("5 € 6 €", "cinq euros six euros"),
+                (
+                    "10 h d'heures supplémentaires",
+                    "dix heures d'heures supplémentaires",
+                ),
+            ],
+        );
+    }
+
+    #[test]
+    fn multiples_of_a_currency() {
+        check(
+            Language::Fr,
+            &[
+                ("5 M€", "cinq millions d'euros"),
+                ("5 M€.", "cinq millions d'euros."),
+                ("5M€", "cinq millions d'euros"),
+                ("5 M €", "cinq millions d'euros"),
+                ("5\u{A0}M\u{202F}€", "cinq millions d'euros"),
+                ("5 M EUR.", "cinq millions d'euros."),
+                ("1 M€", "un million d'euros"),
+                ("21 M€", "vingt-et-un millions d'euros"),
+                ("2,5 M€", "deux virgule cinq millions d'euros"),
+                ("5-10 M€", "cinq à dix millions d'euros"),
+                ("-5 M€", "moins cinq millions d'euros"),
+                ("5 M$", "cinq millions de dollars"),
+                ("5 M£", "cinq millions de livres"),
+                ("5 M d'euros", "cinq millions d'euros"),
+                ("5 M de dollars", "cinq millions de dollars"),
+                ("5 M€ d'euros", "cinq millions d'euros"),
+                ("2 k€ d'euros", "deux mille euros"),
+                ("2 k£ de livres", "deux mille livres de livres"),
+                ("1,5 k£ de livres", "mille cinq cents livres de livres"),
+                ("2 k£ livres", "deux mille livres"),
+                ("1000 k£ de livres", "un million de livres"),
+                ("5 M£ de livres", "cinq millions de livres"),
+                ("2,5 M£ de livres", "deux virgule cinq millions de livres"),
+                (
+                    "La bibliothèque a acheté 2 k£ de livres.",
+                    "La bibliothèque a acheté deux mille livres de livres.",
+                ),
+                ("5 M€ 2024", "cinq millions d'euros deux mille vingt-quatre"),
+                ("3 Md€", "trois milliards d'euros"),
+                ("3 Mds €", "trois milliards d'euros"),
+                ("2,5 Mds d'euros", "deux virgule cinq milliards d'euros"),
+                ("1 k€", "mille euros"),
+                ("200 k€", "deux cent mille euros"),
+                ("1,5 k€", "mille cinq cents euros"),
+                ("5-10 K€", "cinq mille à dix mille euros"),
+                (
+                    "Le chantier a coûté 12,3 M€ en 2019, dont 800 k€ de retard.",
+                    "Le chantier a coûté douze virgule trois millions d'euros en deux mille \
+                     dix-neuf, dont huit cent mille euros de retard.",
+                ),
+                ("Les 5 M. Martin", "Les cinq monsieur Martin"),
+                ("5 m", "cinq mètres"),
+                ("5 M €6", "5 M six euros"),
+            ],
+        );
+    }
+
+    /// With no currency after it, or with the sign before the number, a short form of a multiple
+    /// may be another thing: the number stays with it.
+    #[test]
+    fn an_unsure_multiple_stays_whole() {
+        as_written(
+            Language::Fr,
+            &[
+                "5 M",
+                "5 M.",
+                "2,5 M",
+                "5 Md",
+                "5 k",
+                "5 K",
+                "2 M de personnes",
+                "2 M d'abonnés",
+                "5 MM€",
+                "5 m€",
+                "5 M€6",
+                "€5 M",
+                "€5 M d'euros",
+                "€5 M€",
+                "€5 Md",
+                "€5 Mds",
+                "€5 k",
+                "$5 M",
+                "a-5 M€",
+                "1,2345 k€",
+                "10-5 M€",
+                "un budget de 1 M€",
+                "Il a payé €5 M en mai.",
             ],
         );
     }
@@ -920,7 +1356,6 @@ mod tests {
                 "18h30-19h30",
             ],
         );
-        // The hour mark between an hour and its minutes is French data only.
         for text in ["a las 18h30", "21h"] {
             assert_eq!(sentence(text, Language::Es), text);
         }
@@ -978,6 +1413,94 @@ mod tests {
                 "siècle XXI",
             ],
         );
+    }
+
+    /// A cue that always means a phone counts anywhere before it in the clause; one with another
+    /// meaning does too, but not over a thing with its own number ("l'on appelle le dossier").
+    #[test]
+    fn a_phone_far_from_its_cue() {
+        const PAIRS: &str = "zéro six, douze, trente-quatre, cinquante-six, soixante-dix-huit";
+        for before in [
+            "Le téléphone de la maison de ma mère est le",
+            "Appelez-nous dès demain matin au",
+            "Appelle vite le",
+            "Appelez notre service client au",
+            "Vous pouvez joindre toute notre équipe au",
+            "Le numéro de ma mère à Lyon est le",
+            "Pour une facture, appelez notre service client au",
+            "Le numéro de dossier manque, appelez le service client au",
+        ] {
+            for phone in ["0612345678", "06 12 34 56 78", "06-12-34-56-78"] {
+                assert_eq!(
+                    sentence(&format!("{before} {phone}."), Language::Fr),
+                    format!("{before} {PAIRS}."),
+                    "{before} {phone}"
+                );
+            }
+        }
+        as_written(
+            Language::Fr,
+            &[
+                "Ce que l'on appelle le dossier Martin est le 0612345678.",
+                "Il faut joindre au dossier la facture 0612345678.",
+                "Cet ordinateur portable porte la référence 0612345678.",
+                "Le numéro ISBN de ce livre est le 0306406152.",
+                "Appelez notre service client ; le code est 0612345678.",
+            ],
+        );
+        check(
+            Language::Fr,
+            &[(
+                "Appelez les 3 clients de la liste au 0612345678.",
+                "Appelez les trois clients de la liste au 0612345678.",
+            )],
+        );
+    }
+
+    /// A cue with another meaning far from a number that has no phone's shape changes nothing.
+    #[test]
+    fn no_phone_far_from_a_doubtful_cue() {
+        for number in [
+            "061234567",
+            "06123456789",
+            "0012345678",
+            "0612345678 €",
+            "0612345678 euros",
+            "06.12.34.56.78",
+            "+33 6 12 34 56 78",
+            "+33612345678",
+            "0033612345678",
+            "0612",
+        ] {
+            as_written(
+                Language::Fr,
+                &[&format!("Appelez notre service client au {number}")],
+            );
+        }
+        check(
+            Language::Fr,
+            &[
+                ("numéro 5", "numéro cinq"),
+                ("Il appelle 3 amis", "Il appelle trois amis"),
+                (
+                    "Il appelle tous les jours 3 amis",
+                    "Il appelle tous les jours trois amis",
+                ),
+            ],
+        );
+    }
+
+    /// Ten digits in one run after a cue are said in pairs.
+    #[test]
+    fn phones_in_one_run() {
+        check(
+            Language::Fr,
+            &[(
+                "Appelez le 0612345678",
+                "Appelez le zéro six, douze, trente-quatre, cinquante-six, soixante-dix-huit",
+            )],
+        );
+        as_written(Language::Fr, &["Le 0612345678", "+33 612345678"]);
     }
 
     #[test]
@@ -1100,7 +1623,6 @@ mod tests {
         }
     }
 
-    /// The known ceilings, as they are said.
     #[test]
     fn known_ceilings() {
         check(
@@ -1111,8 +1633,6 @@ mod tests {
                 ("24h/24", "24h/vingt-quatre"),
                 ("XVe et XVIe siècles", "XVe et seizième siècles"),
                 ("18 h 30 personnes", "dix-huit heures trente personnes"),
-                // A capitalised word before "M." may be a first name: "M." is an initial.
-                ("Bonjour M. Dupont", "Bonjour M. Dupont"),
                 ("$ 5", "$ cinq"),
                 ("2er", "deuxième"),
                 (
@@ -1282,7 +1802,6 @@ mod tests {
                 ("à 18 h 5", "à dix-huit heures cinq"),
             ],
         );
-        // A unit after the minutes, or an hour above 23: as written whole.
         as_written(Language::Fr, &["à 18 h 30 min", "à 24 h 30"]);
     }
 
@@ -1396,14 +1915,54 @@ mod tests {
                     "La station de métro M. Dupont est fermée.",
                     "La station de métro monsieur Dupont est fermée.",
                 ),
-                // A sentence opener before "M." is no first name.
                 ("Selon M. Martin", "Selon monsieur Martin"),
                 ("Pour M. Martin", "Pour monsieur Martin"),
+                ("Bonjour M. Dupont", "Bonjour monsieur Dupont"),
+                (
+                    "Bonsoir M. Dupont, entrez.",
+                    "Bonsoir monsieur Dupont, entrez.",
+                ),
+                ("Cher M. Dupont,", "Cher monsieur Dupont,"),
+                ("Contactez M. Dupont", "Contactez monsieur Dupont"),
+                ("D'après M. Dupont", "D'après monsieur Dupont"),
+                ("Aujourd’hui M. Dupont", "Aujourd’hui monsieur Dupont"),
+                (
+                    "Bientôt M. Dupont partira.",
+                    "Bientôt monsieur Dupont partira.",
+                ),
+                (
+                    "Évidemment M. Dupont le savait.",
+                    "Évidemment monsieur Dupont le savait.",
+                ),
+                ("Même M. Dupont est venu.", "Même monsieur Dupont est venu."),
+                (
+                    "Seul M. Dupont a répondu.",
+                    "Seul monsieur Dupont a répondu.",
+                ),
+                ("Quel M. Dupont ?", "Quel monsieur Dupont ?"),
+                (
+                    "Rappelez M. Dupont demain.",
+                    "Rappelez monsieur Dupont demain.",
+                ),
+                ("Saluons M. Dupont !", "Saluons monsieur Dupont !"),
+                ("Signé M. Dupont", "Signé monsieur Dupont"),
             ],
         );
         as_written(
             Language::Fr,
-            &["la taille M. Elle", "la taille M. Le", "Pierre M. Dupont"],
+            &[
+                "la taille M. Elle",
+                "la taille M. Le",
+                "Pierre M. Dupont",
+                "Bonjour Pierre M. Dupont",
+                "Docteur M. Dupont",
+                "Maître M. Dupont",
+                "Juste M. Dupont",
+                "Constant M. Dupont",
+                "O'Neil M. Dupont",
+                "Bonjour M. dupont",
+                "Bonjour M. Merci",
+            ],
         );
     }
 }

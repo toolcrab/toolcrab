@@ -1,4 +1,4 @@
-//! `Http` for one download that a cancel ends at once, also while the network hangs.
+//! [`Http`] for one download that a cancel ends at once, also while the network hangs.
 
 use std::io::{self, Cursor, Read};
 use std::sync::Arc;

@@ -1,13 +1,13 @@
-//! What agents did in the app: each call an agent (`Caller::Mcp`) makes that changes something
-//! or reads something private (`CommandSpec::reads_private`, such as a password reveal), and
-//! each call the agent guard refuses, goes into a short log (`agents.log`), kept in the app's
-//! state folder across restarts, and onto the closed island as a notice; calls in quick
-//! succession share one notice. The CLI's
-//! calls are the user's own and stay out. A summary carries only the arguments the command's
-//! spec declares loggable (`CommandSpec::log_args`; undeclared: flags, numbers and schema
-//! words), so no clipboard text and no value of a setting that is not `Protection::Open`. Each
-//! row names the agent by the label its session claims (`CallerId::agent`). The command answers
-//! in English; the Agents page and the notice use UI texts.
+//! What agents did in the app: each call an agent ([`Caller::Mcp`]) makes that changes something or
+//! reads something private ([`CommandSpec::reads_private`], such as a password reveal), and each
+//! call the agent guard refuses, goes into a short log (`agents.log`), kept in the app's state
+//! folder across restarts, and onto the closed island as a notice; calls in quick succession share
+//! one notice. The CLI's calls are the user's own and stay out. A summary carries only the
+//! arguments the command's spec declares loggable ([`CommandSpec::log_args`]; undeclared: flags,
+//! numbers and schema words), so no clipboard text and no value of a setting that is not
+//! [`Protection::Open`]. Each row names the agent by the label its session claims
+//! ([`CallerId::agent`]). The command answers in English; the Agents page and the notice use UI
+//! texts.
 
 use std::collections::VecDeque;
 use std::fs::{File, OpenOptions};
@@ -54,7 +54,8 @@ const MAX_ARGS_SHOWN: usize = 8;
 const MAX_SUMMARY_CHARS: usize = 256;
 /// Longest undeclared command name a row shows, in characters.
 const MAX_NAME_CHARS: usize = 64;
-/// Every agent guard refusal starts so (`check_agent_command`, `setting::check_write`).
+/// Every agent guard refusal starts so: the command guard of [`settings_commands`] and
+/// [`setting::check_write`].
 const REFUSED_PREFIX: &str = "Refused:";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -131,7 +132,7 @@ struct Row {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Act {
     Changed,
-    /// A successful read of something private (`CommandSpec::reads_private`).
+    /// A successful read of something private ([`CommandSpec::reads_private`]).
     Read,
     Refused,
 }
@@ -159,7 +160,7 @@ struct Run {
 
 #[derive(Default)]
 struct AgentLog {
-    /// Newest first, at most `CAPACITY`.
+    /// Newest first, at most [`CAPACITY`].
     rows: VecDeque<Row>,
     run: Option<Run>,
     /// Where rows are saved; `None` (the default, so in tests): in memory only.
@@ -171,7 +172,7 @@ struct AgentLog {
 impl Global for AgentLog {}
 
 impl AgentLog {
-    /// Adds `row` (the oldest row goes past `CAPACITY`), saves it, and returns the run it joins
+    /// Adds `row` (the oldest row goes past [`CAPACITY`]), saves it, and returns the run it joins
     /// at `now`. A failed save is reported once and changes nothing else.
     fn add(&mut self, row: Row, act: Act, now: Instant) -> Run {
         let run = next_run(self.run, now, act);
@@ -227,7 +228,7 @@ struct LogFile {
 
 impl LogFile {
     /// Appends the newest of `rows` (newest first); once the file holds more than twice
-    /// `CAPACITY` lines, replaces it with `rows`.
+    /// [`CAPACITY`] lines, replaces it with `rows`.
     fn save(&mut self, rows: &VecDeque<Row>) -> anyhow::Result<()> {
         use anyhow::Context;
 
@@ -252,8 +253,8 @@ fn encode(row: &Row) -> String {
     entry(row).to_string()
 }
 
-/// The row a file line holds; `None` for a line that does not parse, has a control character
-/// in its command or summary, or names its agent by a label that is not a valid `AgentLabel`.
+/// The row a file line holds; `None` for a line that does not parse, has a control character in its
+/// command or summary, or names its agent by a label that is not a valid [`AgentLabel`].
 fn decode(line: &str) -> Option<Row> {
     let value: Value = serde_json::from_str(line).ok()?;
     let text = |key: &str| {
@@ -281,9 +282,9 @@ fn decode(line: &str) -> Option<Row> {
     })
 }
 
-/// The newest `CAPACITY` rows of the file at `path`, newest first, how many lines the file
-/// holds and whether its last line lacks its `\n`. Lines that do not decode are skipped; a
-/// missing file is an empty log.
+/// The newest [`CAPACITY`] rows of the file at `path`, newest first, how many lines the file holds
+/// and whether its last line lacks its `\n`. Lines that do not decode are skipped; a missing file
+/// is an empty log.
 fn load(path: &Path) -> io::Result<(VecDeque<Row>, usize, bool)> {
     let file = match File::open(path) {
         Ok(file) => file,
@@ -341,10 +342,10 @@ pub fn spec() -> CommandSpec {
     )
 }
 
-/// Runs a command that came over the socket (`settings_commands::dispatch_agent`) when the
-/// agent's permission lets it (`permission::decide`; asking the user about an agent not asked
-/// yet; a clipboard read the user may allow once goes on to the guard, which decides) and,
-/// when `seen` says so, logs it with the caller's agent label and shows the island notice.
+/// Runs a command that came over the socket ([`settings_commands::dispatch_agent`]) when the
+/// agent's permission lets it ([`permission::decide`]; asking the user about an agent not asked
+/// yet; a clipboard read the user may allow once goes on to the guard, which decides) and, when
+/// [`seen`] says so, logs it with the caller's agent label and shows the island notice.
 pub fn dispatch(command: Command, caller: CallerId, cx: &mut App) -> Result<Value, CommandError> {
     if caller.kind == Caller::Cli {
         return settings_commands::dispatch(command, caller.kind, cx);
@@ -386,8 +387,8 @@ pub fn dispatch(command: Command, caller: CallerId, cx: &mut App) -> Result<Valu
     result
 }
 
-/// Whether the agent's permission lets a call of `name` with `args` by `caller` run now,
-/// counting a grant to allow it once (`once::has_grant`, which uses nothing up).
+/// Whether the agent's permission lets a call of `name` with `args` by `caller` run now, counting a
+/// grant to allow it once ([`once::has_grant`], which uses nothing up).
 pub fn permitted(name: &str, args: &Value, caller: &CallerId, cx: &App) -> bool {
     match verdict(name, args, caller, cx) {
         Verdict::Run => true,
@@ -396,7 +397,7 @@ pub fn permitted(name: &str, args: &Value, caller: &CallerId, cx: &App) -> bool 
     }
 }
 
-/// The one line a row shows of a call of `name` with `args` (`summary`).
+/// The one line a row shows of a call of `name` with `args` ([`summary`]).
 pub(crate) fn call_summary(name: &str, args: &Value, cx: &App) -> String {
     let spec = command_spec(name, cx);
     let name = logged_name(name.to_string());
@@ -448,14 +449,13 @@ fn command_spec(name: &str, cx: &App) -> Option<CommandSpec> {
 
 fn record(row: Row, act: Act, now: Instant, cx: &mut App) {
     let run = cx.default_global::<AgentLog>().add(row, act, now);
-    // With the island off nothing is connected and the notifier drops the notice.
     if let Some(notices) = cx.try_global::<island::Notices>() {
         notices.0.notice(notice(&run));
     }
 }
 
 /// The run a call at `now` belongs to: the current one while its newest call was less than
-/// `RUN_WINDOW` before `now`, else a new run of this call alone.
+/// [`RUN_WINDOW`] before `now`, else a new run of this call alone.
 fn next_run(run: Option<Run>, now: Instant, act: Act) -> Run {
     let (changed, refused, read) = (
         usize::from(act == Act::Changed),
@@ -508,8 +508,8 @@ fn logged_args(name: &str) -> LogArgs {
     settings_commands::declared(name).map_or(LogArgs::Safe, CommandSpec::log_args)
 }
 
-/// One line about a call: the command and the first `MAX_ARGS_SHOWN` arguments `log` lets it
-/// show, cut to `MAX_SUMMARY_CHARS`. `spec` (the running command's, `None` while its feature is
+/// One line about a call: the command and the first [`MAX_ARGS_SHOWN`] arguments `log` lets it
+/// show, cut to [`MAX_SUMMARY_CHARS`]. `spec` (the running command's, `None` while its feature is
 /// off) gives the schema words.
 fn summary(
     name: &str,
@@ -561,7 +561,7 @@ fn summary(
 }
 
 /// The command name a row shows: a declared one as is; any other (an agent's free text) on one
-/// line, cut to `MAX_NAME_CHARS`, so it cannot forge rows.
+/// line, cut to [`MAX_NAME_CHARS`], so it cannot forge rows.
 fn logged_name(name: String) -> String {
     if settings_commands::declared(&name).is_some() {
         name
@@ -570,7 +570,7 @@ fn logged_name(name: String) -> String {
     }
 }
 
-/// `value` on one line, cut to `MAX_VALUE_CHARS`.
+/// `value` on one line, cut to [`MAX_VALUE_CHARS`].
 fn shown(value: &Value) -> String {
     match value {
         Value::String(text) => one_line(text, MAX_VALUE_CHARS),
@@ -695,7 +695,7 @@ fn lines<'a>(rows: impl IntoIterator<Item = &'a Row>, limit: usize, now: u64) ->
         .collect()
 }
 
-/// `agent` for `agents.log`: its name, or "Unnamed agent" / "Unknown agent (<label>)" for a
+/// `agent` for `agents.log`: its name, or "Unnamed agent" / "Unknown agent (`<label>`)" for a
 /// label this build does not know.
 fn agent_word(agent: Option<&AgentLabel>) -> String {
     let label = agent.map(AgentLabel::as_str);
@@ -900,7 +900,6 @@ mod tests {
         assert_eq!((late.changed, late.refused), (0, 1));
         let same = next_run(Some(first), start, Act::Changed);
         assert_eq!(same.changed, 2, "at the same instant");
-        // The window slides: each call keeps the run open for another window.
         let mut run = first;
         for step in 1..=5u32 {
             run = next_run(Some(run), at(RUN_WINDOW / 2 * step), Act::Changed);
@@ -1642,7 +1641,7 @@ mod tests {
         let mut bytes = text.into_bytes();
         bytes.extend_from_slice(b"\xff\xfe\n");
         bytes.extend_from_slice(format!("{}\n", encode(&file_row(4))).as_bytes());
-        bytes.extend_from_slice(b"{\"at\":5,\"agent\""); // a line cut off by a crash
+        bytes.extend_from_slice(b"{\"at\":5,\"agent\"");
         std::fs::write(&path, bytes).unwrap();
         let (rows, lines, torn) = load(&path).unwrap();
         assert_eq!(
@@ -2012,6 +2011,8 @@ widgets.move: changed | widgets.move place=island widget=cpu position=1
 widgets.move odd: widgets.move place=<place> widget=<widget> position=<position> x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
 widgets.wide: changed | widgets.wide place=island widget=cpu on=true
 widgets.wide odd: widgets.wide place=<place> widget=<widget> on=<on> x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
+app.quit: changed | app.quit
+app.quit odd: app.quit x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
 agents.permit: changed | agents.permit agent=claude_code decision=allowed clipboard_reads=true
 agents.permit odd: agents.permit agent=<agent> decision=<decision> clipboard_reads=<clipboard_reads> x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
 update.install: changed | update.install
@@ -2065,8 +2066,6 @@ refused: blocked"#;
             let row = summary(&spec.name, &args, Some(&spec), spec.log_args(), &registry());
             let act = notice_of(Act::of(Some(&spec), Outcome::Ok));
             lines.push(format!("{}: {act} | {row}", spec.name));
-            // A refused call may carry what the schema would refuse: words outside it, any
-            // shape, unknown keys.
             let mut odd: serde_json::Map<String, Value> = spec
                 .properties()
                 .keys()

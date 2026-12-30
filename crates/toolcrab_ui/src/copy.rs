@@ -1,6 +1,6 @@
-//! The user's own plain copy of a text, as the selection pill's and the text window's Copy make
-//! it: written off the main thread unless the clipboard holds exactly that text, and logged by
-//! what became of it, never by the text. Also the icons of Copy and Paste.
+//! The user's own plain copy of a text: written off the main thread unless the clipboard holds
+//! exactly that text, and logged by what became of it, never by the text. Also the icons of Copy
+//! and Paste.
 
 use std::sync::Arc;
 
@@ -9,12 +9,10 @@ use toolcrab_platform::{Pasteboard, PasteboardContent, PasteboardRead};
 
 use crate::Lucide;
 
-/// The icon of a Copy button.
 pub const COPY_ICON: Lucide = Lucide::Copy;
-/// The icon of a Paste button.
 pub const PASTE_ICON: Lucide = Lucide::ClipboardPaste;
 
-/// Opens the pasteboard a copy writes to; a fake in tests.
+/// Opens the pasteboard a copy writes to.
 pub type OpenBoard = Arc<dyn Fn() -> anyhow::Result<Box<dyn Pasteboard>> + Send + Sync>;
 
 /// Writes `text` as a plain copy of the user (unmarked, not concealed) unless the clipboard
@@ -31,7 +29,7 @@ pub fn copy_text(board: &dyn Pasteboard, text: &str) -> anyhow::Result<bool> {
     Ok(true)
 }
 
-/// `copy_text`, for the log: what became of the copy. A failure is logged as an error that
+/// [`copy_text`], for the log: what became of the copy. A failure is logged as an error that
 /// `who` (the caller's log prefix) begins.
 pub fn copy_logged(board: &dyn Pasteboard, text: &str, who: &str) -> &'static str {
     match copy_text(board, text) {
@@ -44,7 +42,7 @@ pub fn copy_logged(board: &dyn Pasteboard, text: &str, who: &str) -> &'static st
     }
 }
 
-/// Copies `text` as the user's plain copy (`copy_text`) on the background executor, as a
+/// Copies `text` as the user's plain copy ([`copy_text`]) on the background executor, as a
 /// pasteboard read may wait on the app that holds the content, and logs `"{who} {what}"`:
 /// copy written, skipped or failed. `who` is the caller's log prefix, such as `pill: gesture 3`.
 pub fn copy_in_background(open: OpenBoard, text: String, who: String, cx: &App) {

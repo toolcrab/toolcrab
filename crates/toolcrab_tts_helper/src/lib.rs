@@ -7,11 +7,11 @@
 //!
 //! `toolcrab-tts <model.gguf> <codec.gguf> [threads]`: the language model, the audio tokenizer
 //! (codec) and the CPU thread count (absent or 0: half of the logical cores; more than the
-//! logical cores: the logical cores, see [`clamp_threads`]). The model loads
-//! once at start; if that fails the process writes one `toolcrab-tts: …` line to stderr and
-//! exits with 1 (2 for bad arguments). Once it is loaded the helper writes one `Ready` frame,
-//! then reads stdin. Logs go to stderr only, and there are many: the parent
-//! must read or redirect stderr, or a full pipe stalls the helper.
+//! logical cores: the logical cores, see [`clamp_threads`]). The model loads once at start; if
+//! that fails the process writes one `toolcrab-tts: …` line to stderr and exits with 1 (2 for bad
+//! arguments). Once it is loaded the helper writes one [`Frame::Ready`], then reads stdin. Logs go
+//! to stderr only, and there are many: the parent must read or redirect stderr, or a full pipe
+//! stalls the helper.
 //!
 //! # Requests (stdin)
 //!
@@ -21,13 +21,12 @@
 //! the audio is the raw decode (no loudness rescale). With `duration`, its length is that time
 //! rounded down to whole 40 ms codec frames ([`FRAME_SAMPLES`] samples), at least one frame
 //! ([`duration_frames`]). Sampling stays at the engine defaults (guidance 2.0) but for `steps` and
-//! `t_shift` when a request sets them. On
-//! stdin EOF the helper exits with 0. There is no cancel message: a unit, once read, runs to
-//! its `End`.
+//! `t_shift` when a request sets them. On stdin EOF the helper exits with 0. There is no cancel
+//! message: a unit, once read, runs to its [`Frame::End`].
 //!
 //! # Limits
 //!
-//! Checked before the engine runs; a request outside them gets an error `End`:
+//! Checked before the engine runs; a request outside them gets an error [`Frame::End`]:
 //! - `text`: not blank, at most [`MAX_TEXT_CHARS`] characters. Without `duration` the engine
 //!   estimates the length from the text and the reference's pace; this limit keeps that one
 //!   pass near the [`MAX_DURATION_SECS`] cap (about 30 s with a normal-pace reference).
@@ -40,13 +39,13 @@
 //! # Replies (stdout)
 //!
 //! Binary frames ([`Frame`]): a 13-byte header (kind `u8`, request id `u64` LE, payload length
-//! `u32` LE), then the payload. First comes one `Ready` (kind 4, id 0, no payload), once, after
-//! the model loaded. Every request line gets, in order: one `Start` (sent before
-//! synthesis begins), zero or more `Audio` (PCM s16le, 24 kHz, mono, at most
+//! `u32` LE), then the payload. First comes one [`Frame::Ready`] (kind 4, id 0, no payload), once,
+//! after the model loaded. Every request line gets, in order: one [`Frame::Start`] (sent before
+//! synthesis begins), zero or more [`Frame::Audio`] (PCM s16le, 24 kHz, mono, at most
 //! [`MAX_AUDIO_SAMPLES`] samples each; together the whole unit, all sent when the unit is done),
-//! one `End` (status byte 0 = ok, 1 = error, then a UTF-8 message). A bad request (bad JSON,
-//! missing voice file, failed synthesis) gets `Start` + `End` with an error and the process goes
-//! on. The id of a line whose id cannot be read is 0, so callers number from 1.
+//! one [`Frame::End`] (status byte 0 = ok, 1 = error, then a UTF-8 message). A bad request (bad
+//! JSON, missing voice file, failed synthesis) gets a start and an end with an error and the
+//! process goes on. The id of a line whose id cannot be read is 0, so callers number from 1.
 //!
 //! The caller decodes the frames with its own copy of [`Frame::read`]: depending on this crate
 //! would link a second ggml into the app.
@@ -56,10 +55,10 @@ use std::path::PathBuf;
 
 use serde::Deserialize;
 
-/// Sample rate of the PCM in `Audio` frames, in Hz.
+/// Sample rate of the PCM in [`Frame::Audio`], in Hz.
 pub const SAMPLE_RATE: u32 = 24_000;
 
-/// Most samples in one `Audio` frame (one second).
+/// Most samples in one [`Frame::Audio`] (one second).
 pub const MAX_AUDIO_SAMPLES: usize = SAMPLE_RATE as usize;
 
 /// Bytes in a frame header.
@@ -74,11 +73,11 @@ pub const FRAME_RATE: u32 = 25;
 /// Samples in one codec frame.
 pub const FRAME_SAMPLES: usize = (SAMPLE_RATE / FRAME_RATE) as usize;
 
-/// Most characters (Unicode scalar values) in `text`. A unit is about two sentences
+/// Most characters (Unicode scalar values) in [`Request::text`]. A unit is about two sentences
 /// (100–300 characters); 500 characters is about 30 s of speech at a normal pace.
 pub const MAX_TEXT_CHARS: usize = 500;
 
-/// Longest `duration`, in seconds.
+/// Longest [`Request::duration`], in seconds.
 pub const MAX_DURATION_SECS: f64 = 30.0;
 
 /// Fewest sampling steps.
@@ -87,7 +86,7 @@ pub const MIN_STEPS: u32 = 1;
 /// Most sampling steps (twice the engine default).
 pub const MAX_STEPS: u32 = 64;
 
-/// Largest `t_shift`: a linear schedule; the engine default is 0.1.
+/// Largest [`Request::t_shift`]: a linear schedule; the engine default is 0.1.
 pub const MAX_T_SHIFT: f32 = 1.0;
 
 /// Longest reference voice, in seconds of decoded audio.

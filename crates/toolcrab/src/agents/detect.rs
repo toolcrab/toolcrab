@@ -59,8 +59,8 @@ pub struct Detection {
     pub chatgpt_app: bool,
 }
 
-/// Every agent of `AGENTS`, in its order. Blocking: it checks files and may wait up to
-/// `SHELL_TIMEOUT` for the login shell, so it must never run on the UI thread.
+/// Every agent of [`AGENTS`], in its order. Blocking: it checks files and may wait up to
+/// [`SHELL_TIMEOUT`] for the login shell, so it must never run on the UI thread.
 pub fn detect(os: Os, system: &dyn System) -> Vec<Detection> {
     let mut programs: Vec<Option<Found>> = AGENTS
         .iter()
@@ -244,7 +244,6 @@ fn claude_desktop_installed(os: Os, system: &dyn System) -> bool {
 }
 
 /// Asks the login shell (`$SHELL`) once where each of `names` is; the names are table constants.
-/// Returns the names it found with their paths.
 fn ask_login_shell<'a>(os: Os, system: &dyn System, names: &[&'a str]) -> Vec<(&'a str, PathBuf)> {
     let Some(shell) = login_shell_program(os, system).filter(|_| !names.is_empty()) else {
         return Vec::new();
@@ -271,6 +270,8 @@ fn login_shell_program(os: Os, system: &dyn System) -> Option<PathBuf> {
 
 /// What the login shell exports for each of `names` (table constants), asked once; only
 /// absolute paths count. Empty on Windows, without a shell, or when it fails or times out.
+///
+/// Decision record: `docs/adr/0066-reading-agent-programs-and-configs.md`.
 pub(super) fn login_shell_env(
     os: Os,
     system: &dyn System,
@@ -281,7 +282,6 @@ pub(super) fn login_shell_env(
     else {
         return Vec::new();
     };
-    // `printenv` sees only exported variables, as the agent started from the shell does.
     let script = names
         .iter()
         .map(|name| format!("printf '{ENV_MARK}%s=' {name}; printenv {name} || echo"))
@@ -293,7 +293,7 @@ pub(super) fn login_shell_env(
     parse_shell_env(os, &output, names)
 }
 
-/// Starts each line `login_shell_env` asks for, to tell it from what start-up files print.
+/// Starts each line [`login_shell_env`] asks for, to tell it from what start-up files print.
 const ENV_MARK: &str = "toolcrab-env:";
 
 /// The value of the first `<ENV_MARK><name>=<value>` line for each of `names`, when absolute.

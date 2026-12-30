@@ -23,7 +23,7 @@ pub enum NoPicture {
 
 /// The answer to one [`Pictures::ask`].
 pub struct Picture {
-    /// The number `ask` gave.
+    /// The number [`Pictures::ask`] gave.
     pub generation: u64,
     pub path: PathBuf,
     /// A PNG.
@@ -42,7 +42,8 @@ struct Request {
 
 #[derive(Default)]
 struct Inner {
-    /// Raised by every request, by `forget` and at the end: only the answer to this one counts.
+    /// Raised by every request, by [`Pictures::forget`] and at the end: only the answer to this one
+    /// counts.
     newest: u64,
     /// The newest request, until its work starts.
     waiting: Option<Request>,
@@ -123,7 +124,8 @@ impl Pictures {
         *lock(&self.shared.on_change) = Some(Arc::new(callback));
     }
 
-    /// Drops the last answer and the requests without one. Does not call `on_change`.
+    /// Drops the last answer and the requests without one. Does not call the callback of
+    /// [`Pictures::on_change`].
     pub fn forget(&self) {
         let mut inner = lock(&self.shared.inner);
         inner.newest += 1;
@@ -186,7 +188,6 @@ impl Shared {
             Ok(true) => return Err(NoPicture::InCloud),
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Err(NoPicture::Gone),
             Err(error) if roots::is_not_downloaded(&error) => return Err(NoPicture::InCloud),
-            // It may be in the cloud, so no picture is asked for.
             Err(error) => {
                 log::debug!("cannot look at a file for its picture: {}", error.kind());
                 return Err(NoPicture::Unavailable);
@@ -207,8 +208,8 @@ impl Shared {
 struct Worker(Arc<Shared>);
 
 impl Worker {
+    /// Decision record: `docs/adr/0039-launcher-disk-looks.md`.
     fn work(self) {
-        // A look at a file can download the listing of its folder.
         walk::forbid_downloads();
         while let Some(request) = self.0.next() {
             #[cfg(test)]

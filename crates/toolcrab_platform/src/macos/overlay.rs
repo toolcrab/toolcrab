@@ -188,7 +188,9 @@ pub(crate) fn set_window_frame(window: &dyn HasWindowHandle, frame: ScreenRect) 
 /// closed in between (no delegate any more) is left alone. A window opened hidden
 /// (`show: false`) appears once it is placed. Until GPUI draws the new size, the layer shows its
 /// last frame unscaled, held to `held_to` (AppKit's `Bottom` is the bottom edge's middle).
-/// `raised` as `configure_overlay`.
+/// `raised` as [`configure_overlay`].
+///
+/// Decision record: `docs/adr/0014-overlay-windows.md`.
 fn place_overlay(
     view: &NSView,
     frame: ScreenRect,
@@ -199,8 +201,6 @@ fn place_overlay(
     let ns_window = view.window().context("the view is not in a window")?;
     configure_overlay(&ns_window, raised);
     allow_top_edge(&ns_window);
-    // GPUI paces an inactive window (~30 fps) and so may skip the draw AppKit asks for in
-    // `setFrame:display:`; the old frame would then be scaled into the new bounds.
     view.setLayerContentsPlacement(held_to);
     let window = ns_window.clone();
     main_queue::defer(mtm, move || {
@@ -222,7 +222,7 @@ fn place_overlay(
 
 /// Places the window like the overlay and, when it is a panel, keeps a click on it from making
 /// it the key window (a view that needs the keyboard, such as a text field, still does).
-/// `raised` as `configure_overlay`.
+/// `raised` as [`configure_overlay`].
 pub(crate) fn set_panel_frame(
     window: &dyn HasWindowHandle,
     frame: ScreenRect,
@@ -244,8 +244,8 @@ pub(crate) fn set_panel_frame(
     Ok(())
 }
 
-/// The window's drawing flags and frame, for the island's debug dump. A frame requested in
-/// the same run-loop turn is not applied yet.
+/// The window's drawing flags and frame. A frame requested in the same run-loop turn is not
+/// applied yet.
 pub(crate) fn overlay_debug(window: &dyn HasWindowHandle) -> Result<String> {
     let ns_window = overlay_window(window)?;
     let background = ns_window.backgroundColor().alphaComponent();
@@ -331,11 +331,12 @@ enum MouseKind {
 
 /// The events to report for a `kind` event at `(x, y)`, with the buttons the watch saw go down
 /// and not up (`held`) and the buttons down now (`pressed`, `pressedMouseButtons`' mask), and the
-/// buttons held after. One `Down` starts the hold and one `Up` ends it: a second button neither
-/// starts nor ends it. `pressed` only tells whether another held button is still down, since it
-/// can lag the events (a quick click, a trackpad drag, injected events). A release a nested
-/// tracking loop kept from the monitors (the tray icon, a menu, a window dragged by its title
-/// bar) comes with the next plain move, or press begun, with no other button down.
+/// buttons held after. One [`PointerEvent::Down`] starts the hold and one [`PointerEvent::Up`]
+/// ends it: a second button neither starts nor ends it. `pressed` only tells whether another held
+/// button is still down, since it can lag the events (a quick click, a trackpad drag, injected
+/// events). A release a nested tracking loop kept from the monitors (the tray icon, a menu, a
+/// window dragged by its title bar) comes with the next plain move, or press begun, with no other
+/// button down.
 fn mouse_reports(
     kind: MouseKind,
     held: usize,
@@ -354,7 +355,6 @@ fn mouse_reports(
         MouseKind::Up(button) if held & !button & pressed != 0 => (vec![moved], held & !button),
         MouseKind::Up(_) => (vec![up], 0),
         MouseKind::Dragged(_) if held != 0 => (vec![moved], held),
-        // The press went unseen (the watch began mid-drag); the drag is a hold all the same.
         MouseKind::Dragged(button) => (vec![down], button),
         MouseKind::Moved if held != 0 && pressed == 0 => (vec![up, moved], 0),
         MouseKind::Moved => (vec![moved], held),
@@ -584,7 +584,6 @@ mod tests {
                 0
             )
         );
-        // A quick click: the buttons are read after the release already happened.
         assert_eq!(
             reports(&[(Down(LEFT), 0), (Up(LEFT), 0)]),
             (vec![DOWN, U(3.0, 4.0)], 0)
@@ -593,7 +592,6 @@ mod tests {
 
     #[test]
     fn a_drag_holds_even_when_the_buttons_read_none() {
-        // A trackpad drag, tap-and-drag or injected events: `pressedMouseButtons` reads 0.
         let (events, held) = reports(&[
             (Down(LEFT), 0),
             (Dragged(LEFT), 0),
@@ -627,7 +625,6 @@ mod tests {
 
     #[test]
     fn a_release_kept_from_the_watch_comes_with_the_next_move_without_a_button() {
-        // The tray icon's tracking loop read the release: no `Up` event ever arrives.
         let (events, held) = reports(&[(Down(LEFT), LEFT)]);
         assert_eq!((events, held), (vec![DOWN], LEFT));
         assert_eq!(
@@ -640,7 +637,6 @@ mod tests {
             "a plain move while the buttons still read down makes nothing up"
         );
         assert_eq!(mouse_reports(Moved, 0, 0, AT), (vec![M(3.0, 4.0)], 0));
-        // The next press with no move between: the lost release first, then the press.
         assert_eq!(
             mouse_reports(Down(LEFT), LEFT, LEFT, AT),
             (vec![U(3.0, 4.0), DOWN], LEFT)
@@ -672,7 +668,6 @@ mod tests {
                 0
             )
         );
-        // The right one released first: the hold ends with the left one.
         let (events, held) = reports(&[
             (Down(LEFT), LEFT),
             (Down(RIGHT), LEFT | RIGHT),
@@ -742,7 +737,6 @@ mod tests {
         let told = unsafe {
             NSNotification::notificationWithName_object_userInfo(name, None, Some(&info))
         };
-        // In a test binary the app's own record reads pid -1.
         assert_eq!(activated_pid(&told), Some(me.processIdentifier()));
         // SAFETY: no object.
         let bare = unsafe { NSNotification::notificationWithName_object(name, None) };

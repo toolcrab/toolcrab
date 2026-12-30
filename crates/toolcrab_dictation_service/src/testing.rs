@@ -83,7 +83,11 @@ impl Clock for FakeClock {
 pub struct FakeMic {
     ring: Arc<Mutex<Option<Producer<f32>>>>,
     no_device: Arc<AtomicBool>,
+    /// Runs at the next start of a capture, which then fails.
+    broken_start: Arc<Mutex<Option<Hook>>>,
 }
+
+type Hook = Box<dyn FnOnce() + Send>;
 
 impl FakeMic {
     /// Pushes `samples`, waiting for the writer to make room. What fits in the ring arrives in
@@ -122,6 +126,10 @@ impl Capture for MicCapture {
     }
 
     fn start(&mut self, ring: Producer<f32>, _: Arc<Signals>) -> engine::Result<()> {
+        if let Some(hook) = lock(&self.0.broken_start).take() {
+            hook();
+            return Err("the capture does not start".into());
+        }
         *lock(&self.0.ring) = Some(ring);
         Ok(())
     }
@@ -541,8 +549,9 @@ impl FakeGlances {
     }
 }
 
+/// Every hold and release, and how many checks came.
 #[derive(Clone, Default)]
-struct FakeAwake(Arc<Mutex<Vec<bool>>>);
+struct FakeAwake(Arc<Mutex<Vec<bool>>>, Arc<AtomicUsize>);
 
 /// The device id of every `MicCapture`.
 pub(crate) const FAKE_MIC: &str = "fake-mic";
@@ -586,6 +595,10 @@ impl FakeSounder {
 impl KeepAwake for FakeAwake {
     fn hold(&self, on: bool) {
         lock(&self.0).push(on);
+    }
+
+    fn check(&self) {
+        self.1.fetch_add(1, Ordering::SeqCst);
     }
 }
 
@@ -687,6 +700,11 @@ impl Rig {
     /// The held downloads that a cancel has ended so far; such a one writes nothing any more.
     pub fn stopped_downloads(&self) -> usize {
         self.fetch.stopped.load(Ordering::SeqCst)
+    }
+
+    /// While this is set, each copy and paste fails.
+    pub fn failing_outlet(&self) -> Arc<Mutex<bool>> {
+        self.outlet.failing.clone()
     }
 
     /// The next file fetched, or the one held, fails with `error`.
@@ -861,12 +879,11 @@ pub fn in_state(state: State) -> Dictation {
         State::Failed => {
             d.stop(5_000, None).unwrap();
             d.take("turbo-q5_0").unwrap();
-            d.fail("boom".into()).unwrap();
+            d.fail("boom".into(), Failure::Decoder).unwrap();
         }
     }
     d
 }
 
-// The tests of the whole service, here because they need the private fakes above.
 #[cfg(test)]
 mod tests;

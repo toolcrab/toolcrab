@@ -13,10 +13,10 @@ pub enum Line {
     Text(String),
 }
 
-/// The most characters `lines` returns, over all lines.
+/// The most characters [`lines`] returns, over all lines.
 pub const MAX_CHARS: usize = 4000;
 
-/// The lines to show for `markdown`. Past `MAX_CHARS` characters the text is cut there and a
+/// The lines to show for `markdown`. Past [`MAX_CHARS`] characters the text is cut there and a
 /// `…` is added (to the cut line, or as a line of its own kind when the cut falls between lines).
 pub fn lines(markdown: &str) -> Vec<Line> {
     let mut out: Vec<Line> = Vec::new();

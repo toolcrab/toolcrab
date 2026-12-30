@@ -64,8 +64,9 @@ pub(crate) fn installed_memory() -> Option<u64> {
         .filter(|bytes| *bytes > 0)
 }
 
-/// Available when the GPU engine counter could be added at the first ask; never in a test
-/// build (this crate's tests or feature `test-support`), which opens no PDH query.
+/// Available when the GPU engine counter could be added and had an engine instance at the first
+/// ask; never in a test build (this crate's tests or feature `test-support`), which opens no PDH
+/// query.
 pub(crate) fn gpu_support() -> crate::Support {
     match gpu() {
         Some(_) => crate::Support::Available,
@@ -120,13 +121,14 @@ impl GpuQuery {
     }
 
     /// The busiest engine since the collect before; `None` when no engine gives a value.
+    ///
+    /// Decision record: `docs/adr/0021-windows-api-answers.md`.
     fn percent(&self) -> Option<f64> {
         // SAFETY: the query is open while `self` lives.
         if unsafe { PdhCollectQueryData(*self.query) } != ERROR_SUCCESS.0 {
             return None;
         }
         let mut items: Vec<PDH_FMT_COUNTERVALUE_ITEM_W> = Vec::new();
-        // Instances that appear between the size call and the read ask for a larger buffer.
         for _ in 0..3 {
             let mut size = (items.len() * size_of::<PDH_FMT_COUNTERVALUE_ITEM_W>()) as u32;
             let mut count = 0u32;
@@ -179,8 +181,7 @@ impl GpuQuery {
 }
 
 /// Whether the wildcard counter expanded to any instance at the last collect: the raw values
-/// exist after one collect, unlike the rate, and asking with no buffer wants more room only
-/// when there is at least one.
+/// exist after one collect, unlike the rate.
 fn has_instances(counter: PDH_HCOUNTER) -> bool {
     let (mut size, mut count) = (0u32, 0u32);
     // SAFETY: a counter of an open, collected query; no buffer, so `size` is 0.

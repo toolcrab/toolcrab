@@ -1,20 +1,25 @@
-//! The popover window shown under the tray icon: a tab strip (when more than one feature
-//! with a section runs), the chosen section, and a footer with Settings, Quit and "Open in
-//! window". Its height is decided when it opens (the tallest section, at most half the visible
-//! area of the display under the tray icon) and stays while it is open: a search shows fewer
-//! rows in the same window, and longer lists scroll.
-//! Resizing an open window showed one stretched frame (see `open`).
+//! The popover window shown under the tray icon: a tab strip (when more than one feature with a
+//! section runs), the chosen section, and a footer with Settings, Quit and "Open in window". Its
+//! height is decided when it opens (the tallest section, each at most its
+//! [`toolcrab_ui::feature::FeatureUi::popover_screen_fraction`] of the visible area of the display
+//! under the tray icon) and stays while it is open: a search shows fewer rows in the same window,
+//! and longer lists scroll. Resizing an open window showed one stretched frame (see [`open()`]).
 
 use std::rc::Rc;
 use std::time::Instant;
 
 use gpui::prelude::*;
-use gpui::{App, Context, FocusHandle, Global, KeyBinding, Subscription, Window, actions, div, px};
+use gpui::{
+    App, Context, ElementId, FocusHandle, Global, KeyBinding, Subscription, Window, actions, div,
+    px,
+};
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::{ActiveTheme, IconName, Sizable, h_flex, v_flex};
 use serde::{Deserialize, Serialize};
 use toolcrab_platform::ScreenRect;
+use toolcrab_ui::clicks::OnFirstClick;
 use toolcrab_ui::host::read_section;
+use toolcrab_ui::scroll::ChainScroll;
 use toolcrab_ui::sortable::{Sortable, arrange};
 use toolcrab_ui::{
     CloseSection, Lucide, Presentation, QuickItem, Section, ShowSection, quick_strip_height, tokens,
@@ -39,7 +44,7 @@ const FOOTER_HEIGHT: f32 = 1.0 + tokens::GAP + tokens::FOOTER_BUTTON_HEIGHT;
 mod layout;
 mod sections;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 pub(crate) use layout::cycle;
 use layout::{Request, pick_section, place, request, sections_popover_height};
@@ -80,7 +85,7 @@ fn key_bindings() -> Vec<KeyBinding> {
     ]
 }
 
-/// `[popover]` in `config.toml` (the quick strip's `quick` is read by `quick`).
+/// `[popover]` in `config.toml` (the quick strip's `quick` is read by [`mod@quick`]).
 #[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub(crate) struct PopoverSettings {
@@ -115,9 +120,9 @@ fn settings_page_for(section: Option<&str>) -> SettingsPage {
         .unwrap_or(SettingsPage::GENERAL)
 }
 
-/// Opens the popover under the tray icon's frame `icon` (else where `layout::place` puts it)
-/// on the `wanted` section (else the last one shown), closes it, or switches it to `wanted`
-/// (see `request`). `popover` may hold an already closed one.
+/// Opens the popover under the tray icon's frame `icon` (else where [`place`] puts it) on the
+/// `wanted` section (else the last one shown), closes it, or switches it to `wanted` (see
+/// [`request`]). `popover` may hold an already closed one.
 pub fn toggle(
     popover: &mut Option<OpenPanel<Popover>>,
     icon: Option<ScreenRect>,
@@ -141,8 +146,6 @@ pub fn toggle(
                     return;
                 }
             }
-            // Fails when the window is already gone (closed by deactivation or an outside
-            // press); then a new one opens.
             _ => {
                 if open.close(cx) {
                     return;
@@ -150,7 +153,6 @@ pub fn toggle(
             }
         }
     }
-    // Only one of the popover, the island and the launcher window shows.
     crate::island::collapse(cx);
     crate::launcher_window::close(cx);
     match open(icon, wanted, cx) {
@@ -164,7 +166,7 @@ struct PopoverUi(Option<OpenPanel<Popover>>);
 
 impl Global for PopoverUi {}
 
-/// `toggle` on the app's one popover.
+/// [`toggle`] on the app's one popover.
 pub fn toggle_app(icon: Option<ScreenRect>, wanted: Option<&str>, cx: &mut App) {
     let mut popover = take_popover(cx);
     toggle(&mut popover, icon, wanted, cx);
@@ -178,7 +180,6 @@ fn take_popover(cx: &mut App) -> Option<OpenPanel<Popover>> {
     cx.global_mut::<PopoverUi>().0.take()
 }
 
-/// True while the popover window is open.
 pub fn is_open(cx: &App) -> bool {
     cx.try_global::<PopoverUi>()
         .and_then(|ui| ui.0.as_ref())
@@ -203,7 +204,7 @@ pub fn asked_again(cx: &mut App) {
     }
 }
 
-/// Closes the popover if it is open (another panel or the tray menu is opening).
+/// Closes the popover if it is open.
 pub fn close(cx: &mut App) {
     if let Some(open) = take_popover(cx) {
         open.close(cx);
@@ -222,10 +223,10 @@ fn remember_section(id: &str, cx: &mut App) {
     if saved_section(cx).as_deref() == Some(id) {
         return;
     }
-    // One key only: `[popover] quick` and anything else in the section stay.
     settings::update(cx, |settings| settings.set_key("popover", "section", id));
 }
 
+/// Decision record: `docs/adr/0064-panel-and-island-placement.md`.
 fn open(
     icon: Option<ScreenRect>,
     wanted: Option<&str>,
@@ -243,15 +244,11 @@ fn open(
     let quick_ids = quick::shown(quick::Place::Popover, cx);
     let strip = quick_strip_height(&quick::shapes(&quick_ids, cx), CONTENT_WIDTH);
     let attention = crate::attention::header_height(crate::attention::shown(cx).count());
-    // Fixed while open: resizing an open window drew one frame of the old picture scaled to
-    // the new size (the resize came after that frame's layout), so the height is set here only.
     let height = sections_popover_height(
         &heights,
         strip + attention,
         display.map_or(800.0, |display| display.visible.height as f32),
     );
-    // GPUI places the window in the backend's global coordinates (on macOS relative to the
-    // primary display), so the placement made on the display is handed back in those.
     let (x, y) = place(icon, display, height);
 
     let frame = ScreenRect {
@@ -293,7 +290,9 @@ pub struct Popover {
 
 impl Popover {
     /// `frames` is the popover's own frame and the tray icon's (if one was given), for
-    /// `ClosingWatch`.
+    /// [`ClosingWatch`].
+    ///
+    /// Decision record: `docs/adr/0071-settings-and-log-writes.md`.
     fn new(
         ids: &[&str],
         quick_ids: &[&'static str],
@@ -345,7 +344,6 @@ impl Popover {
             cx,
         );
         let focus = cx.focus_handle();
-        // Saved when the popover goes, not on every switch: a switch does no file work.
         let remember = cx.on_release(|popover: &mut Self, cx| {
             if let Some(section) = popover.sections.get(popover.active) {
                 remember_section(section.id, cx);
@@ -415,12 +413,11 @@ impl Popover {
         }
     }
 
-    /// Shows section `index` and gives it focus. Only swaps which existing view is drawn; the
-    /// window keeps its size.
+    /// Shows section `index` and gives it focus. The window keeps its size.
+    ///
+    /// Decision record: `docs/adr/0070-sections-in-their-windows.md`.
     fn show(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         toolcrab_ui::opener::note_shown(window, cx);
-        // A section that takes no focus (or the old section's now-hidden handle) would leave
-        // nothing drawn focused, and the popover's keys need a focused element inside it.
         window.focus(&self.focus, cx);
         let Some(section) = self.sections.get(index) else {
             return;
@@ -512,7 +509,6 @@ fn clipboard_visible(shown: Option<&str>) -> bool {
     crate::capture::shows_clipboard(shown)
 }
 
-/// The popover's quick-strip ids now.
 fn popover_quick_ids(cx: &App) -> Vec<&'static str> {
     quick::shown(quick::Place::Popover, cx)
 }
@@ -523,6 +519,7 @@ fn debug_timing() -> bool {
 }
 
 impl Render for Popover {
+    /// Decision record: `docs/adr/0063-panel-activation-and-closing.md`.
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if let Some(started) = self.switched_at.take() {
             log::debug!("timing: tab switch → render {:?}", started.elapsed());
@@ -540,6 +537,9 @@ impl Render for Popover {
             clipboard_visible(section.map(|section| section.id)),
             window,
         );
+        let body_id = section.map_or(ElementId::from("popover-body"), |section| {
+            ("popover-body", section.view.entity_id()).into()
+        });
         let body = match section {
             Some(section) => section.view.clone().into_any_element(),
             None => div()
@@ -560,14 +560,13 @@ impl Render for Popover {
                 toolcrab_ui::t!("popover.footer.open_in_window"),
             )
             .size(px(tokens::FOOTER_BUTTON_HEIGHT))
-            .on_click(move |_, window, cx| {
+            .on_first_click(move |_, window, cx| {
                 main_window::show_tool(id, cx);
                 window.remove_window();
             })
         });
         let tabs = (self.sections.len() > 1).then(|| self.render_tabs(cx));
         let attention = crate::attention::shown(cx);
-        // Only while there are items, so the popover is as tall as before otherwise.
         let attention_row = (attention.count() > 0).then(|| {
             h_flex()
                 .h(px(crate::attention::ROW_HEIGHT))
@@ -601,14 +600,13 @@ impl Render for Popover {
                 cx,
             ))
             .children(tabs)
-            // As the main window's tool page: a section that does not scroll itself scrolls
-            // here, never under the footer.
             .child(
                 div()
-                    .id("popover-body")
+                    .id(body_id)
+                    .debug_selector(|| "popover-body".into())
                     .flex_1()
                     .min_h_0()
-                    .overflow_y_scroll()
+                    .overflow_y_revealing()
                     .child(body),
             )
             .child(
@@ -631,9 +629,8 @@ impl Render for Popover {
                                 .tooltip(toolcrab_ui::tooltip::text(toolcrab_ui::t!(
                                     "popover.footer.settings_tooltip"
                                 )))
-                                .on_click(move |_, window, cx| {
+                                .on_first_click(move |_, window, cx| {
                                     main_window::show_settings(settings_page, cx);
-                                    // Do not rely on deactivation alone: a non-key popover would stay open.
                                     window.remove_window();
                                 }),
                         ),
@@ -650,7 +647,7 @@ impl Render for Popover {
                                 .tooltip(toolcrab_ui::tooltip::text(toolcrab_ui::t!(
                                     "popover.footer.quit_tooltip"
                                 )))
-                                .on_click(|_, _, cx| cx.quit()),
+                                .on_first_click(|_, _, cx| cx.quit()),
                         ),
                     )
                     .children(open_in_window),

@@ -1,14 +1,14 @@
-//! What the pill's buttons are and what a click on one does: Copy, then Paste, enabled only
-//! where a paste can work (`pastes`), then the selection actions ready when the pill shows
-//! (`FeatureUi::selection_actions`). A click closes the pill first (`Msg::Clicked`), then acts
-//! on the pill's source; Paste pastes the clipboard as it is and reads neither it nor the
-//! selection, and a disabled Paste does nothing. A service with several actions shows only
-//! those pinned (`settings::pinned`) and a "…" button that opens the menu of all of them
-//! (`Msg::Menu`): a click on a name acts as its button, a pin shows or hides that button,
-//! stored in `[selection] pinned`, and leaves the menu open. Beside them, the ⚡ button opens
-//! the quick menu, whose rows, the quick actions that can run, switch `[selection]
-//! quick_action` and leave the pill open; Close closes it.
-//! The selected text is never logged.
+//! What the pill's buttons are and what a click on one does: Copy, then Paste, enabled only where a
+//! paste can work ([`toolcrab_ui::paste::pastes`]), then the selection actions ready when the pill
+//! shows ([`toolcrab_ui::feature::FeatureUi::selection_actions`]). A click closes the pill first
+//! ([`Msg::Clicked`]), then acts on the pill's source; Paste pastes the clipboard as it is and
+//! reads neither it nor the selection, and a disabled Paste does nothing. A service with several
+//! actions shows only those pinned ([`settings::pinned()`]) and a "…" button that opens the menu of
+//! all of them ([`Msg::Menu`]): a click on a name acts as its button, a pin shows or hides that
+//! button, stored in `[selection] pinned`, and leaves the menu open. Beside them, the ⚡ button
+//! opens the quick menu, whose rows, the quick actions that can run, switch
+//! `[selection] quick_action` and leave the pill open; Close closes it. The selected text is never
+//! logged.
 
 use std::cell::Cell;
 use std::fmt;
@@ -44,7 +44,7 @@ const PASTE_UNAVAILABLE: &str = key!("pill.paste_unavailable");
 pub enum PillButton {
     Action(SelectionAction),
     Copy,
-    /// Always in the row; `enabled` where a paste can work (`toolcrab_ui::paste::pastes`).
+    /// Always in the row; `enabled` where a paste can work ([`toolcrab_ui::paste::pastes`]).
     Paste {
         enabled: bool,
     },
@@ -59,7 +59,6 @@ impl PillButton {
         }
     }
 
-    /// The key of its title.
     pub fn title_key(&self) -> &'static str {
         match self {
             Self::Action(action) => action.title_key,
@@ -93,8 +92,8 @@ impl PillButton {
 }
 
 /// The pill's buttons now: Copy, then Paste, enabled when `paste`
-/// (`toolcrab_ui::paste::pastes`), then each of `actions` that is ready, in order; the row
-/// shows only the pinned actions of a service with several (`view::layout`).
+/// ([`toolcrab_ui::paste::pastes`]), then each of `actions` that is ready, in order; the row
+/// shows only the pinned actions of a service with several ([`super::view::layout`]).
 pub fn buttons(actions: Vec<SelectionAction>, paste: bool, cx: &App) -> Vec<PillButton> {
     [PillButton::Copy, PillButton::Paste { enabled: paste }]
         .into_iter()
@@ -161,16 +160,15 @@ pub fn quick_action(cx: &App) -> QuickAction {
 
 pub use toolcrab_ui::copy::OpenBoard;
 
-/// The system's pasteboard.
 pub fn system_board() -> OpenBoard {
     Arc::new(toolcrab_platform::system_pasteboard)
 }
 
 /// Pastes the clipboard as it is into the app `pid` while it is still in front, the app in
-/// front read through the inbox's source; a fake in tests.
+/// front read through the inbox's source.
 pub type PasteInto = Arc<dyn Fn(Option<Pid>, &Inbox, &mut App) + Send + Sync>;
 
-/// The paste of `toolcrab_ui::paste::paste_into_app`, after the pill closed.
+/// The paste of [`toolcrab_ui::paste::paste_into_app`], after the pill closed.
 pub fn system_paste() -> PasteInto {
     Arc::new(|pid, inbox, cx| {
         let inbox = inbox.clone();
@@ -178,8 +176,8 @@ pub fn system_paste() -> PasteInto {
     })
 }
 
-/// Whether what the clipboard held at a `Prepared` is kept: not lost when a press leaves the
-/// app's copy on it (`toolcrab_clipboard::KeptCheck`); a fake in tests.
+/// Whether what the clipboard held at a [`Prepared`] is kept: not lost when a press leaves the
+/// app's copy on it ([`toolcrab_clipboard::KeptCheck`]).
 pub type Keeps = Arc<dyn Fn(&Prepared) -> bool + Send + Sync>;
 
 /// What a click on a shown pill acts on and reports to. No `Debug`: it holds the selected text.
@@ -188,25 +186,25 @@ pub struct Clicks {
     /// The gesture count the pill was shown for.
     pub gestures: u64,
     pub source: PillSource,
-    /// Where it was selected (`Shown::origin`); `pid` the app in front when it was shown.
+    /// Where it was selected ([`super::Shown::origin`]); `pid` the app in front when it was shown.
     pub origin: Origin,
     pub inbox: Inbox,
     pub events: Events,
     pub board: OpenBoard,
-    /// Presses the app's Copy for a `CanCopy` source.
+    /// Presses the app's Copy for a [`PillSource::CanCopy`] source.
     pub engine: PressEngine,
-    /// Pastes the clipboard for Paste (`system_paste`).
+    /// Pastes the clipboard for Paste ([`system_paste`]).
     pub paste: PasteInto,
     /// Set by the first click: a pill acts once.
     pub acted: Cell<bool>,
 }
 
 impl Clicks {
-    /// A click on `button`: the pill closes (`Msg::Clicked`), then `button` acts on the source;
-    /// a later click does nothing. An action runs after the caller's turn, so it may open or
-    /// close windows. For `CanCopy` the text is fetched through the app's Copy on the background
-    /// executor, then acted on (`outcome`) on the main thread. Paste fetches nothing: it pastes
-    /// the clipboard as it is into the app the pill was shown for (`paste`). A click on a
+    /// A click on `button`: the pill closes ([`Msg::Clicked`]), then `button` acts on the source; a
+    /// later click does nothing. An action runs after the caller's turn, so it may open or close
+    /// windows. For [`PillSource::CanCopy`] the text is fetched through the app's Copy on the
+    /// background executor, then acted on ([`outcome`]) on the main thread. Paste fetches nothing:
+    /// it pastes the clipboard as it is into the app the pill was shown for (`paste`). A click on a
     /// disabled button does nothing at all: the pill stays and a later click still acts.
     pub fn click(&self, button: &PillButton, cx: &mut App) {
         if !button.enabled() {
@@ -256,7 +254,7 @@ impl Clicks {
         }
     }
 
-    /// A click on Close: the pill closes (`Msg::Dismissed`) and nothing acts.
+    /// A click on Close: the pill closes ([`Msg::Dismissed`]) and nothing acts.
     pub fn dismiss(&self) {
         log::debug!("pill: gesture {} clicked close", self.gestures);
         self.events.send(Msg::Dismissed);
@@ -289,7 +287,7 @@ impl Clicks {
     }
 
     /// A click on the pin of `id` in the "…" menu of `service`, whose rows are `actions` (ids
-    /// in rank order): `id` is shown as a button, or hidden while it is one (`settings::pin`),
+    /// in rank order): `id` is shown as a button, or hidden while it is one ([`settings::pin`]),
     /// stored after the click's turn without the ids the registry does not know (it would
     /// refuse the whole list); then the pill is laid out with that menu still open.
     /// Nothing runs; the pill stays and a button still acts.
@@ -341,7 +339,7 @@ impl Clicks {
         );
     }
 
-    /// Writes `text` to the clipboard off the main thread (`copy::copy_in_background`).
+    /// Writes `text` to the clipboard off the main thread ([`copy::copy_in_background`]).
     fn copy(&self, text: String, cx: &mut App) {
         let who = format!("pill: gesture {}", self.gestures);
         copy::copy_in_background(self.board.clone(), text, who, cx);
@@ -350,6 +348,8 @@ impl Clicks {
     /// Fetches the text through the app's Copy (and writes a copy the press did not keep) on the
     /// background executor, then acts on it on the main thread and forgets the gesture's copied
     /// text: a forget before the fetch would make it press Copy again.
+    ///
+    /// Decision record: `docs/adr/0065-pressing-an-apps-copy.md`.
     fn fetch(&self, button: PillButton, offer: CopyOffer, cx: &mut App) {
         let copy = matches!(button, PillButton::Copy);
         let gestures = self.gestures;
@@ -361,7 +361,6 @@ impl Clicks {
             gestures,
         };
         let worked = cx.background_spawn(async move {
-            // A click is the user's own ask: pressed whatever the clipboard holds.
             let (board, fetched) = fetch.run(copy, |_| Ok(()));
             let kind = fetched_kind(&fetched);
             let outcome = outcome(copy, fetched);
@@ -419,7 +418,7 @@ struct Fetch {
 }
 
 impl Fetch {
-    /// The text through the app's Copy (`PressEngine::fetch_text`, pressed only when
+    /// The text through the app's Copy ([`PressEngine::fetch_text`], pressed only when
     /// `may_press` allows it), its copy kept on the clipboard (`keep`) or put back, and the
     /// board it was fetched on. Blocks: never on the UI thread.
     fn run(
@@ -445,11 +444,11 @@ impl Fetch {
     }
 }
 
-/// What the quick action Read aloud reads at one gesture (`quick_read`).
+/// What the quick action Read aloud reads at one gesture ([`quick_read`]).
 pub struct QuickRead {
     pub gestures: u64,
     pub source: PillSource,
-    /// Where it was selected (`Candidate::origin`).
+    /// Where it was selected ([`super::trigger::Candidate::origin`]).
     pub origin: Origin,
     /// Fetch the text of an offered Copy.
     pub inbox: Inbox,
@@ -482,8 +481,9 @@ impl Gates {
         }
     }
 
-    /// Whether an offered Copy may be pressed for a selection in `app` (`may_press`); `kept`
-    /// as `Current::kept` for what the clipboard holds right before.
+    /// Whether an offered Copy may be pressed for a selection in `app`
+    /// ([`select_copy::may_press`]); `kept` as [`Current::kept`] for what the clipboard holds right
+    /// before.
     fn may_press(
         &self,
         app: Option<&AppId>,
@@ -503,8 +503,8 @@ impl Gates {
         }
     }
 
-    /// Whether `text` is read (`decide`): never a likely password or token, whatever the
-    /// clipboard's password mode.
+    /// Whether `text` is read ([`select_copy::decide`]): never a likely password or token, whatever
+    /// the clipboard's password mode.
     fn decide(
         &self,
         text: &str,
@@ -540,10 +540,10 @@ impl Gates {
 }
 
 /// The quick action Read aloud on `read`, once: its action runs on the text when it is ready
-/// and the text passes the quick action's gates (`Gates`). An offered Copy is pressed only
-/// when `may_press` allows it over what the clipboard holds right before (`QuickRead::kept`),
-/// its copy put back, and the text it gave is gated as a read one; the hub keeps it for a
-/// click on the pill. Anything else is a debug line.
+/// and the text passes the quick action's gates ([`Gates`]). An offered Copy is pressed only
+/// when [`Gates::may_press`] allows it over what the clipboard holds right before
+/// ([`QuickRead::kept`]), its copy put back, and the text it gave is gated as a read one; the hub
+/// keeps it for a click on the pill. Anything else is a debug line.
 pub fn quick_read(read: QuickRead, cx: &mut App) {
     let gestures = read.gestures;
     let Some(action) = ready_action(QuickAction::ReadAloud, cx) else {
@@ -635,13 +635,13 @@ fn fetched_kind(fetched: &anyhow::Result<Fetched>) -> String {
     }
 }
 
-/// What a click does once the app's Copy was asked for the text (`PressEngine::fetch_text`
-/// with `keep` = `copy`). No `Debug` of the text.
+/// What a click does once the app's Copy was asked for the text ([`PressEngine::fetch_text`]). No
+/// `Debug` of the text.
 #[derive(PartialEq)]
 pub enum Outcome {
     /// Run the action on the text.
     Run(String),
-    /// Write the text as a plain copy (`copy::copy_text`): the press did not keep it.
+    /// Write the text as a plain copy ([`copy::copy_text`]): the press did not keep it.
     Write(String),
     /// Nothing more: the press kept the app's copy.
     Done,
@@ -681,7 +681,6 @@ const NO_TEXT_NOTICE: &str = "pill.no_text";
 
 /// Tells on the closed island that the selected text could not be got.
 fn notice_no_text(cx: &App) {
-    // With the island off nothing is connected and the notifier drops the notice.
     if let Some(notices) = cx.try_global::<Notices>() {
         let text = Label::key("pill.notice.no_text");
         notices
@@ -970,7 +969,6 @@ mod tests {
         let all = Capabilities::ALL;
         let without = all.with(Capability::SyntheticPaste, Support::Absent);
         cx.update(|cx| {
-            // The row's ids, and whether its Paste is enabled.
             let listed = |paste| {
                 let row = buttons(vec![action("a.first", &yes, &runs)], paste, cx);
                 let enabled = row

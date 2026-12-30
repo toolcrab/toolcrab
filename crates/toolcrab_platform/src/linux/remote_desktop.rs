@@ -8,6 +8,7 @@
 //! next session without asking. Each token works once: every start returns the next one.
 
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError, mpsc};
 use std::time::Duration;
 
 use crate::{Permission, Support};
@@ -38,8 +39,8 @@ const TOKEN_MAX: usize = 1024;
 /// previous job is not counted: it is no dialog.
 pub const START_LIMIT: Duration = Duration::from_millis(1500);
 /// How long after they were asked for the keys may still go out, queue and start counted: the
-/// one who asked gives up on them later than this (the dictation's `KEYS_ANSWER_MS`), so keys
-/// never go out after it said they failed. Long enough for an Enter queued behind its paste's
+/// one who asked (the dictation) gives up on them later than this, so keys never go out after it
+/// said they failed. Long enough for an Enter queued behind its paste's
 /// slow session close.
 pub const KEYS_LIMIT: Duration = Duration::from_millis(2500);
 
@@ -63,7 +64,7 @@ pub fn serves_paste(version: Option<u32>, device_types: Option<u32>) -> bool {
     restores && keyboard
 }
 
-/// Whether pasting is offered: the portal serves it (`serves_paste`) or the bus starts it (the
+/// Whether pasting is offered: the portal serves it ([`serves_paste`]) or the bus starts it (the
 /// paste thread checks it then), and an X server is reachable (it tells the focused window and
 /// the keyboard layout).
 pub fn paste_support(seen: PortalSeen, x11_reachable: bool) -> Support {
@@ -88,6 +89,72 @@ pub fn permission(offered: bool, has_token: bool) -> Permission {
         (false, _) => Permission::NotNeeded,
         (true, true) => Permission::Granted,
         (true, false) => Permission::Missing { can_request: true },
+    }
+}
+
+/// Why a job was not queued.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Unqueued {
+    /// Pasting is not offered.
+    Absent,
+    /// The thread was never prepared, did not start or ended.
+    Stopped,
+}
+
+/// The queue of a thread that starts at the first job sent while pasting is offered, so an offer
+/// made after [`Self::prepare`] counts too. It starts at most once, with the `S` prepared for it.
+#[derive(Debug)]
+pub struct JobQueue<S, J>(Mutex<QueueState<S, J>>);
+
+#[derive(Debug)]
+struct QueueState<S, J> {
+    prepared: Option<S>,
+    jobs: Option<mpsc::Sender<J>>,
+}
+
+impl<S, J> Default for JobQueue<S, J> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<S, J> JobQueue<S, J> {
+    pub const fn new() -> Self {
+        Self(Mutex::new(QueueState {
+            prepared: None,
+            jobs: None,
+        }))
+    }
+
+    /// Keeps what the thread needs to start; later calls do nothing.
+    pub fn prepare(&self, with: S) {
+        let mut state = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if state.prepared.is_none() && state.jobs.is_none() {
+            state.prepared = Some(with);
+        }
+    }
+
+    /// Queues `job`, giving it back when that fails. `start` spawns the thread that serves the
+    /// receiver; it runs only for the job that starts it, and drops the receiver if it cannot.
+    pub fn send(
+        &self,
+        job: J,
+        offered: bool,
+        start: impl FnOnce(S, mpsc::Receiver<J>),
+    ) -> Result<(), (J, Unqueued)> {
+        let mut state = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if offered && let Some(with) = state.prepared.take() {
+            let (jobs, queued) = mpsc::channel();
+            start(with, queued);
+            state.jobs = Some(jobs);
+        }
+        match &state.jobs {
+            Some(jobs) => jobs
+                .send(job)
+                .map_err(|unsent| (unsent.0, Unqueued::Stopped)),
+            None if offered => Err((job, Unqueued::Stopped)),
+            None => Err((job, Unqueued::Absent)),
+        }
     }
 }
 
@@ -135,8 +202,8 @@ pub fn token_change(outcome: Outcome) -> TokenChange {
 }
 
 /// Whether the keys of a job go out after its session ended as `outcome`, started
-/// `since_created` after its creation (`START_LIMIT`) and `since_asked` after the keys were
-/// asked for (`KEYS_LIMIT`); else why not, for the one who asked.
+/// `since_created` after its creation ([`START_LIMIT`]) and `since_asked` after the keys were
+/// asked for ([`KEYS_LIMIT`]); else why not, for the one who asked.
 pub fn keys_due(
     outcome: &Outcome,
     since_asked: Duration,
@@ -170,16 +237,16 @@ pub enum PasteKeys {
 /// How to send Ctrl+V with the X core keyboard mapping (`GetKeyboardMapping` from `min_keycode`,
 /// `per_keycode` keysyms each), whose first two layout groups are columns 0–1 and 2–3 (later
 /// groups have no fixed column and are not read). The active group is unknown, so keysyms only
-/// when every group has `v`; else the code of `v` in the first group that has it, `V_FALLBACK`
+/// when every group has `v`; else the code of `v` in the first group that has it, [`V_FALLBACK`]
 /// when none has (apps fall back to the Latin group for shortcuts).
+///
+/// Decision record: `docs/adr/0016-synthetic-keys.md`.
 pub fn paste_keys_for(min_keycode: u8, per_keycode: u8, keysyms: &[u32]) -> PasteKeys {
     let per_keycode = usize::from(per_keycode);
     if per_keycode == 0 {
         return PasteKeys::Keycode(V_FALLBACK);
     }
     let rows = || keysyms.chunks(per_keycode);
-    // A one-group mapping leaves columns 2–3 empty or repeats group 1 there: an empty second
-    // group is no group, and a repeated one has `v` exactly when the first has.
     let second_exists = rows().any(|row| group(row, 1).any(|keysym| keysym != 0));
     let groups = if second_exists { 2 } else { 1 };
     let v_rows: Vec<Option<usize>> = (0..groups)
@@ -239,9 +306,9 @@ pub fn read_token(path: &Path) -> Option<String> {
         .and_then(parse_token)
 }
 
-/// The restore token of the paste thread: the file at `path` (owner-only, replaced atomically)
-/// and, while that file cannot be written, the token in memory. A file that could not be
-/// replaced or removed may hold a spent token, so it is not read again until a write succeeds.
+/// The restore token: the file at `path` (owner-only, replaced atomically) and, while that file
+/// cannot be written, the token in memory. A file that could not be replaced or removed may hold
+/// a spent token, so it is not read again until a write succeeds.
 #[derive(Debug)]
 pub struct TokenStore {
     path: PathBuf,
@@ -269,7 +336,6 @@ impl TokenStore {
         self.held()
     }
 
-    /// Whether a token is held.
     pub fn has_token(&self) -> bool {
         self.held().is_some()
     }
@@ -323,7 +389,122 @@ impl TokenStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::linux::BusSupport;
     use crate::owner_only::testing::{assert_mode, test_dir};
+    use crate::{Capabilities, Capability};
+
+    /// A queue whose starts are recorded in place of a thread.
+    #[derive(Default)]
+    struct Starts {
+        queue: JobQueue<&'static str, u32>,
+        started: Vec<(&'static str, mpsc::Receiver<u32>)>,
+    }
+
+    impl Starts {
+        fn send(&mut self, job: u32, offered: bool) -> Result<(), (u32, Unqueued)> {
+            let started = &mut self.started;
+            self.queue.send(job, offered, |with, queued| {
+                started.push((with, queued));
+            })
+        }
+
+        /// What each started thread was started with and has queued.
+        fn served(&self) -> Vec<(&'static str, Vec<u32>)> {
+            self.started
+                .iter()
+                .map(|(with, queued)| (*with, queued.try_iter().collect()))
+                .collect()
+        }
+    }
+
+    #[test]
+    fn an_offer_made_after_the_start_starts_the_paste_thread_once_at_the_next_paste() {
+        let at_start = Capabilities::ALL.with(Capability::SyntheticPaste, Support::Absent);
+        let mut starts = Starts::default();
+        starts.queue.prepare("app");
+        let offered = at_start.synthetic_paste.usable();
+        assert_eq!(starts.send(1, offered), Err((1, Unqueued::Absent)));
+        assert_eq!(starts.served(), [], "not offered yet");
+
+        let late = BusSupport {
+            paste: Support::Available,
+            ..BusSupport::NONE
+        }
+        .apply(at_start);
+        let offered = late.synthetic_paste.usable();
+        assert_eq!(starts.send(2, offered), Ok(()));
+        assert_eq!(starts.send(3, offered), Ok(()));
+        assert_eq!(starts.served(), [("app", vec![2, 3])], "one thread");
+    }
+
+    #[test]
+    fn the_paste_thread_starts_at_the_first_paste_and_only_once() {
+        let mut starts = Starts::default();
+        starts.queue.prepare("first");
+        starts.queue.prepare("second");
+        assert_eq!(starts.served(), [], "no thread before a job");
+        assert_eq!(starts.send(1, true), Ok(()));
+        starts.queue.prepare("third");
+        assert_eq!(starts.send(2, true), Ok(()));
+        assert_eq!(starts.served(), [("first", vec![1, 2])]);
+    }
+
+    #[test]
+    fn pastes_asked_at_the_same_time_start_one_thread() {
+        let queue = JobQueue::new();
+        queue.prepare(());
+        let (started, starts) = mpsc::channel();
+        let together = std::sync::Barrier::new(8);
+        std::thread::scope(|scope| {
+            for job in 0..8 {
+                let (queue, together, started) = (&queue, &together, started.clone());
+                scope.spawn(move || {
+                    together.wait();
+                    let sent = queue.send(job, true, |(), queued| {
+                        started.send(queued).expect("the test listens");
+                    });
+                    assert_eq!(sent, Ok(()));
+                });
+            }
+        });
+        let threads: Vec<mpsc::Receiver<i32>> = starts.try_iter().collect();
+        assert_eq!(threads.len(), 1);
+        let mut jobs: Vec<i32> = threads[0].try_iter().collect();
+        jobs.sort_unstable();
+        assert_eq!(jobs, (0..8).collect::<Vec<_>>(), "no job is lost");
+    }
+
+    #[test]
+    fn without_an_offer_no_paste_thread_starts_and_each_paste_says_absent() {
+        let mut starts = Starts::default();
+        assert_eq!(starts.send(1, false), Err((1, Unqueued::Absent)));
+        starts.queue.prepare("app");
+        assert_eq!(starts.send(2, false), Err((2, Unqueued::Absent)));
+        assert_eq!(starts.send(3, false), Err((3, Unqueued::Absent)));
+        assert_eq!(starts.served(), []);
+    }
+
+    #[test]
+    fn a_paste_thread_that_is_not_there_gives_the_job_back() {
+        let mut starts = Starts::default();
+        assert_eq!(
+            starts.send(1, true),
+            Err((1, Unqueued::Stopped)),
+            "never prepared"
+        );
+
+        starts.queue.prepare("app");
+        let failed = starts.queue.send(2, true, |_, queued| drop(queued));
+        assert_eq!(failed, Err((2, Unqueued::Stopped)), "it could not start");
+        assert_eq!(starts.send(3, true), Err((3, Unqueued::Stopped)));
+        assert_eq!(starts.served(), [], "and is not started again");
+
+        let mut ended = Starts::default();
+        ended.queue.prepare("app");
+        assert_eq!(ended.send(4, true), Ok(()));
+        ended.started.clear();
+        assert_eq!(ended.send(5, true), Err((5, Unqueued::Stopped)), "it ended");
+    }
 
     #[test]
     fn pasting_needs_a_restoring_portal_with_a_keyboard_and_an_x_server() {
@@ -751,8 +932,7 @@ mod tests {
         let path = token_path(&dir);
         let mut store = TokenStore::new(path.clone());
         assert!(store.apply(TokenChange::Store("spent".into())));
-        // A folder in the temporary file's place makes the next write fail.
-        let blocker = path.with_file_name("restore-token.tmp");
+        let blocker = crate::owner_only::temp_path(&path);
         std::fs::create_dir(&blocker).unwrap();
         assert!(store.apply(TokenChange::Store("next".into())));
         assert_eq!(

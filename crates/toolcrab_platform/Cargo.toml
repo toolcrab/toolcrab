@@ -5,6 +5,9 @@ version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[lints]
+workspace = true
+
 [dependencies]
 anyhow.workspace = true
 biquad.workspace = true
@@ -45,6 +48,7 @@ windows = { workspace = true, features = [
     "std",
     "ApplicationModel",
     "Media_Control",
+    "System_UserProfile",
     "Wdk_System_Threading",
     "Win32_Devices_FunctionDiscovery",
     "Win32_Foundation",
@@ -119,6 +123,7 @@ objc2-core-graphics = { workspace = true, features = [
 objc2-foundation = { workspace = true, features = [
     "std",
     "block2",
+    "FoundationErrors",
     "NSBundle",
     "NSError",
     "NSFileManager",

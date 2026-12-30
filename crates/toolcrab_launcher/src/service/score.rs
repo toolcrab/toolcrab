@@ -75,7 +75,6 @@ impl Query {
             }));
         }
         if all.is_empty() {
-            // Only punctuation, such as "++": taken as typed, not as a blank query.
             all.extend(text.split_whitespace().map(|word| Word {
                 text: word.to_string(),
                 translit: None,
@@ -279,8 +278,9 @@ fn has_one_typo(query: &str, text: &str) -> bool {
 }
 
 /// Whether `query` is the start of `word` (or all of it) but for one wrong, extra, missing or
-/// swapped letter. The edit can always be placed at the first letter that differs, so what
-/// follows it must agree.
+/// swapped letter.
+///
+/// Decision record: `docs/adr/0110-launcher-typo-check.md`.
 fn starts_with_one_typo(query: &str, word: &str) -> bool {
     let (mut query, mut word) = (query.chars(), word.chars());
     loop {
@@ -496,11 +496,9 @@ mod tests {
 
     #[test]
     fn the_worst_word_decides_before_the_sum() {
-        // A prefix and a substring have the higher sum, but lose to initials twice.
         let mixed = titled("ab abc", "Abzabc").unwrap();
         let even = titled("ab abc", "Apple Big Car").unwrap();
         assert!(mixed.sum > even.sum && even > mixed);
-        // The same worst word: the sum decides.
         let first = titled("app tor", "App Torrent").unwrap();
         let later = titled("app tor", "My App Torrent").unwrap();
         assert!(first.worst == later.worst && first > later);
@@ -516,7 +514,6 @@ mod tests {
 
     #[test]
     fn only_the_first_256_characters_of_a_query_count() {
-        // Two bytes each, so a cut in bytes would differ.
         let kept = "ж".repeat(MAX_QUERY_CHARS);
         assert!(titled(&kept, &kept).is_some());
         assert_eq!(Query::new(&format!("{kept}x")), Query::new(&kept));

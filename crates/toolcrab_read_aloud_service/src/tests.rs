@@ -1,6 +1,5 @@
 use std::sync::mpsc::{Receiver, Sender, channel};
 
-use toolcrab_fetch::set::FailureCause;
 use toolcrab_tts::Unit;
 use toolcrab_tts::fake::{FakeEngine, RealClock};
 
@@ -327,7 +326,7 @@ fn a_deletion_that_failed_halfway_says_so_without_its_path_until_the_next_downlo
     let codec = fail_a_deletion_halfway(&rig);
     let why = rig.delete_failure().unwrap();
     assert_ne!(why.kind, ErrorKind::NotFound);
-    assert!(why.detail.contains(SET.codec.name), "{}", why.detail);
+    assert_eq!(why.cause, FailureCause::Disk);
     assert!(
         !rig.dir.join(SET.model.name).exists(),
         "the model's file went"
@@ -376,7 +375,7 @@ fn a_deletion_that_removed_nothing_says_so_and_leaves_the_model_usable() {
     assert_eq!(status.model, ModelState::Ready);
     let why = status.delete_failure.clone().unwrap();
     assert_eq!(why.kind, ErrorKind::PermissionDenied);
-    assert!(why.detail.contains(SET.model.name), "{}", why.detail);
+    assert_eq!(why.cause, FailureCause::Disk);
     assert_eq!(rig.last_status(), status, "published");
     let holder = rig.model.holder().unwrap();
     assert_eq!(holder.state().loaded, None, "unloaded before the attempt");
@@ -469,7 +468,12 @@ fn an_engine_that_fails_otherwise_is_its_own_reason_and_starts_no_holder() {
     let dir = folder("engine-failed");
     let model = start(
         Deps {
-            engine: Box::new(|| Err(Error::Io("no threads left".into()))),
+            engine: Box::new(|| {
+                Err(Error::Io {
+                    kind: ErrorKind::WouldBlock,
+                    reason: "no threads left".into(),
+                })
+            }),
             ..deps(&dir, true, Arc::default(), None)
         },
         Keep::FiveMinutes,
@@ -483,9 +487,9 @@ fn an_engine_that_fails_otherwise_is_its_own_reason_and_starts_no_holder() {
     }
     assert_eq!(
         model.status().state,
-        State::Unready(Reason::EngineFailed(
-            "speech engine I/O: no threads left".into()
-        ))
+        State::Unready(Reason::EngineFailed(Fault::other(
+            "speech engine I/O: no threads left"
+        )))
     );
     assert!(model.holder().is_none());
     std::fs::remove_dir_all(&dir).unwrap();
@@ -659,7 +663,6 @@ fn a_shorter_keep_reaches_the_holder() {
     let holder = rig.model.holder().unwrap();
     assert!(holder.state().loaded.is_some());
     rig.model.set_keep(Keep::AtOnce);
-    // The unloading thread may hold the turn and unload, so the change can land just after.
     until("an idle model to go at once", || {
         holder.state().loaded.is_none()
     });

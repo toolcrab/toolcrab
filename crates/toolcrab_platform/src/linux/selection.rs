@@ -1,8 +1,7 @@
 //! The portable rules of the Linux clipboard (the X11 CLIPBOARD selection): which targets are
 //! read and how their bytes become the values the macOS pasteboard gives, how the owner changes
-//! of one copy fold into one, how an incremental (INCR) transfer is put together, and when a new
-//! PRIMARY selection is no longer being dragged. Pure, so it builds and is tested on every OS;
-//! `clipboard.rs` and `primary.rs` do the X11 calls.
+//! of one copy fold into one, and how an incremental (INCR) transfer is put together. Pure, so it
+//! builds and is tested on every OS.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -33,7 +32,7 @@ pub const TEXT_ANY: &str = "TEXT";
 /// The text targets, best first.
 pub const TEXT: [&str; 4] = [UTF8_STRING, TEXT_PLAIN_UTF8, TEXT_PLAIN, STRING];
 
-/// The X selection target names for each decision of `read_offer`.
+/// The X selection target names for each decision of [`crate::pasteboard_kind::read_offer`].
 pub const KINDS: Kinds = Kinds {
     file_url: &[URI_LIST, GNOME_FILES],
     other_files: &[],
@@ -230,9 +229,10 @@ pub fn percent_decode(text: &str) -> Option<Vec<u8>> {
     Some(decoded)
 }
 
-/// The targets `read_offer` decides on, and the files they name. A file target that does not
-/// name local files only (a copied link) is dropped, so the copy reads as the text or image it
-/// also offers. `fetch` reads one target's bytes; a marked copy fetches nothing.
+/// The targets [`crate::pasteboard_kind::read_offer`] decides on, and the files they name. A
+/// file target that does not name local files only (a copied link) is dropped, so the copy reads
+/// as the text or image it also offers. `fetch` reads one target's bytes; a marked copy fetches
+/// nothing.
 pub fn file_offer(
     mut targets: Vec<String>,
     fetch: impl Fn(&str) -> Option<Vec<u8>>,
@@ -255,28 +255,14 @@ pub fn file_offer(
 
 /// Folds the owner changes of one copy into one change: mutter sets the owner twice per
 /// Wayland copy, close together.
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct Burst {
     last: Option<Instant>,
-    quiet: Duration,
-}
-
-impl Default for Burst {
-    fn default() -> Self {
-        Self::new(Self::QUIET)
-    }
 }
 
 impl Burst {
     /// How long the CLIPBOARD's owner stays put before a burst counts as one copy.
     pub const QUIET: Duration = Duration::from_millis(150);
-    /// How long the PRIMARY's owner stays put before a burst counts as one selection.
-    pub const SELECTION_QUIET: Duration = Duration::from_millis(250);
-
-    /// A burst that settles once its owner stayed put for `quiet`.
-    pub fn new(quiet: Duration) -> Self {
-        Self { last: None, quiet }
-    }
 
     pub fn owner_changed(&mut self, now: Instant) {
         self.last = Some(now);
@@ -296,7 +282,7 @@ impl Burst {
     /// How long until the current burst may settle; `None` while there is none.
     pub fn wait(&self, now: Instant) -> Option<Duration> {
         self.last
-            .map(|last| (last + self.quiet).saturating_duration_since(now))
+            .map(|last| (last + Self::QUIET).saturating_duration_since(now))
     }
 
     /// True once per burst, when its quiet has passed since its last change, unless `own_holds`
@@ -309,33 +295,6 @@ impl Burst {
         self.last = None;
         !own_holds()
     }
-}
-
-/// The pointer buttons (1 to 5) in an X11 key-and-button mask.
-pub const BUTTONS_MASK: u16 = 0x1f00;
-/// How often a held button is asked about.
-pub const BUTTON_POLL: Duration = Duration::from_millis(50);
-/// How long a held button is waited for at most.
-pub const MAX_BUTTON_WAIT: Duration = Duration::from_secs(5);
-
-/// Whether the pointer's buttons came up, so a new PRIMARY selection is no longer being dragged:
-/// asks `mask` (the pointer's key-and-button mask; `None` when the ask failed or the watch
-/// stopped) at once and after each `BUTTON_POLL` that `pause` sleeps. False on a failed ask, or
-/// when a button is still held after `MAX_BUTTON_WAIT`.
-pub fn await_release(
-    mut mask: impl FnMut() -> Option<u16>,
-    mut pause: impl FnMut(Duration),
-) -> bool {
-    let pauses = MAX_BUTTON_WAIT.as_millis() / BUTTON_POLL.as_millis();
-    for done in 0..=pauses {
-        match mask() {
-            None => return false,
-            Some(mask) if mask & BUTTONS_MASK == 0 => return true,
-            Some(_) if done < pauses => pause(BUTTON_POLL),
-            Some(_) => {}
-        }
-    }
-    false
 }
 
 /// How many times one read is done again when the owner changed while it ran.
@@ -380,15 +339,15 @@ pub fn is_restore(targets: &[String]) -> bool {
 }
 
 /// Whether `targets` offer anything but meta targets; an offer without any (no owner, or an
-/// owner that answers nothing) neither replaces nor clears `LastRead`.
+/// owner that answers nothing) neither replaces nor clears [`LastRead`].
 fn has_data(targets: &[String]) -> bool {
     targets
         .iter()
         .any(|target| !META_TARGETS.contains(&target.as_str()))
 }
 
-/// The largest text copy, formatting included, that `LastRead` keeps; a larger one is not kept,
-/// so its restore reads as plain text.
+/// The largest text copy, formatting included, that [`LastRead`] keeps; a larger one is not
+/// kept, so its restore reads as plain text.
 pub const MAX_REMEMBERED_BYTES: usize = MAX_RICH_BYTES;
 
 /// What the previous read gave, as far as a restore needs it (see [`is_restore`]).
@@ -399,7 +358,7 @@ pub enum LastRead {
     Unknown,
     /// A password manager's copy, never fetched: its restore is not fetched either.
     Concealed,
-    /// A text copy at most `MAX_REMEMBERED_BYTES`: its restore reads as this same read.
+    /// A text copy at most [`MAX_REMEMBERED_BYTES`]: its restore reads as this same read.
     Text(PasteboardRead),
 }
 
@@ -501,7 +460,7 @@ pub struct Transfer {
     limit: usize,
 }
 
-/// What a chunk did to a `Transfer`.
+/// What a chunk did to a [`Transfer`].
 #[derive(Debug, PartialEq, Eq)]
 pub enum Chunk {
     More,
@@ -622,7 +581,7 @@ impl OwnOffer {
         self.served.iter().find(|served| served.target == target)
     }
 
-    /// No data target at all: the offer of a `clear`.
+    /// No data target at all: the offer of a clear.
     pub fn is_empty(&self) -> bool {
         self.served.is_empty()
     }
@@ -732,7 +691,7 @@ pub fn is_own_owner(owner: u32, own: u32) -> bool {
 }
 
 /// Whether the CLIPBOARD owned by `owner` holds nothing: no owner, or Toolcrab's window `own`
-/// with an empty offer (`own_empty`), as a `clear` leaves it.
+/// with an empty offer (`own_empty`), as a clear leaves it.
 pub fn holds_nothing(owner: u32, own: u32, own_empty: bool) -> bool {
     owner == 0 || (own_empty && is_own_owner(owner, own))
 }
@@ -787,14 +746,11 @@ mod tests {
     #[test]
     fn mixed_offers_put_files_then_the_image_then_text() {
         let read = |kinds: &[&str]| read_as(kinds.iter().copied(), &KINDS);
-        // Nautilus: files, their names as text and the icon.
         assert_eq!(
             read(&[UTF8_STRING, PNG, GNOME_FILES, URI_LIST]),
             ReadAs::Files
         );
-        // A browser's "Copy Image" with its HTML.
         assert_eq!(read(&[HTML, UTF8_STRING, PNG]), ReadAs::Image);
-        // A rich text copy as measured: text, formatting and the meta targets.
         assert_eq!(
             read(&[
                 TARGETS,
@@ -1351,7 +1307,6 @@ mod tests {
             last.update(&strings(&RESTORE), &read);
             assert_eq!(last, LastRead::Concealed, "restore {restore}");
         }
-        // No owner, or an owner that answers no data target: still concealed.
         for empty in [&[][..], &[TARGETS, "TIMESTAMP"][..]] {
             last.update(&strings(empty), &PasteboardRead::Empty);
             assert_eq!(last, LastRead::Concealed, "{empty:?}");
@@ -1990,88 +1945,5 @@ mod tests {
             !clear_drops_offer(101, 100, OWN, || OWN),
             "taken back since"
         );
-    }
-
-    /// Asks of `await_release` over `masks` (the last repeated), with the asks and the time
-    /// paused in all.
-    fn release(masks: &[Option<u16>]) -> (bool, usize, Duration) {
-        let asks = Cell::new(0);
-        let mut paused = Duration::ZERO;
-        let released = await_release(
-            || {
-                let at = asks.replace(asks.get() + 1);
-                masks[at.min(masks.len() - 1)]
-            },
-            |pause| paused += pause,
-        );
-        (released, asks.get(), paused)
-    }
-
-    #[test]
-    fn a_released_pointer_ends_the_wait_at_once() {
-        assert_eq!(release(&[Some(0)]), (true, 1, Duration::ZERO));
-        let shift_and_num_lock = 0x0011;
-        assert_eq!(
-            release(&[Some(shift_and_num_lock)]),
-            (true, 1, Duration::ZERO),
-            "keys are no buttons"
-        );
-    }
-
-    #[test]
-    fn every_button_held_is_waited_for_until_it_comes_up() {
-        for button in 0..5 {
-            let held = Some(0x0100 << button);
-            assert_eq!(
-                release(&[held, held, Some(0)]),
-                (true, 3, BUTTON_POLL * 2),
-                "button {}",
-                button + 1
-            );
-        }
-        let button_and_shift = Some(0x0101);
-        assert!(release(&[button_and_shift, Some(0x0001)]).0);
-    }
-
-    #[test]
-    fn a_button_held_past_the_cap_gives_up() {
-        let held = Some(0x0100);
-        let polls = (MAX_BUTTON_WAIT.as_millis() / BUTTON_POLL.as_millis()) as usize;
-        assert_eq!(release(&[held]), (false, polls + 1, MAX_BUTTON_WAIT));
-        let mut last_ask = vec![held; polls];
-        last_ask.push(Some(0));
-        assert_eq!(
-            release(&last_ask),
-            (true, polls + 1, MAX_BUTTON_WAIT),
-            "released at the cap"
-        );
-        let mut too_late = vec![held; polls + 1];
-        too_late.push(Some(0));
-        assert_eq!(
-            release(&too_late),
-            (false, polls + 1, MAX_BUTTON_WAIT),
-            "never asked again"
-        );
-    }
-
-    #[test]
-    fn a_failed_ask_ends_the_wait_unreleased() {
-        assert_eq!(release(&[None]), (false, 1, Duration::ZERO));
-        assert_eq!(
-            release(&[Some(0x0100), None, Some(0)]),
-            (false, 2, BUTTON_POLL)
-        );
-    }
-
-    #[test]
-    fn a_selection_burst_settles_after_its_own_quiet() {
-        let start = Instant::now();
-        let mut burst = Burst::new(Burst::SELECTION_QUIET);
-        burst.owner_changed(start);
-        let quiet = Burst::SELECTION_QUIET;
-        assert!(!burst.settled(start + quiet - Duration::from_millis(1), foreign));
-        assert!(burst.settled(start + quiet, foreign));
-        assert!(!burst.settled(start + quiet * 2, foreign), "once");
-        assert!(Burst::SELECTION_QUIET > Burst::QUIET);
     }
 }

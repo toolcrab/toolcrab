@@ -1,7 +1,7 @@
-//! The update service: one worker thread, `toolcrab-update`, driven by `machine::step`. It
-//! checks the release list on a timer and when asked, downloads and checks the release file,
-//! prepares the install for this system and starts it. It reaches the world only through
-//! `toolcrab_fetch::Http` and `System`; an `Install::Unmanaged` copy makes no request at all.
+//! The update service: one worker thread, `toolcrab-update`, driven by [`machine::step`]. It checks
+//! the release list on a timer and when asked, downloads and checks the release file, prepares the
+//! install for this system and starts it. It reaches the world only through
+//! [`toolcrab_fetch::Http`] and [`System`]; an [`Install::Unmanaged`] copy makes no request at all.
 
 mod stoppable;
 mod system;
@@ -44,14 +44,14 @@ pub const MAX_WAIT: u64 = 24 * 3600;
 /// The worker looks at the wall clock at least this often (seconds): its waits do not run
 /// while the computer sleeps.
 const RECHECK: u64 = 60;
-/// The argument the replaced AppImage is started with after an update.
+/// The argument the replaced AppImage or macOS app is started with after an update.
 pub const AFTER_UPDATE_ARG: &str = "--after-update";
-/// The Windows installer's log, in `System::updates_dir`.
+/// The Windows installer's log, in [`System::updates_dir`].
 pub const INSTALL_LOG: &str = "install.log";
 /// A new AppImage waits for the restart beside the running one as `<this><release file>`, its
 /// download as that plus `.part`; a new macOS app waits unpacked in the folder
-/// `<this><release file without .zip>` beside the installed one, which the swap renames to
-/// `<this>old`. Every other entry beside them is left alone.
+/// `<this><release file without .zip>` beside the installed one. Entries with this prefix are
+/// removed at the start, but for [`bundle::SHARED_HIDDEN_NAME`].
 pub const PREPARED_PREFIX: &str = ".toolcrab-update-";
 
 /// Where the releases are listed.
@@ -102,12 +102,12 @@ pub enum Request {
     Install,
     /// Stop the download.
     Cancel,
-    /// Hide the offer for `SNOOZE`.
+    /// Hide the offer for [`SNOOZE`].
     Later,
     /// Never offer this version.
     Skip,
-    /// Start the prepared version; the caller quits once the state is `Installing`, which is
-    /// published only after the new version or its installer has started.
+    /// Start the prepared version; the caller quits once the state is [`State::Installing`], which
+    /// is published only after the new version or its installer has started.
     Restart,
 }
 
@@ -167,17 +167,21 @@ pub enum Failure {
     /// The downloaded file has another size or SHA-256 than announced, or is gone; it was
     /// removed.
     Damaged,
-    /// Writing the download failed.
+    /// Writing, unpacking or putting in place the download failed.
     Disk,
-    /// The AppImage changed since Toolcrab started; it was left as it is.
+    /// The AppImage's content changed since Toolcrab started, or it cannot be read; it was left as
+    /// it is.
     FileChanged,
     /// The new version or its installer could not be started.
     StartFailed,
     /// The new macOS app is not our signed, notarised app of the offered version; it was
     /// removed.
     Unverified,
-    /// The installed macOS app could not be swapped for the new one; it was left as it is.
+    /// The installed macOS app could not be swapped for the new one and was left as it is.
     NotReplaced,
+    /// The new macOS app could not be put in place and the installed one not back: nothing is at
+    /// its place, it is in the same folder under a hidden name ([`bundle::stranded_at`]).
+    Stranded,
 }
 
 /// The release on offer.
@@ -191,12 +195,12 @@ pub struct Offer {
 /// What the UI and the commands see; cheap to clone.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Status {
-    /// `Downloading` carries the progress.
+    /// [`State::Downloading`] carries the progress.
     pub state: State,
     /// Set in the states that carry the offered version (available, downloading, ready,
     /// download failed, installing).
     pub offer: Option<Arc<Offer>>,
-    /// The update can only open the release page, and why; `Request::Install` does nothing.
+    /// The update can only open the release page, and why; [`Request::Install`] does nothing.
     pub page_only: Option<PageReason>,
     /// The user asked to be reminded later and that time has not come.
     pub snoozed: bool,
@@ -216,6 +220,8 @@ pub struct Config {
     pub arch: Arch,
     pub source: Source,
     pub settings: Settings,
+    /// This process was started with [`AFTER_UPDATE_ARG`].
+    pub after_update: bool,
 }
 
 struct Shared {
@@ -270,6 +276,7 @@ struct Core {
     arch: Arch,
     list_url: String,
     settings: Settings,
+    after_update: bool,
     http: Arc<dyn Http + Send + Sync>,
     system: Box<dyn System>,
     shared: Arc<Shared>,
@@ -286,7 +293,8 @@ struct Core {
     /// What a cancel of the running download removes: its `.part`, the finished file and, on
     /// macOS, the folder it is unpacked into. Any of them may be missing.
     leftovers: Vec<PathBuf>,
-    /// The checked download: the installer, or the new AppImage waiting beside the old one.
+    /// The checked download: the installer, the new AppImage waiting beside the old one, or the new
+    /// macOS app in the folder it was unpacked into.
     ready: Option<Prepared>,
     error: Option<Failure>,
     notices: u64,
@@ -319,6 +327,7 @@ impl Core {
             arch: config.arch,
             list_url: config.source.list_url(),
             settings: config.settings,
+            after_update: config.after_update,
             http: http.into(),
             system,
             shared,
@@ -346,13 +355,16 @@ impl Core {
         self.install == Install::Unmanaged
     }
 
-    /// The pending install from the last run, the cache, the first status.
+    /// Settles a pending update and removes what earlier runs left behind.
+    ///
+    /// Decision record: `docs/adr/0119-stranded-app-never-deleted.md`.
     fn start(&mut self) {
         if self.unmanaged() {
             self.publish();
             return;
         }
         let pending = self.saved.pending.as_deref().and_then(Version::parse);
+        let by_older_release = !self.saved.own_hidden_name;
         let updated = match pending {
             Some(version) => {
                 self.machine = State::Pending { version };
@@ -393,6 +405,12 @@ impl Core {
             && let Some(dir) = target.parent()
         {
             clean(dir, |name| is_prepared(name) && !kept(name));
+            if matches!(self.install, Install::MacApp(_)) {
+                bundle::clear_leftover(target);
+                if updated && self.after_update && by_older_release {
+                    clean(dir, |name| name == bundle::SHARED_HIDDEN_NAME);
+                }
+            }
         }
         self.publish();
     }
@@ -485,7 +503,7 @@ impl Core {
         }
     }
 
-    /// How long the worker may wait for a message before `tick` (`None`: until one comes).
+    /// How long the worker may wait for a message before [`Core::tick`] (`None`: until one comes).
     fn wait_secs(&self) -> Option<u64> {
         if self.unmanaged() || !self.settings.check {
             return None;
@@ -564,14 +582,20 @@ impl Core {
                     until: now.saturating_add(SNOOZE),
                 })
             }
-            Record::Pending(version) => self.saved.pending = Some(version.to_string()),
-            Record::PendingCleared => self.saved.pending = None,
+            Record::Pending(version) => {
+                self.saved.pending = Some(version.to_string());
+                self.saved.own_hidden_name = true;
+            }
+            Record::PendingCleared => {
+                self.saved.pending = None;
+                self.saved.own_hidden_name = false;
+            }
         }
         self.system.save(&self.saved);
     }
 
-    /// `version` is snoozed now. A clock set back keeps it snoozed for at most `SNOOZE` from
-    /// the moment that is noticed.
+    /// `version` is snoozed now. A clock set back keeps it snoozed for at most [`SNOOZE`] from the
+    /// moment that is noticed.
     fn snoozed(&mut self, version: &Version) -> bool {
         let now = self.system.now();
         let Some(snooze) = self.saved.snoozed.as_mut() else {
@@ -648,8 +672,8 @@ impl Core {
         self.settle(prepared, &http)
     }
 
-    /// Ends the download that `prepare` ran with `http`. The last look for a cancel, for every
-    /// kind of install: one that comes later finds the update `Ready`.
+    /// Ends the download that [`Core::prepare`] ran with `http`. The last look for a cancel, for
+    /// every kind of install: one that comes later finds the update [`State::Ready`].
     fn settle(
         &mut self,
         prepared: Result<Option<Prepared>, Option<Failure>>,
@@ -756,9 +780,9 @@ impl Core {
         }))
     }
 
-    /// Unpacks the checked zip beside the app bundle `target` into a fresh folder and checks
-    /// the new bundle (`bundle::check`); the path of the new bundle, `None` when `http` was
-    /// stopped before the check. A failure removes the folder; after a stop the cancel does.
+    /// Unpacks the checked zip beside the app bundle `target` into a fresh folder and checks the
+    /// new bundle ([`bundle::check`]); the path of the new bundle, `None` when `http` was stopped
+    /// before the check. A failure removes the folder; after a stop the cancel does.
     fn stage(
         &self,
         zip: &Path,
@@ -793,23 +817,21 @@ impl Core {
 
     /// Checks the unpacked bundle `new` again and swaps it in for `target`, then removes the
     /// folder it was unpacked in; the old bundle stays beside `target` until the next start
-    /// removes it. When even the rollback failed, nothing more is removed.
+    /// removes it. After [`Failure::Stranded`] nothing is removed, and a later call puts `new` in
+    /// the empty place.
     fn replace_bundle(&self, new: &Path, target: &Path, version: &Version) -> Result<(), Failure> {
         let swapped = match bundle::check(self.system.tools(), new, version) {
             Err(refusal) => {
                 log::warn!("update: the new app of {version} is refused: {refusal:?}");
                 Err(Failure::Unverified)
             }
-            Ok(()) => match old_bundle(target) {
-                Some(aside) => {
-                    let _ = fs::remove_dir_all(&aside);
-                    match bundle::swap(new, target, &aside, &mut |from, to| fs::rename(from, to)) {
-                        Err(SwapError::Stranded) => return Err(Failure::NotReplaced),
-                        swapped => swapped.map_err(|_| Failure::NotReplaced),
-                    }
+            Ok(()) => {
+                let mut rename = |from: &Path, to: &Path| self.system.rename(from, to);
+                match bundle::put_in_place(new, target, &mut rename) {
+                    Err(SwapError::Stranded) => return Err(Failure::Stranded),
+                    swapped => swapped.map_err(|_| Failure::NotReplaced),
                 }
-                None => Err(Failure::NotReplaced),
-            },
+            }
         };
         if let Some(stage) = new.parent() {
             let _ = fs::remove_dir_all(stage);
@@ -817,17 +839,21 @@ impl Core {
         swapped
     }
 
-    /// Puts the prepared AppImage in place of `target`, unless `target` changed since the start
-    /// or the prepared file no longer has the checked size and hash.
+    /// Puts the prepared AppImage in place of `target`, unless the content of `target` changed since
+    /// the start or the prepared file no longer has the checked size and hash.
+    ///
+    /// Decision record: `docs/adr/0120-appimage-identity-content-hash.md`.
     fn replace(&self, new: &Prepared, target: &Path) -> Result<(), Failure> {
+        if !toolcrab_fetch::matches(&new.path, new.bytes, &new.sha256) {
+            return Err(Failure::Damaged);
+        }
         let now = self.system.identity(target);
         if now.is_none() || now != self.appimage_id {
             return Err(Failure::FileChanged);
         }
-        if !toolcrab_fetch::matches(&new.path, new.bytes, &new.sha256) {
-            return Err(Failure::Damaged);
-        }
-        fs::rename(&new.path, target).map_err(|_| Failure::Disk)
+        self.system
+            .rename(&new.path, target)
+            .map_err(|_| Failure::Disk)
     }
 
     fn run_plan(&mut self, version: &Version) -> Option<Event> {
@@ -904,21 +930,16 @@ impl Core {
     }
 }
 
-/// The checksum list as it may be trusted. Takes the text as it is for now; the place where a
-/// signature over it is to be checked.
-fn trusted_sums<'a>(sums: &'a str, signature: Option<&[u8]>) -> Result<&'a str, Failure> {
-    let _unchecked = signature;
-    Ok(sums)
-}
-
-/// The SHA-256 that `SHA256SUMS` at `url` lists for `name`, in lowercase hex.
+/// The SHA-256 that `SHA256SUMS` at `url` lists for `name`, in lowercase hex. The list is trusted
+/// as the server sends it: it carries no signature.
+///
+/// Decision record: `docs/adr/0112-known-limit-update-list-unsigned.md`.
 fn sha256_of(http: &dyn Http, url: &str, name: &str) -> Result<String, Failure> {
     let answer = http.get_text(url, None).map_err(|_| Failure::Offline)?;
     if answer.status != 200 {
         return Err(Failure::Server(answer.status));
     }
-    let text = trusted_sums(&answer.body, None)?;
-    let list = sums::parse(text).map_err(|_| Failure::BadSums)?;
+    let list = sums::parse(&answer.body).map_err(|_| Failure::BadSums)?;
     let hash = list.get(name).ok_or(Failure::NotInSums)?;
     Ok(hash.iter().map(|byte| format!("{byte:02x}")).collect())
 }
@@ -938,15 +959,13 @@ fn staging_dir(target: &Path, zip_name: &str) -> Option<PathBuf> {
     Some(target.parent()?.join(prepared_name(stem)))
 }
 
-/// Where the swap puts the installed app bundle `target`: beside it, hidden, not named `.app`
-/// so that Finder and Launch Services pass it by.
-fn old_bundle(target: &Path) -> Option<PathBuf> {
-    Some(target.parent()?.join(prepared_name("old")))
-}
-
-fn is_prepared(name: &OsStr) -> bool {
-    name.to_str()
-        .is_some_and(|name| name.starts_with(PREPARED_PREFIX))
+/// Whether an entry with this `name` beside the app is one that an update or a move prepared: a
+/// download or a new app that was never in place, see [`PREPARED_PREFIX`].
+pub fn is_prepared(name: &OsStr) -> bool {
+    name != bundle::SHARED_HIDDEN_NAME
+        && name
+            .to_str()
+            .is_some_and(|name| name.starts_with(PREPARED_PREFIX))
 }
 
 /// Gives `new` the mode of `old`.
@@ -1012,7 +1031,7 @@ pub fn launch(plan: &Plan, downloaded: &Path, updates: &Path) -> Option<(PathBuf
     }
 }
 
-/// The worker loop: a message or a timeout, then the timer; ends when the `Worker` is gone.
+/// The worker loop; ends when the [`Worker`] is gone.
 fn run(mut core: Core, messages: &Receiver<Message>) {
     core.start();
     loop {
@@ -1035,7 +1054,7 @@ pub struct Worker {
 }
 
 impl Worker {
-    /// Starts the thread. `on_change` is called on it after each change of `status`.
+    /// Starts the thread. `on_change` is called on it after each change of [`Worker::status`].
     pub fn start(
         config: Config,
         http: Box<dyn Http + Send + Sync>,
@@ -1075,8 +1094,8 @@ impl Worker {
         lock(&self.shared.status).clone()
     }
 
-    /// Hands `request` to the worker; `Cancel` also stops a running download at once. Of several
-    /// `Install` and `Cancel` not handled yet the last one wins.
+    /// Hands `request` to the worker; [`Request::Cancel`] also stops a running download at once. Of
+    /// several [`Request::Install`] and [`Request::Cancel`] not handled yet the last one wins.
     pub fn request(&self, request: Request) {
         let mut cancels = lock(&self.shared.cancels);
         match request {
@@ -1096,8 +1115,8 @@ impl Worker {
 }
 
 impl Drop for Worker {
+    /// Decision record: `docs/adr/0104-update-install-steps.md`.
     fn drop(&mut self) {
-        // Never handled, so no queued cancel resets the flag.
         *lock(&self.shared.cancels) += 1;
         self.cancel.store(true, Ordering::SeqCst);
     }

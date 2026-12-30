@@ -42,7 +42,6 @@ fn open(name: &str, today: i64, cx: &mut TestAppContext) -> FileRig {
     for file in std::fs::read_dir(&docs).unwrap() {
         std::fs::remove_file(file.unwrap().path()).unwrap();
     }
-    // Each file has a minute of its own, so that no two can share a row.
     for (minute, line) in lines(FILES).enumerate() {
         let [path, days, hour] = line[..] else {
             panic!("{line:?}")

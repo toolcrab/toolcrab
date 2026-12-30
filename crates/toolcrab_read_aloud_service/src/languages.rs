@@ -3,7 +3,7 @@
 use toolcrab_tts::Language;
 
 /// The languages read, by the code `default_language` stores: those with voices
-/// (`toolcrab_tts::voices`).
+/// ([`toolcrab_tts::voices`]).
 pub const LANGUAGES: [(&str, Language); 8] = [
     ("en", Language::En),
     ("de", Language::De),
@@ -15,7 +15,7 @@ pub const LANGUAGES: [(&str, Language); 8] = [
     ("uk", Language::Uk),
 ];
 
-/// The sentence `read_aloud.play_sample` reads in each language, in the order of `LANGUAGES`.
+/// The sentence `read_aloud.play_sample` reads in each language, in the order of [`LANGUAGES`].
 const SAMPLES: [&str; LANGUAGES.len()] = [
     "Hello! This is how I sound when I read a text aloud for you.",
     "Hallo! So klinge ich, wenn ich dir einen Text vorlese.",
@@ -27,7 +27,7 @@ const SAMPLES: [&str; LANGUAGES.len()] = [
     "Привіт! Ось так звучить мій голос, коли я читаю вам текст уголос.",
 ];
 
-/// The sample sentence of `code`, a code of `LANGUAGES`.
+/// The sample sentence of `code`, a code of [`LANGUAGES`].
 pub fn sample(code: &str) -> &'static str {
     LANGUAGES
         .iter()
@@ -37,7 +37,7 @@ pub fn sample(code: &str) -> &'static str {
         .expect("a code of LANGUAGES")
 }
 
-/// The language of a code of `LANGUAGES`; English for any other.
+/// The language of a code of [`LANGUAGES`]; English for any other.
 pub fn language_of(code: &str) -> Language {
     LANGUAGES
         .iter()
@@ -45,8 +45,8 @@ pub fn language_of(code: &str) -> Language {
         .map_or(Language::En, |(_, language)| *language)
 }
 
-/// The inverse of `language_of`: the code of `language` in `LANGUAGES`; `None` for a language
-/// without a voice.
+/// The inverse of [`language_of`]: the code of `language` in [`LANGUAGES`]; `None` for a
+/// language without a voice.
 pub fn code_of(language: Language) -> Option<&'static str> {
     LANGUAGES
         .iter()

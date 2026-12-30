@@ -1,26 +1,32 @@
-//! Launch at login on macOS: a LaunchAgent, `~/Library/LaunchAgents/<ENTRY_ID>.plist`, that runs
-//! the executable inside the bundle at the next login. It is never loaded with `launchctl` now,
-//! which would start a second instance. The plist is written as XML and read back tolerantly
-//! (only `ProgramArguments`); System Settings → Login Items names it after
+//! Launch at login on macOS: a LaunchAgent, `~/Library/LaunchAgents/<id>.plist` with the id
+//! [`ENTRY_ID`], that runs the executable inside the bundle at the next login. It is never loaded
+//! with `launchctl` now, which would start a second instance. The plist is written as XML and read
+//! back tolerantly (only `ProgramArguments`); System Settings → Login Items names it after
 //! `AssociatedBundleIdentifiers`. Its switch there is read with
 //! `SMAppService.statusForLegacyURL` (macOS 13+), Apple's API for a legacy LaunchAgent.
 
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use objc2::{class, msg_send};
 use objc2_foundation::NSURL;
 
 use crate::APP_ID;
 use crate::login_item::{
-    ENTRY_ID, LoginCommand, LoginEntry, read_entry, remove_entry, write_entry,
+    ENTRY_ID, LoginCommand, LoginEntry, ProgramProblem, read_entry, remove_entry, write_entry,
 };
+use crate::os_entry::EntryProgram;
+use crate::plist::{array_string, document, xml_text};
 
-fn path() -> Result<PathBuf> {
+pub(crate) fn path() -> Result<PathBuf> {
     let home = std::env::var_os("HOME").context("HOME is not set")?;
-    Ok(Path::new(&home)
-        .join("Library/LaunchAgents")
-        .join(format!("{ENTRY_ID}.plist")))
+    Ok(agent_file(Path::new(&home)))
+}
+
+/// The LaunchAgent of the user whose home folder is `home`.
+fn agent_file(home: &Path) -> PathBuf {
+    home.join("Library/LaunchAgents")
+        .join(format!("{ENTRY_ID}.plist"))
 }
 
 #[link(name = "ServiceManagement", kind = "framework")]
@@ -36,6 +42,10 @@ pub(crate) fn read() -> Result<Option<LoginEntry>> {
         enabled: allowed(status(&path)),
         ..entry
     }))
+}
+
+pub(crate) fn read_program() -> Result<Option<EntryProgram>> {
+    read_entry(&path()?, program)
 }
 
 /// The `SMAppServiceStatus` of the LaunchAgent at `path`; `None` when it cannot be asked.
@@ -63,25 +73,22 @@ pub(crate) fn remove() -> Result<()> {
 /// (the build that wrote it, which Login Items names). The program
 /// is the executable itself, not `open -a`: a start while Toolcrab runs then meets its
 /// single-instance check, which exits quietly, instead of a reopen that opens the window.
+/// [`ProgramProblem::TemporaryCopy`] for a temporary copy, and an error for a text that XML cannot hold ([`xml_text`]).
+///
+/// Decision record: `docs/adr/0015-running-program-path.md`.
 fn render(command: &LoginCommand, label: &str, bundle: &str) -> Result<String> {
     let program = command.program_text()?;
-    // Gatekeeper runs an app from Downloads in a temporary copy that is gone after a restart.
     if program.contains("/AppTranslocation/") {
-        bail!("Toolcrab runs from a temporary copy; move it to the Applications folder first");
+        return Err(ProgramProblem::TemporaryCopy.into());
     }
-    let string = |text: &str| format!("\t\t<string>{}</string>\n", escape(text));
     let arguments: String = std::iter::once(program)
         .chain(command.args.iter().map(String::as_str))
-        .map(string)
-        .collect();
-    let (label, bundle) = (escape(label), escape(bundle));
-    Ok(format!(
-        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
-         <!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \
-         \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n\
-         <plist version=\"1.0\">\n\
-         <dict>\n\
-         \t<key>Label</key>\n\
+        .map(array_string)
+        .collect::<Result<_>>()?;
+    let label = xml_text(label)?;
+    let bundle = array_string(bundle)?;
+    Ok(document(&format!(
+        "\t<key>Label</key>\n\
          \t<string>{label}</string>\n\
          \t<key>ProgramArguments</key>\n\
          \t<array>\n\
@@ -89,15 +96,13 @@ fn render(command: &LoginCommand, label: &str, bundle: &str) -> Result<String> {
          \t</array>\n\
          \t<key>AssociatedBundleIdentifiers</key>\n\
          \t<array>\n\
-         \t\t<string>{bundle}</string>\n\
+         {bundle}\
          \t</array>\n\
          \t<key>RunAtLoad</key>\n\
          \t<true/>\n\
          \t<key>ProcessType</key>\n\
-         \t<string>Interactive</string>\n\
-         </dict>\n\
-         </plist>\n"
-    ))
+         \t<string>Interactive</string>\n"
+    )))
 }
 
 /// The command in a LaunchAgent's `ProgramArguments`; an empty one when there is none (a
@@ -119,6 +124,31 @@ fn parse(text: &str) -> LoginEntry {
     }
 }
 
+/// The program that the LaunchAgent `text` starts: its `Program`, which launchd prefers, else the
+/// first of its `ProgramArguments`. Not understood when neither is there as XML text, one is there
+/// twice, or the text has a comment or a `CDATA` section, which may hide either.
+fn program(text: &str) -> EntryProgram {
+    let count = |part: &str| text.matches(part).count();
+    if text.contains("<!--")
+        || text.contains("<![CDATA[")
+        || count("<key>Program</key>") > 1
+        || count("<key>ProgramArguments</key>") > 1
+    {
+        return EntryProgram::NotUnderstood;
+    }
+    let named = match text.split_once("<key>Program</key>") {
+        Some((_, rest)) => rest
+            .trim_start()
+            .strip_prefix("<string>")
+            .and_then(|rest| rest.split_once("</string>"))
+            .map(|(program, _)| unescape(program).into()),
+        None => Some(parse(text).command.program),
+    };
+    named
+        .filter(|program| !program.as_os_str().is_empty())
+        .map_or(EntryProgram::NotUnderstood, EntryProgram::Path)
+}
+
 /// The text of each `<string>` in `array`, unescaped.
 fn strings(array: &str) -> Vec<String> {
     array
@@ -127,14 +157,6 @@ fn strings(array: &str) -> Vec<String> {
         .filter_map(|part| part.split_once("</string>"))
         .map(|(text, _)| unescape(text))
         .collect()
-}
-
-fn escape(text: &str) -> String {
-    text.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
-        .replace('\'', "&apos;")
 }
 
 /// Undoes the five named entities and numeric ones (`&#38;`, `&#x26;`); anything else stays.
@@ -190,6 +212,14 @@ mod tests {
     }
 
     #[test]
+    fn the_file_lives_in_the_launch_agents_of_the_home_folder() {
+        assert_eq!(
+            agent_file(Path::new("/Users/me")),
+            Path::new("/Users/me/Library/LaunchAgents/org.toolcrab.Toolcrab.plist")
+        );
+    }
+
+    #[test]
     fn the_agent_runs_the_bundled_program_at_load_with_the_bundle_named() {
         let text = render(
             &command(
@@ -238,6 +268,7 @@ mod tests {
             "/Applications/Інструменти/ツール/toolcrab",
             "/Applications/&amp;literal/toolcrab",
             "/Applications/a;b&#38;c/toolcrab",
+            "/Applications/a\tb\nc\rd/toolcrab",
             long.as_str(),
         ];
         for program in programs {
@@ -257,10 +288,25 @@ mod tests {
     }
 
     #[test]
+    fn a_text_that_xml_cannot_hold_is_never_written() {
+        let plain = "/opt/toolcrab";
+        for (program, args, label, bundle) in [
+            ("/opt/\u{1}", &[][..], ID, ID),
+            (plain, &["a", "\u{1b}"], ID, ID),
+            (plain, &[], "\0", ID),
+            (plain, &[], ID, "\u{ffff}"),
+        ] {
+            let error = render(&command(program, args), label, bundle).unwrap_err();
+            assert!(error.to_string().contains("XML"), "{error}");
+        }
+    }
+
+    #[test]
     fn a_temporary_copy_is_never_registered() {
         let translocated =
             "/private/var/folders/xy/AppTranslocation/1234/d/Toolcrab.app/Contents/MacOS/toolcrab";
-        assert!(render(&command(translocated, &[]), ID, ID).is_err());
+        let error = render(&command(translocated, &[]), ID, ID).unwrap_err();
+        assert_eq!(error.downcast_ref(), Some(&ProgramProblem::TemporaryCopy));
     }
 
     #[test]
@@ -282,6 +328,58 @@ mod tests {
         ] {
             let entry = parse(broken);
             assert_eq!(entry.command, command("", &[]), "{broken:?}");
+        }
+    }
+
+    #[test]
+    fn the_program_is_read_back_from_every_agent_written() {
+        for path in [
+            "/Applications/Toolcrab.app/Contents/MacOS/toolcrab",
+            "/Applications/Tom & Jerry's \"tools\"/<!-- new -->/100%/toolcrab",
+            "/Applications/<key>Program</key>/Інструменти/toolcrab",
+        ] {
+            for args in [&["--background"][..], &[], &["<key>Program</key>"]] {
+                let text = render(&command(path, args), ID, ID).unwrap();
+                assert_eq!(program(&text), EntryProgram::Path(path.into()), "{text}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_program_key_wins_over_the_arguments_as_in_launchd() {
+        let arguments =
+            "<key>ProgramArguments</key><array><string>/opt/x</string><string>-b</string></array>";
+        let program_key = "<key>Program</key>\n\t<string>/opt/a &amp; b</string>";
+        for text in [
+            format!("{arguments}{program_key}"),
+            format!("{program_key}{arguments}"),
+            program_key.to_string(),
+        ] {
+            assert_eq!(
+                program(&text),
+                EntryProgram::Path("/opt/a & b".into()),
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_agent_whose_program_cannot_be_told_is_not_understood() {
+        let arguments = "<key>ProgramArguments</key><array><string>/opt/x</string></array>";
+        for text in [
+            "",
+            "bplist00\u{1}\u{2}",
+            "<key>ProgramArguments</key><array></array>",
+            "<key>ProgramArguments</key><array><string></string></array>",
+            "<key>ProgramArguments</key><array><string>/opt/x",
+            "<key>ProgramArguments</key><string>/opt/x</string>",
+            &format!("<key>Program</key><true/>{arguments}"),
+            &format!("<!-- {arguments} -->"),
+            &format!("{arguments}<!-- edited -->"),
+            &format!("{arguments}{arguments}"),
+            "<key>Program</key><string><![CDATA[/opt/x]]></string>",
+        ] {
+            assert_eq!(program(text), EntryProgram::NotUnderstood, "{text:?}");
         }
     }
 

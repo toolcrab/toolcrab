@@ -25,7 +25,7 @@ impl std::fmt::Display for NotRunning {
 impl std::error::Error for NotRunning {}
 
 /// Sends `request` to the server at `endpoint` and returns its response. When no app listens
-/// there, the error is a `NotRunning` (check with `error.is::<NotRunning>()`).
+/// there, the error is a [`NotRunning`] (check with `error.is::<NotRunning>()`).
 pub fn send(endpoint: &Endpoint, request: &Request) -> Result<Response> {
     send_within(endpoint, request, RESPONSE_TIMEOUT)
 }

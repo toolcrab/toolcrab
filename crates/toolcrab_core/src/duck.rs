@@ -1,7 +1,7 @@
-//! Ducking: while a feature needs it (a dictation records, a reading sounds), other apps' sound
-//! is lowered. Each feature holds its level through its own `DuckHold`; the strongest duck held
-//! (the lowest level) is the one applied. The audio service connects to the `Ducking` and does
-//! the lowering. Thread-safe: holders and sink live on different threads.
+//! Ducking: while a feature needs it (a dictation records, a reading sounds), other apps' sound is
+//! lowered. Each feature holds its level through its own [`DuckHold`]; the strongest duck held (the
+//! lowest level) is the one applied. The audio service connects to the [`Ducking`] and does the
+//! lowering. Thread-safe: holders and sink live on different threads.
 
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -25,8 +25,8 @@ pub const MAX_DUCK_PERCENT: i64 = 100;
 pub const DUCK_PERCENT_CHOICES: [i64; 3] = [0, 20, 50];
 
 /// The level a feature holds for its `duck_others` switch and `duck_percent` setting, as
-/// `DuckHold::set` takes it; `None` with the switch off. `DEFAULT_DUCK_PERCENT` for a percent
-/// outside `0..=MAX_DUCK_PERCENT`.
+/// [`DuckHold::set`] takes it; `None` with the switch off. [`DEFAULT_DUCK_PERCENT`] for a percent
+/// outside 0 to [`MAX_DUCK_PERCENT`].
 pub fn duck_level(duck_others: bool, duck_percent: i64) -> Option<f32> {
     let percent = Some(duck_percent)
         .filter(|p| (0..=MAX_DUCK_PERCENT).contains(p))
@@ -101,15 +101,15 @@ impl Ducking {
     }
 }
 
-/// One feature's hold on a `Ducking`; dropping it releases its level.
+/// One feature's hold on a [`Ducking`]; dropping it releases its level.
 pub struct DuckHold {
     ducking: Ducking,
     id: u64,
 }
 
 impl DuckHold {
-    /// Holds `level` of other apps' own volume (see `fraction`) for this holder; `None`
-    /// releases it. Only a change of the applied level reaches the sink.
+    /// Holds `level` of other apps' own volume (see [`fraction`]) for this holder; `None` releases
+    /// it. Only a change of the applied level reaches the sink.
     pub fn set(&self, level: Option<f32>) {
         let mut inner = self.ducking.lock();
         inner.held.retain(|&(id, _)| id != self.id);

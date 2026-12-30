@@ -1,6 +1,6 @@
 //! The macOS app bundle: unpacking a release zip, checking a bundle (bundle id, version, our
 //! Developer ID signature, Gatekeeper) and swapping a new bundle in with a rollback. The macOS
-//! tools run through `Tools` and renames through a function, so every step is tested on every
+//! tools run through [`Tools`] and renames through a function, so every step is tested on every
 //! OS.
 
 use std::ffi::OsString;
@@ -45,11 +45,11 @@ pub struct Output {
 /// Runs the macOS tools.
 pub trait Tools: Send + Sync {
     /// Runs `program` (an absolute path) with `args`; `None` when it could not start or ran
-    /// past `TOOL_TIMEOUT`.
+    /// past [`TOOL_TIMEOUT`].
     fn run(&self, program: &str, args: &[OsString]) -> Option<Output>;
 }
 
-/// `Tools` of the running program: no shell, an empty environment but a fixed `PATH`, no
+/// [`Tools`] of the running program: no shell, an empty environment but a fixed `PATH`, no
 /// input, a timeout.
 pub struct RealTools;
 
@@ -128,6 +128,8 @@ fn ran(tools: &dyn Tools, program: &str, args: &[OsString]) -> bool {
 
 /// Unpacks the release zip `zip` into the empty folder `into` and drops the quarantine mark
 /// from what came out; the new bundle's path.
+///
+/// Decision record: `docs/adr/0104-update-install-steps.md`.
 pub fn unpack(tools: &dyn Tools, zip: &Path, into: &Path) -> Result<PathBuf, Refusal> {
     let mut args = with_path(&["-x", "-k"], zip);
     args.push(into.as_os_str().to_owned());
@@ -138,8 +140,6 @@ pub fn unpack(tools: &dyn Tools, zip: &Path, into: &Path) -> Result<PathBuf, Ref
     if !is_real_dir(&app) {
         return Err(Refusal::NoApp);
     }
-    // Our download carries no quarantine mark, but a mark inside the zip would make macOS ask
-    // "downloaded from the Internet" at the restart.
     drop_quarantine(tools, &app);
     Ok(app)
 }
@@ -186,7 +186,7 @@ pub fn bundle_version(version: &Version) -> String {
 }
 
 /// The bundle at `app` has a valid signature, sealed resources included, that meets
-/// `REQUIREMENT`.
+/// [`REQUIREMENT`].
 pub fn signed_by_us(tools: &dyn Tools, app: &Path) -> bool {
     let requirement = format!("-R={REQUIREMENT}");
     let args = with_path(&["--verify", "--deep", "--strict", &requirement], app);
@@ -218,6 +218,80 @@ pub fn check(tools: &dyn Tools, app: &Path, announced: &Version) -> Result<(), R
     Ok(())
 }
 
+/// The hidden name that releases up to 0.5.0 gave every app they moved aside, whatever its own
+/// name: an app under it does not tell which bundle of the folder it was.
+pub const SHARED_HIDDEN_NAME: &str = ".toolcrab-update-old";
+const HIDDEN_PREFIX: &str = ".toolcrab-old-";
+
+/// Where the installed app bundle `target` is while a new one takes its place: in the same folder,
+/// hidden, under a name that belongs to `target` alone and does not end in `.app`, so that Finder
+/// and Launch Services pass it by.
+///
+/// Decision record: `docs/adr/0119-stranded-app-never-deleted.md`.
+pub fn hidden(target: &Path) -> PathBuf {
+    let mut name = OsString::from(HIDDEN_PREFIX);
+    name.push(target.file_stem().unwrap_or_default());
+    target.with_file_name(name)
+}
+
+/// Where the stranded app of `target` is: nothing is at `target`, and an app is beside it at
+/// [`hidden`] or under [`SHARED_HIDDEN_NAME`]. `None` when the app is not stranded. Reads the disk.
+///
+/// Decision record: `docs/adr/0119-stranded-app-never-deleted.md`.
+pub fn stranded_at(target: &Path) -> Option<PathBuf> {
+    if is_there(target) {
+        return None;
+    }
+    [hidden(target), target.with_file_name(SHARED_HIDDEN_NAME)]
+        .into_iter()
+        .find(|aside| is_real_dir(aside))
+}
+
+fn is_there(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok()
+}
+
+/// Removes what an earlier swap left at [`hidden`], but only while an app is at `target`.
+///
+/// Decision record: `docs/adr/0119-stranded-app-never-deleted.md`.
+pub fn clear_leftover(target: &Path) {
+    let aside = hidden(target);
+    if !is_there(target) || !is_there(&aside) {
+        return;
+    }
+    let removed = if is_real_dir(&aside) {
+        std::fs::remove_dir_all(&aside)
+    } else {
+        std::fs::remove_file(&aside)
+    };
+    if let Err(error) = removed {
+        log::warn!("update: cannot remove {}: {error}", aside.display());
+    }
+}
+
+/// Puts the bundle `new` at `target` (same volume). An installed app there goes to [`hidden`]
+/// ([`swap`]), in place of an older leftover. When the app is stranded ([`stranded_at`]), `new`
+/// goes to the empty place and the hidden app stays; [`SwapError::Stranded`] when it cannot.
+///
+/// Decision record: `docs/adr/0119-stranded-app-never-deleted.md`.
+pub fn put_in_place(
+    new: &Path,
+    target: &Path,
+    rename: &mut dyn FnMut(&Path, &Path) -> io::Result<()>,
+) -> Result<(), SwapError> {
+    if let Some(aside) = stranded_at(target) {
+        return rename(new, target).map_err(|error| {
+            log::error!(
+                "update: cannot move the new app in, the installed one is at {}: {error}",
+                aside.display()
+            );
+            SwapError::Stranded
+        });
+    }
+    clear_leftover(target);
+    swap(new, target, &hidden(target), rename)
+}
+
 /// How a swap failed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SwapError {
@@ -225,14 +299,14 @@ pub enum SwapError {
     Aside,
     /// The new bundle could not be moved in; the installed one is back at its path.
     RolledBack,
-    /// The new bundle could not be moved in and the installed one not back: it is at `aside`.
+    /// The new bundle could not be moved in and the installed one is not at its place: it is
+    /// beside it under a hidden name ([`stranded_at`]).
     Stranded,
 }
 
 /// Puts the bundle `new` at `target` (same volume): the installed bundle is renamed to
 /// `aside` first and back again when `new` cannot follow, so a working app stays at `target`.
-/// `aside` is left for the caller to remove once this program has quit. `rename` is
-/// `fs::rename` outside tests.
+/// `aside` is left for the caller to remove once this program has quit.
 pub fn swap(
     new: &Path,
     target: &Path,

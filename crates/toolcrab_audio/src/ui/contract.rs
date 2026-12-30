@@ -1,17 +1,19 @@
-//! The audio feature's `FeatureUi`: the mixer section, the mute and output quick items, the
-//! output-device widget, the Audio settings page, and the playback source the media controls
-//! read (only where the feature is available).
+//! The audio feature's [`FeatureUi`]: the mixer section, the mute and output quick items, the
+//! output-device widget, the Audio settings page, and the playback source the media controls read
+//! (only where the feature is available).
 
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui::prelude::*;
-use gpui::{AnyView, App, Entity, Global, SharedString, Subscription, Window};
+use gpui::{AnyElement, AnyView, App, Entity, Global, SharedString, Subscription, Window};
 use gpui_component::button::Button;
+use gpui_component::setting::RenderOptions;
 use gpui_component::{Disableable, Sizable};
 use serde_json::json;
 use toolcrab_core::{Command, Settings};
 use toolcrab_platform::AudioSide;
+use toolcrab_ui::clicks::OnFirstClick;
 use toolcrab_ui::feature::{
     Action, Done, FeatureUi, HasUi, OnChange, QuickSpec, Run, SectionContext, SectionSpec, Toggle,
     WidgetSpec,
@@ -27,7 +29,7 @@ use crate::{AudioFeature, AudioHandle, AudioSettings, MIC_MUTE, MUTE_ALL, MixerL
 pub(super) const ID: &str = "audio";
 const OUTPUT_WIDGET: &str = "output";
 
-/// The app list of the audio feature as a GPUI entity, for the mixer section and settings.
+/// The app list of the audio feature as a GPUI entity.
 pub struct AudioUi(pub Entity<AudioModel>);
 
 impl Global for AudioUi {}
@@ -36,7 +38,7 @@ fn model(cx: &App) -> Entity<AudioModel> {
     cx.global::<AudioUi>().0.clone()
 }
 
-/// The `[audio]` section, or its defaults when it is broken.
+/// The `[audio]` section; a key that does not fit takes its default alone.
 fn audio_settings(cx: &App) -> AudioSettings {
     host::section(cx, ID)
 }
@@ -52,58 +54,50 @@ fn save_mixer_order(order: Vec<String>, cx: &mut App) {
     host::update(cx, |settings| settings.set_key(ID, "order", order));
 }
 
-/// Saves `[audio] listen_mic`, chosen with the sound panel's listening button.
 fn save_listen_mic(on: bool, cx: &mut App) {
     host::update(cx, |settings| settings.set_key(ID, "listen_mic", on));
 }
 
-/// Gives the service the saved `[audio] listen_mic`.
 fn apply_listen_mic(cx: &mut App) {
     let on = audio_settings(cx).listen_mic;
     model(cx).read(cx).handle().set_mic_listening(on);
     model(cx).update(cx, |_, cx| cx.notify());
 }
 
-/// Saves `[audio] device_controls_open`, chosen with the sound panel's header button.
 fn save_device_controls(open: bool, cx: &mut App) {
     host::update(cx, |settings| {
         settings.set_key(ID, "device_controls_open", open)
     });
 }
 
-/// Gives the service the saved `[audio] device_controls_open`.
 fn apply_device_controls(cx: &mut App) {
     let open = audio_settings(cx).device_controls_open;
     model(cx).read(cx).handle().set_device_controls_open(open);
     model(cx).update(cx, |_, cx| cx.notify());
 }
 
-/// Gives the mixer the saved `[audio] layout`.
 fn apply_layout(cx: &mut App) {
     let layout = audio_settings(cx).layout();
     model(cx).update(cx, |model, cx| model.set_layout(layout, cx));
 }
 
-/// Gives the mixer the saved `[audio] strip_scroll_to_panel`.
 fn apply_strip_scroll_to_panel(cx: &mut App) {
     let on = audio_settings(cx).strip_scroll_to_panel;
     model(cx).update(cx, |model, _| model.set_strip_scroll_to_panel(on));
 }
 
-/// Saves `[audio] strip_selected` (empty for none), chosen in the strips layout.
+/// Saves `[audio] strip_selected` (empty for none).
 fn save_strip_selected(key: Option<String>, cx: &mut App) {
     host::update(cx, |settings| {
         settings.set_key(ID, "strip_selected", key.unwrap_or_default())
     });
 }
 
-/// Gives the mixer the saved `[audio] strip_selected`.
 fn apply_strip_selected(cx: &mut App) {
     let key = audio_settings(cx).strip_selected();
     model(cx).update(cx, |model, cx| model.set_strip_selected(key, cx));
 }
 
-/// The label of a layout in the Settings dropdown.
 fn layout_label(layout: MixerLayout) -> String {
     match layout {
         MixerLayout::Rows => t!("settings.audio.layout_rows"),
@@ -111,21 +105,18 @@ fn layout_label(layout: MixerLayout) -> String {
     }
 }
 
-/// Gives the service the saved `[audio] allow_call_apps`.
 fn apply_allow_call_apps(cx: &mut App) {
     let on = audio_settings(cx).allow_call_apps;
     model(cx).read(cx).handle().set_call_apps_allowed(on);
     model(cx).update(cx, |_, cx| cx.notify());
 }
 
-/// Gives the service the saved `[audio] boost_above_100`.
 fn apply_boost_above_100(cx: &mut App) {
     let on = audio_settings(cx).boost_above_100;
     model(cx).read(cx).handle().set_boost_allowed(on);
     model(cx).update(cx, |_, cx| cx.notify());
 }
 
-/// Gives the service the saved `[audio] master_equalizer_on`.
 fn apply_master_equalizer_on(cx: &mut App) {
     let on = audio_settings(cx).master_equalizer_on;
     model(cx).read(cx).handle().set_master_equalizer_on(on);
@@ -133,7 +124,7 @@ fn apply_master_equalizer_on(cx: &mut App) {
 }
 
 /// Turns the master equalizer on once for a user whose saved master played before
-/// `[audio] master_equalizer_on` existed (`crate::turns_master_on`), and saves that. Nothing
+/// `[audio] master_equalizer_on` existed ([`crate::turns_master_on`]), and saves that. Nothing
 /// while the config file is unread: the user's word may be in it.
 fn keep_playing_master(store: Option<&VolumeStore>, cx: &mut App) {
     if host::loaded_at_start(cx)
@@ -145,13 +136,11 @@ fn keep_playing_master(store: Option<&VolumeStore>, cx: &mut App) {
     }
 }
 
-/// Gives the mixer the saved `[audio] order`.
 fn apply_mixer_order(cx: &mut App) {
     let order = audio_settings(cx).order;
     model(cx).update(cx, |model, cx| model.set_manual_order(order, cx));
 }
 
-/// Gives the mixer the saved `[audio] sort`.
 fn apply_sort_mode(cx: &mut App) {
     let mode = audio_settings(cx).sort_mode();
     model(cx).update(cx, |model, cx| model.set_sort_mode(mode, cx));
@@ -213,7 +202,6 @@ impl PlaybackSource for Playback {
     }
 }
 
-/// The audio feature's UI.
 pub struct AudioFeatureUi {
     handle: AudioHandle,
     /// The feature is available on this system, so it can hear the apps.
@@ -427,12 +415,15 @@ impl FeatureUi for AudioFeatureUi {
     }
 }
 
-/// Whether the output and the input are muted; `None` without a mute control.
+/// Whether the output and the input are muted; `None` without a mute control and for one that
+/// could not be read.
 fn mutes(model: &AudioModel) -> (Option<bool>, Option<bool>) {
     (model.output_muted, model.input_muted)
 }
 
 /// The mutes as toggles, on while muted; none for a device without a mute control (`None`).
+///
+/// Decision record: `docs/adr/0034-audio-mixer-layout.md`.
 fn mute_actions(output_muted: Option<bool>, input_muted: Option<bool>) -> Vec<Action> {
     let output = output_muted.map(|muted| {
         let icon = if muted {
@@ -455,7 +446,6 @@ fn mute_actions(output_muted: Option<bool>, input_muted: Option<bool>) -> Vec<Ac
             icon,
             toggle: Some(Toggle {
                 on: muted,
-                // Not "On": under "Mute the microphone" it could be read as the microphone's.
                 word: if muted {
                     t!("audio.quick.muted")
                 } else {
@@ -509,42 +499,47 @@ fn volumes_description(settings: &Settings) -> &'static str {
     }
 }
 
-/// The mixer order, its layout (with the strips' scroll switch only while it is strips), the
-/// listening, call-app, boost and master equalizer switches, and a reset of every remembered volume.
+fn render_reset_volumes(options: &RenderOptions, _: &mut Window, cx: &mut App) -> AnyElement {
+    let running = host::is_running(cx, ID);
+    let saved = cx.global::<AudioUi>().0.read(cx).handle().saved_count();
+    capped(Button::new("reset-volumes"), options.layout())
+        .debug_selector(|| "reset-volumes".into())
+        .label(reset_label(saved))
+        .small()
+        .disabled(!running || saved == 0)
+        .tooltip(toolcrab_ui::tooltip::text(t!(
+            "settings.audio.reset_volumes_tooltip"
+        )))
+        .on_first_click(|_, window, cx| {
+            cx.global::<AudioUi>().0.read(cx).handle().reset_volumes();
+            window.refresh();
+        })
+        .into_any_element()
+}
+
+fn render_reset_order(options: &RenderOptions, _: &mut Window, cx: &mut App) -> AnyElement {
+    let manual = !audio_settings(cx).order.is_empty();
+    capped(Button::new("reset-mixer-order"), options.layout())
+        .debug_selector(|| "reset-mixer-order".into())
+        .label(t!("settings.audio.reset_order"))
+        .small()
+        .disabled(!manual)
+        .on_first_click(|_, window, cx| {
+            host::store("audio.order", json!([]), cx);
+            window.refresh();
+        })
+        .into_any_element()
+}
+
+/// The strips' scroll switch is there only while the layout is strips.
 fn audio_group(settings: &Settings) -> Group {
-    let reset_field = Control::custom("reset-volumes", |options, _, cx| {
-        let running = host::is_running(cx, ID);
-        let saved = cx.global::<AudioUi>().0.read(cx).handle().saved_count();
-        capped(Button::new("reset-volumes"), options.layout())
-            .label(reset_label(saved))
-            .small()
-            .disabled(!running || saved == 0)
-            .tooltip(toolcrab_ui::tooltip::text(t!(
-                "settings.audio.reset_volumes_tooltip"
-            )))
-            .on_click(|_, window, cx| {
-                cx.global::<AudioUi>().0.read(cx).handle().reset_volumes();
-                window.refresh();
-            })
-            .into_any_element()
-    });
+    let reset_field = Control::custom("reset-volumes", render_reset_volumes);
     let sort_field = Control::Switch {
         setting: "audio.sort",
         read: Rc::new(|cx| cx.global::<AudioUi>().0.read(cx).sort_mode() == SortMode::ActiveFirst),
         write: Rc::new(|on, _| json!(sort_for(on).as_config())),
     };
-    let order_field = Control::custom("reset-mixer-order", |options, _, cx| {
-        let manual = !audio_settings(cx).order.is_empty();
-        capped(Button::new("reset-mixer-order"), options.layout())
-            .label(t!("settings.audio.reset_order"))
-            .small()
-            .disabled(!manual)
-            .on_click(|_, window, cx| {
-                host::store("audio.order", json!([]), cx);
-                window.refresh();
-            })
-            .into_any_element()
-    });
+    let order_field = Control::custom("reset-mixer-order", render_reset_order);
     let layout_options = MixerLayout::ALL
         .into_iter()
         .map(|layout| {
@@ -670,6 +665,282 @@ mod tests {
         assert_eq!(change(|_| {}), 1);
         assert_eq!(change(|model| model.output_muted = Some(false)), 2);
         assert_eq!(change(|model| model.input_muted = None), 3, "another input");
+    }
+
+    #[gpui::test]
+    fn a_default_device_that_is_missing_or_not_known_leaves_the_rest_of_the_section(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::tests::{
+            drained, give_mutes_and_desk, native_boost, plug_in_mic, saved_setup, scene,
+        };
+        use toolcrab_platform::{AudioSide, TapError};
+        let file = r#"{"version":1,"apps":{}}"#;
+        let setup = saved_setup("au-contract-defaults", file, native_boost());
+        give_mutes_and_desk(&setup);
+        let (setup, model) = super::super::tests::running_model_of(setup, true, true, cx);
+        plug_in_mic(&setup);
+        let shown = |output: Option<&str>| {
+            setup.source.emit(scene(), output);
+            drained(&setup);
+            let rows = model.read_with(cx, |model, _| model.device_rows());
+            let (outputs, output) = setup.handle.outputs();
+            let (inputs, input) = setup.handle.inputs();
+            assert_eq!((outputs.len(), inputs.len()), (2, 1), "still listed");
+            assert_eq!(setup.handle.apps().len(), 4, "the apps stay");
+            ((rows.speakers, output), (rows.mic, input))
+        };
+        let speakers = (true, Some("speakers".to_string()));
+        let mic = (true, Some("mic".to_string()));
+        let neutral = (false, None);
+        let failed = || {
+            let step = "find a default device";
+            Some(TapError::Failed { step, status: -1 })
+        };
+        let (output, input) = (AudioSide::Output, AudioSide::Input);
+
+        assert_eq!(shown(Some("speakers")), (speakers.clone(), mic.clone()));
+        assert_eq!(shown(None), (neutral.clone(), mic.clone()), "none");
+        setup.source.fail_lookup(output, failed());
+        assert_eq!(shown(Some("speakers")), (neutral.clone(), mic.clone()));
+        setup.source.fail_lookup(output, None);
+        setup.source.fail_lookup(input, failed());
+        assert_eq!(shown(Some("speakers")), (speakers.clone(), neutral));
+        setup.source.fail_lookup(input, None);
+        assert_eq!(shown(Some("speakers")), (speakers, mic), "it works again");
+    }
+
+    #[gpui::test]
+    fn a_device_that_cannot_be_read_is_not_shown_as_none(cx: &mut gpui::TestAppContext) {
+        use super::super::tests::{DEVICE_TEXTS, running_model_of};
+        use super::super::{AudioSide, OutputWidget, master::device_picker};
+        use crate::tests::{
+            drained, give_default_input, give_mutes_and_desk, native_boost, plug_in_mic,
+            saved_setup, scene,
+        };
+        use toolcrab_platform::TapError;
+
+        struct Devices(gpui::Entity<AudioModel>, gpui::Entity<OutputWidget>);
+        impl gpui::Render for Devices {
+            fn render(&mut self, _: &mut Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
+                gpui::div()
+                    .size_full()
+                    .child(device_picker(
+                        &self.0,
+                        "output",
+                        AudioSide::Output,
+                        true,
+                        cx,
+                    ))
+                    .child(device_picker(&self.0, "input", AudioSide::Input, true, cx))
+                    .child(self.1.clone())
+            }
+        }
+
+        let file = r#"{"version":1,"apps":{}}"#;
+        let setup = saved_setup("au-contract-unread", file, native_boost());
+        give_mutes_and_desk(&setup);
+        let (setup, model) = running_model_of(setup, true, true, cx);
+        plug_in_mic(&setup);
+        let mut shown = |output: Option<&str>, input: Option<&str>| {
+            give_default_input(&setup, input);
+            setup.source.emit(scene(), output);
+            drained(&setup);
+            DEVICE_TEXTS.take();
+            let model = model.clone();
+            let (_, cx) = cx.add_window_view(|_, cx| {
+                let widget = cx.new(|cx| OutputWidget {
+                    _model: cx.observe(&model, |_, _, cx| cx.notify()),
+                    model: model.clone(),
+                    show_section: Rc::new(|_, _, _| true),
+                });
+                Devices(model, widget)
+            });
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            cx.update(|window, _| window.remove_window());
+            let texts = DEVICE_TEXTS.take();
+            ["output", "widget-output-device", "input"].map(|id| texts[id].clone())
+        };
+        let labels = |texts: &[(String, String); 3]| texts.clone().map(|(label, _)| label);
+        let fine = shown(Some("speakers"), Some("mic"));
+        assert_eq!(labels(&fine), ["Speakers", "Speakers", "Built-in Mic"]);
+        let none = shown(None, None);
+        assert_eq!(labels(&none), ["No output", "No output", "No input"]);
+
+        let step = "find a default device";
+        let failed = Some(TapError::Failed { step, status: -50 });
+        let unread = |side: &str| {
+            let text = |part| {
+                let key = format!("audio.{side}.{part}");
+                toolcrab_ui::i18n::text_in("en", &key, &[])
+            };
+            (text("unread"), text("unread_tooltip"))
+        };
+        assert_eq!(unread("output").0, "Output unknown");
+        assert_eq!(unread("input").0, "Input unknown");
+        setup.source.fail_lookup(AudioSide::Output, failed.clone());
+        let [picker, widget, input] = shown(Some("speakers"), Some("mic"));
+        assert_eq!([picker, widget], [unread("output"), unread("output")]);
+        assert_eq!(input, fine[2], "the input was read");
+        setup.source.fail_lookup(AudioSide::Output, None);
+        setup.source.fail_lookup(AudioSide::Input, failed);
+        let [picker, widget, input] = shown(Some("speakers"), Some("mic"));
+        assert_eq!([picker, widget], [fine[0].clone(), fine[1].clone()]);
+        assert_eq!(input, unread("input"));
+        setup.source.fail_lookup(AudioSide::Input, None);
+        assert_eq!(shown(Some("speakers"), Some("mic")), fine, "it works again");
+    }
+
+    #[gpui::test]
+    fn a_mute_control_that_cannot_be_read_is_not_shown_as_missing(cx: &mut gpui::TestAppContext) {
+        use super::super::tests::{MUTE_TOOLTIPS, running_model_of};
+        use super::super::{AudioSide, MixerSection, QuickMuteButton};
+        use crate::tests::{
+            drained, give_mutes_and_desk, native_boost, plug_in_mic, saved_setup, scene,
+        };
+        use toolcrab_platform::TapError;
+
+        struct Mutes(
+            [gpui::Entity<QuickMuteButton>; 2],
+            gpui::Entity<MixerSection>,
+        );
+        impl gpui::Render for Mutes {
+            fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+                gpui::div()
+                    .size_full()
+                    .children(self.0.clone())
+                    .child(self.1.clone())
+            }
+        }
+
+        let file = r#"{"version":1,"apps":{}}"#;
+        let setup = saved_setup("au-contract-mutes", file, native_boost());
+        give_mutes_and_desk(&setup);
+        let (setup, model) = running_model_of(setup, true, true, cx);
+        plug_in_mic(&setup);
+        let mut shown = || {
+            setup.source.emit(scene(), Some("speakers"));
+            drained(&setup);
+            MUTE_TOOLTIPS.take();
+            let model = model.clone();
+            let (_, cx) = cx.add_window_view(|window, cx| {
+                let quick = [AudioSide::Output, AudioSide::Input]
+                    .map(|side| cx.new(|cx| QuickMuteButton::new(model.clone(), side, cx)));
+                let section =
+                    cx.new(|cx| MixerSection::new(model, 380.0, Presentation::Popover, window, cx));
+                Mutes(quick, section)
+            });
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            cx.update(|window, _| window.remove_window());
+            let texts = MUTE_TOOLTIPS.take();
+            let text = |id: &str| texts[id].clone();
+            assert_eq!(text("master-speakers-mute"), text("quick-output-mute"));
+            assert_eq!(text("master-mic-mute"), text("quick-mic-mute"));
+            [text("quick-output-mute"), text("quick-mic-mute")]
+        };
+        let fine = ["Mute all sound", "Mute the microphone"];
+        assert_eq!(shown(), fine);
+
+        let step = "look up the device's mute control";
+        let failed = Some(TapError::Failed { step, status: -50 });
+        let unread = |device: &str| {
+            format!(
+                "Toolcrab could not read the mute control of this {device} device. The log says \
+                 why."
+            )
+        };
+        setup
+            .source
+            .fail_mute_lookup(AudioSide::Output, failed.clone());
+        assert_eq!(shown(), [unread("output"), fine[1].to_string()]);
+        setup.source.fail_mute_lookup(AudioSide::Output, None);
+        setup.source.fail_mute_lookup(AudioSide::Input, failed);
+        assert_eq!(shown(), [fine[0].to_string(), unread("input")]);
+        setup.source.fail_mute_lookup(AudioSide::Input, None);
+        assert_eq!(shown(), fine, "it works again");
+    }
+
+    #[test]
+    fn the_sentence_of_an_unread_device_wraps_and_stays_whole_in_each_language() {
+        use toolcrab_ui::{i18n, tooltip};
+        for locale in i18n::available().iter().copied() {
+            for key in [
+                "audio.output.unread_tooltip",
+                "audio.input.unread_tooltip",
+                "audio.quick.unread_mute_control",
+                "audio.quick.unread_mic_control",
+            ] {
+                let sentence = i18n::text_in(locale, key, &[]);
+                let drawn = tooltip::text(&sentence);
+                let whole = |text: &str| text.split_whitespace().collect::<String>();
+                assert_eq!(whole(&drawn), whole(&sentence), "{locale} {key}");
+                assert!(drawn.lines().count() > 1, "{locale} {key}");
+            }
+        }
+    }
+
+    struct Field(fn(&RenderOptions, &mut Window, &mut App) -> AnyElement);
+
+    impl gpui::Render for Field {
+        fn render(
+            &mut self,
+            window: &mut Window,
+            cx: &mut gpui::Context<Self>,
+        ) -> impl IntoElement {
+            let control = (self.0)(&RenderOptions::new(), window, cx);
+            gpui::div().size_full().child(control)
+        }
+    }
+
+    #[gpui::test]
+    fn the_resets_on_the_settings_page_take_the_first_click_only(cx: &mut gpui::TestAppContext) {
+        use crate::tests::{drained, setup, started};
+        use crate::ui::click_tests::click_at;
+        use crate::ui::tests::MUSIC;
+
+        #[derive(Default)]
+        struct Stored(usize);
+        impl Global for Stored {}
+
+        let mut setup = setup("au-click-settings");
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            let model = AudioModel::new(setup.handle.clone(), cx);
+            cx.set_global(AudioUi(model));
+            cx.set_global(Stored::default());
+            let mut settings = Settings::default();
+            settings.set_key("audio", "order", vec![MUSIC]);
+            cx.set_global(toolcrab_ui::testing::TestSettings(settings));
+            cx.set_global(host::Host {
+                store: |key, value, cx| {
+                    assert_eq!((key, value), ("audio.order", json!([])));
+                    cx.global_mut::<Stored>().0 += 1;
+                },
+                ..toolcrab_ui::testing::quiet_host()
+            });
+        });
+        setup.handle.on_change(|| {});
+        started(&mut setup);
+
+        let (_, window) = cx.add_window_view(|_, _| Field(render_reset_volumes));
+        for (click_count, saved) in [(2, 1), (3, 1), (1, 0), (2, 1), (3, 1), (1, 0)] {
+            setup.handle.set_volume(MUSIC, 40).unwrap();
+            drained(&setup);
+            window.update(|window, cx| window.draw(cx).clear(cx));
+            let at = window.debug_bounds("reset-volumes").unwrap().center();
+            click_at(at, click_count, window);
+            drained(&setup);
+            assert_eq!(setup.handle.saved_count(), saved, "{click_count}");
+        }
+
+        let (_, window) = cx.add_window_view(|_, _| Field(render_reset_order));
+        window.update(|window, cx| window.draw(cx).clear(cx));
+        let at = window.debug_bounds("reset-mixer-order").unwrap().center();
+        for (click_count, times) in [(2, 0), (3, 0), (1, 1), (2, 1), (3, 1), (1, 2)] {
+            click_at(at, click_count, window);
+            let stored = window.update(|_, cx| cx.global::<Stored>().0);
+            assert_eq!(stored, times, "{click_count}");
+        }
     }
 
     #[test]

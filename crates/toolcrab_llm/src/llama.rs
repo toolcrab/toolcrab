@@ -36,7 +36,7 @@ fn backend() -> Result<&'static LlamaBackend> {
         .map_err(|why| Error::Engine(why.clone()))
 }
 
-/// `toolcrab_engine_kit::cpu_threads`, as llama.cpp takes it.
+/// [`toolcrab_engine_kit::cpu_threads_here`], as llama.cpp takes it.
 fn threads() -> i32 {
     i32::try_from(toolcrab_engine_kit::cpu_threads_here()).unwrap_or(4)
 }
@@ -45,7 +45,7 @@ fn threads() -> i32 {
 #[derive(Debug, Default, Clone, Copy)]
 pub struct Llama;
 
-/// A model loaded by `Llama`.
+/// A model loaded by [`Llama`].
 pub struct LlamaLoaded {
     model: LlamaModel,
     kind: ModelKind,
@@ -64,7 +64,8 @@ impl LlamaLoaded {
         self.kind
     }
 
-    /// The tokens of `text` as plain text, the measure of the answer bound (`fit`) and the window.
+    /// The tokens of `text` as plain text, the measure of the answer bound ([`fit`]) and the
+    /// window.
     pub fn count_tokens(&self, text: &str) -> usize {
         self.model
             .vocab()
@@ -85,8 +86,8 @@ fn engine_error(e: impl std::fmt::Display) -> Error {
 impl Engine for Llama {
     type Loaded = LlamaLoaded;
 
+    /// Decision record: `docs/adr/0088-model-choice-and-deletion.md`.
     fn load(&self, path: &Path, kind: ModelKind) -> Result<LlamaLoaded> {
-        // llama.cpp says only "null result" for any failure, so the file is tried first.
         if let Err(e) = std::fs::File::open(path) {
             return Err(if e.kind() == std::io::ErrorKind::NotFound {
                 Error::ModelMissing(path.to_owned())

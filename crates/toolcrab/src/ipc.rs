@@ -25,7 +25,7 @@ pub fn endpoint() -> anyhow::Result<Endpoint> {
     })
 }
 
-/// The running server; taken out (and so stopped) by `stop`.
+/// The running server; taken out (and so stopped) by [`stop`].
 struct IpcServer(Option<Server>);
 
 impl Global for IpcServer {}
@@ -33,7 +33,7 @@ impl Global for IpcServer {}
 type Reply = std_mpsc::Sender<Result<Value, CommandError>>;
 
 /// Who got to a queued command first: the main thread starting it, or the socket thread
-/// giving up on it after `MAIN_THREAD_TIMEOUT`. Shared by both threads.
+/// giving up on it after [`MAIN_THREAD_TIMEOUT`]. Shared by both threads.
 #[derive(Default)]
 struct Ticket(AtomicU8);
 
@@ -70,14 +70,14 @@ impl Ticket {
     }
 }
 
-/// Starts the socket server. Commands are queued, with their caller, to a main-thread task
-/// that runs them through `agent_log::dispatch`: `settings_commands::dispatch` for the CLI,
-/// `settings_commands::dispatch_agent` for agents. A permitted command's cold reading
-/// (`Feature::prepare`) runs on the background executor first. Fails with
-/// `toolcrab_ipc::AlreadyRunning` if another instance is listening.
+/// Starts the socket server. Commands are queued, with their caller, to a main-thread task that
+/// runs them one at a time through [`crate::agent_log::dispatch`]. A permitted command's cold
+/// reading ([`toolcrab_core::Feature::prepare`]) runs on the background executor first. Fails with
+/// [`toolcrab_ipc::AlreadyRunning`] if another instance is listening.
+///
+/// Decision record: `docs/adr/0051-agent-facing-commands.md`.
+/// Decision record: `docs/adr/0062-main-thread-boundary.md`.
 pub fn start(cx: &mut App) -> anyhow::Result<()> {
-    // Features may only be touched on the main thread, so socket threads send each command
-    // here together with a channel for the answer.
     let (sender, mut requests) = mpsc::unbounded::<(Command, CallerId, Reply, Arc<Ticket>)>();
     let handler: Handler = Arc::new(move |command, caller| {
         let (reply, answer) = std_mpsc::channel();
@@ -87,7 +87,6 @@ pub fn start(cx: &mut App) -> anyhow::Result<()> {
             .map_err(|_| CommandError::new(ErrorCode::Unavailable, "toolcrab is shutting down"))?;
         match answer.recv_timeout(MAIN_THREAD_TIMEOUT) {
             Ok(result) => result,
-            // A command that finished right at the deadline still has its answer waiting.
             Err(_) => {
                 let error = ticket.abandon();
                 answer.try_recv().unwrap_or(Err(error))
@@ -101,7 +100,6 @@ pub fn start(cx: &mut App) -> anyhow::Result<()> {
             if !ticket.start() {
                 continue;
             }
-            // A refused call must not close the user's panels.
             if let Some(delay) = clear_screen_delay(&command.name)
                 && cx.update(|cx| {
                     crate::agent_log::permitted(&command.name, &command.args, &caller, cx)
@@ -110,7 +108,6 @@ pub fn start(cx: &mut App) -> anyhow::Result<()> {
                 cx.update(crate::features::close_panels);
                 cx.background_executor().timer(delay).await;
             }
-            // A cold reading sleeps between two samples: on a worker the UI keeps running.
             let prepare = cx.update(|cx| {
                 crate::agent_log::permitted(&command.name, &command.args, &caller, cx)
                     .then(|| cx.global::<crate::features::Features>().0.prepare(&command))
@@ -131,12 +128,26 @@ pub fn start(cx: &mut App) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Stops the socket server, so a new instance can start; the app's quit calls it last, once
-/// the features have stopped. Does nothing when no server runs.
+/// Stops the socket server, so a new instance can start; at quit, call it last, once the features
+/// have stopped. Does nothing when no server runs.
 pub fn stop(cx: &mut App) {
     if cx.has_global::<IpcServer>() {
         cx.global_mut::<IpcServer>().0.take();
     }
+}
+
+/// How long the answer of a command that ends the app has to reach its caller.
+const ANSWER_FIRST: Duration = Duration::from_millis(200);
+
+/// Runs `end` once the answer of the command that is handled now had time to reach its caller.
+///
+/// Decision record: `docs/adr/0138-uninstall-quits-the-app-first.md`.
+pub fn after_the_answer(cx: &mut App, end: impl FnOnce(&mut App) + 'static) {
+    cx.spawn(async move |cx| {
+        cx.background_executor().timer(ANSWER_FIRST).await;
+        cx.update(end);
+    })
+    .detach();
 }
 
 /// How long a start after an update waits for the instance it replaces to quit: its features
@@ -145,7 +156,7 @@ pub const AFTER_UPDATE_WAIT: Duration = Duration::from_secs(60);
 /// The pause between two tries of [`start_when_free`].
 const FREE_POLL: Duration = Duration::from_millis(200);
 
-/// How long `start` waits for a running instance to quit (`start_when_free`): only a start
+/// How long `start` waits for a running instance to quit ([`start_when_free`]): only a start
 /// after an update does; any other start finds the running app at once.
 pub fn free_wait(start: crate::cli::Start) -> Duration {
     match start {
@@ -154,9 +165,9 @@ pub fn free_wait(start: crate::cli::Start) -> Duration {
     }
 }
 
-/// Runs `start` again while another instance still answers (`AlreadyRunning`), pausing with
-/// `pause`, until `wait` has passed by `now`; the last error, or the first other one, is
-/// given back as it came.
+/// Runs `start` again while another instance still answers ([`toolcrab_ipc::AlreadyRunning`]),
+/// pausing with `pause`, until `wait` has passed by `now`; the last error, or the first other one,
+/// is given back as it came.
 pub fn start_when_free<T>(
     mut start: impl FnMut() -> anyhow::Result<T>,
     now: impl Fn() -> Instant,
@@ -174,7 +185,7 @@ pub fn start_when_free<T>(
     }
 }
 
-/// How a GUI start ends whose `ipc::start` failed with `error`: the exit status and the
+/// How a GUI start ends whose [`start`] failed with `error`: the exit status and the
 /// message for stderr. When the app already runs, `raise` asks it to show its main window
 /// (on Home), so a second launch (app grid, dock, terminal) shows the running app.
 pub fn second_start_exit(
@@ -222,7 +233,7 @@ enum Route {
     Report,
     /// A Claude Code report from any other caller: refused without asking, logging or a notice.
     Drop,
-    /// Everything else: through the agents' permission (`agent_log::dispatch`).
+    /// Everything else: through the agents' permission ([`crate::agent_log::dispatch`]).
     Dispatch,
 }
 
@@ -234,11 +245,10 @@ fn route(name: &str, caller: Caller) -> Route {
     }
 }
 
-/// Runs `command` from `caller` where `route` sends it.
+/// Runs `command` from `caller` where [`route`] sends it.
 fn answer(command: Command, caller: CallerId, cx: &mut App) -> Result<Value, CommandError> {
     match route(&command.name, caller.kind) {
         Route::Report => crate::agent_hub::receive(command.args, cx),
-        // A bridge registered with another copy of Toolcrab: the Claude Code row says so.
         Route::Drop => {
             log::debug!("a Claude Code report from another program was dropped");
             Err(CommandError::new(
@@ -251,7 +261,7 @@ fn answer(command: Command, caller: CallerId, cx: &mut App) -> Result<Value, Com
 }
 
 /// How long after closing the app's panels a call of `name` runs, when its spec declares it
-/// needs a screen without them (`CommandSpec::clears_screen`).
+/// needs a screen without them ([`toolcrab_core::CommandSpec::clears_screen`]).
 fn clear_screen_delay(name: &str) -> Option<Duration> {
     crate::settings_commands::declared(name)?.rules.clear_screen
 }
@@ -469,6 +479,21 @@ mod tests {
             stop(cx);
             Server::start(&endpoint, handler).expect("the socket is free");
         });
+    }
+
+    #[gpui::test]
+    fn what_ends_the_app_runs_only_after_the_answer_had_its_time(cx: &mut gpui::TestAppContext) {
+        let ended = std::rc::Rc::new(Cell::new(0));
+        let end = ended.clone();
+        cx.update(|cx| after_the_answer(cx, move |_| end.set(end.get() + 1)));
+        cx.run_until_parked();
+        cx.executor()
+            .advance_clock(ANSWER_FIRST - Duration::from_millis(1));
+        cx.run_until_parked();
+        assert_eq!(ended.get(), 0, "the caller still reads");
+        cx.executor().advance_clock(Duration::from_millis(1));
+        cx.run_until_parked();
+        assert_eq!(ended.get(), 1);
     }
 
     #[test]

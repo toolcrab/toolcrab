@@ -164,6 +164,37 @@ fn recording_holds_the_activity_keep_awake_and_the_live_numbers() {
 }
 
 #[test]
+fn the_keep_awake_is_checked_every_check_of_a_recording_and_only_then() {
+    let rig = rig("awake-check");
+    let handle = rig.start();
+    let settle = || handle.note_close().unwrap();
+    let checks = || rig.awake.1.load(Ordering::SeqCst);
+    rig.clock.advance(10 * KEEP_AWAKE_CHECK_MS);
+    settle();
+    assert_eq!(checks(), 0, "nothing records");
+    handle.start_recording().unwrap();
+    rig.clock.advance(KEEP_AWAKE_CHECK_MS - 1);
+    settle();
+    settle();
+    assert_eq!(checks(), 0, "not yet due");
+    rig.clock.advance(1);
+    wait_for("the first check", || checks() == 1);
+    settle();
+    settle();
+    assert_eq!(checks(), 1, "a message is no reason to check");
+    handle.pause().unwrap();
+    rig.clock.advance(KEEP_AWAKE_CHECK_MS);
+    wait_for("a check while paused", || checks() == 2);
+    handle.stop().unwrap();
+    rig.clock.advance(10 * KEEP_AWAKE_CHECK_MS);
+    settle();
+    settle();
+    assert_eq!(checks(), 2, "the recording is over");
+    assert_eq!(*lock(&rig.awake.0), [true, false]);
+    handle.shutdown();
+}
+
+#[test]
 fn a_start_without_a_microphone_leaves_nothing_behind() {
     let rig = rig("no-device");
     let handle = rig.start();
@@ -200,7 +231,6 @@ fn a_taken_id_is_retried_with_a_new_random_part_until_the_tries_run_out() {
     let second = handle.start_recording().unwrap();
     assert_eq!(second, "20261125T142233-0002", "0001 is taken");
     handle.stop().unwrap();
-    // A folder alone, such as one whose file was moved aside, takes its id as well.
     fs::create_dir_all(rig.store().session_dir("20261125T142233-0003").unwrap()).unwrap();
     lock(&rig.randoms).extend(std::iter::repeat_n(1, ID_TRIES - 2).chain([3, 4]));
     assert_eq!(handle.start_recording().unwrap(), "20261125T142233-0004");
@@ -406,7 +436,6 @@ fn files_found_on_the_disk_at_any_refresh_queue_the_waiting_dictations() {
     let old = rig.dictate(&handle, &one(4));
     rig.clock.advance(1_000);
     let new = rig.dictate(&handle, &one(8));
-    // Deleting another model reads the folder again and asks for nothing else.
     let refresh = || assert_eq!(handle.model_delete(TURBO), Ok(false));
 
     install(&rig.models(), settings().model());
@@ -547,7 +576,6 @@ fn a_dictation_stopped_in_a_live_job_waits_for_the_model_once_that_job_ends() {
     );
     rig.clock.advance(1_000);
     let new = rig.dictate(&handle, &one(8));
-    // Another look at the still missing model changes nothing.
     handle.apply_settings(turbo()).unwrap();
     assert_eq!(find(&handle, &id).waiting, Some(Waiting::NoModel));
     assert_eq!(rig.decoded(), [1]);
@@ -859,7 +887,7 @@ impl Rig {
     fn saved_failed(&self, samples: &[f32]) -> &'static str {
         let id = "20261120T000000-0001";
         let mut d = saved(&self.store(), id, State::Transcribing, Some(samples));
-        d.fail("boom".into()).unwrap();
+        d.fail("boom".into(), Failure::Decoder).unwrap();
         self.store().save(&d).unwrap();
         id
     }
@@ -922,6 +950,53 @@ fn a_paste_that_did_not_happen_says_why_beside_copied() {
 }
 
 #[test]
+fn a_copy_of_a_dictation_started_in_toolcrab_or_an_unknown_app_gives_no_wrong_reason() {
+    let home = || Some(AppId::bundle("dev.toolcrab"));
+    let safari = || Some(AppId::bundle("com.apple.Safari"));
+    let another_app = Some(Detail::Text(Label::key(NOT_PASTED_APP)));
+    for (name, start, end, detail) in [
+        ("stayed", (home(), true), (home(), true), None),
+        ("unnamed", (None, true), (None, true), None),
+        (
+            "left",
+            (home(), true),
+            (safari(), false),
+            another_app.clone(),
+        ),
+        ("unknown", (None, false), (None, false), another_app),
+    ] {
+        for can_paste in [false, true] {
+            let name = format!("not-pasted-{name}-{can_paste}");
+            let rig = rig(&name);
+            rig.install();
+            *lock(&rig.outlet.no_panel) = true;
+            *lock(&rig.outlet.can_paste) = can_paste;
+            let front = |(app, active): (Option<AppId>, bool)| {
+                *lock(&rig.outlet.frontmost) = app;
+                *lock(&rig.outlet.toolcrab_active) = active;
+            };
+            front(start.clone());
+            let handle = rig.start();
+            let id = handle.start_recording().unwrap();
+            assert_eq!(handle.snapshot().recording_in_toolcrab, start.1, "{name}");
+            front(end.clone());
+            let speech = one(1);
+            rig.record(&id, &speech, speech.len());
+            handle.stop().unwrap();
+            assert_eq!(wait_state(&handle, &id, State::Done).app, None, "{name}");
+            wait_for("the notice", || rig.glances.notices() == [COPIED]);
+            let glances = lock(&rig.glances.0).clone();
+            let Some(Glance::Notice(notice)) = glances.last() else {
+                panic!("{name}: a notice last")
+            };
+            assert_eq!(notice.detail, detail, "{name}");
+            assert_eq!(rig.outlet.calls(), [Out::Copy("w1.".into())], "{name}");
+            handle.shutdown();
+        }
+    }
+}
+
+#[test]
 fn delivery_copies_pastes_after_the_delay_or_only_says_where_the_text_is() {
     let rig = rig("deliver");
     rig.install();
@@ -941,7 +1016,6 @@ fn delivery_copies_pastes_after_the_delay_or_only_says_where_the_text_is() {
     assert_eq!(rig.outlet.calls()[1], Out::Paste);
     assert!(rig.glances.notices().is_empty(), "a paste says nothing");
 
-    // The user went to Toolcrab after the start: there was an app to paste into.
     let copied = handle.start_recording().unwrap();
     *lock(&rig.outlet.toolcrab_active) = true;
     let speech = one(2);
@@ -975,14 +1049,11 @@ fn delivery_copies_pastes_after_the_delay_or_only_says_where_the_text_is() {
         panic!("a notice last")
     };
     assert_eq!(notice.text, Label::key(COPY_FAILED));
-    assert_eq!(
-        notice.detail,
-        Some(Detail::Text("the fake outlet fails".into()))
-    );
+    assert_eq!(notice.detail, None, "the system's words are in the log");
     assert_eq!(troubles(&handle), [(failing.clone(), Why::Copy)]);
     assert_eq!(
         handle.paste(&failing),
-        Err(Error::Failed("the fake outlet fails".into()))
+        Err(Error::Failed(Fault::other("the fake outlet fails")))
     );
     *lock(&rig.outlet.failing) = false;
     handle.copy(&kept).unwrap();
@@ -1304,7 +1375,7 @@ fn a_failed_dictation_is_retried_from_where_it_stopped() {
     let store = rig.store();
     let id = "20261120T000000-0001";
     let mut d = saved(&store, id, State::Transcribing, Some(&one(4)));
-    d.fail("boom".into()).unwrap();
+    d.fail("boom".into(), Failure::Decoder).unwrap();
     store.save(&d).unwrap();
     let handle = rig.start();
     assert_eq!(find(&handle, id).state, State::Failed);
@@ -1319,7 +1390,6 @@ fn a_failed_dictation_is_retried_from_where_it_stopped() {
 fn retention_removes_old_audio_at_the_start_and_every_six_hours() {
     let rig = rig("retention");
     let store = rig.store();
-    // Ids hold whole seconds, so the clock stands on one.
     let now = T0 - T0 % 1000;
     rig.clock.now.store(now, Ordering::SeqCst);
     let limit = now - 7 * DAY_MS;
@@ -2184,6 +2254,7 @@ fn an_edit_replaces_the_text_copy_and_search_use_keeps_the_chunks_and_survives_a
     again.shutdown();
 }
 
+/// Decision record: `docs/adr/0100-tests-make-writes-fail.md`.
 #[test]
 fn an_edit_that_cannot_be_written_is_an_error_and_leaves_the_dictation_as_it_was() {
     let rig = rig("edit-unwritable");
@@ -2193,13 +2264,12 @@ fn an_edit_that_cannot_be_written_is_an_error_and_leaves_the_dictation_as_it_was
     let before = wait_state(&handle, &id, State::Done);
     let file = rig.store().session_dir(&id).unwrap().join("dictation.json");
     fs::remove_file(&file).unwrap();
-    // A folder in the file's place: the atomic rename onto it fails on every system.
     fs::create_dir_all(file.join("in-the-way")).unwrap();
 
     rig.clock.advance(1_000);
     let refused = handle.edit(&id, "Not saved.");
     assert!(
-        matches!(&refused, Err(Error::Failed(why)) if why.contains(&id)),
+        matches!(&refused, Err(Error::Failed(why)) if why.reason.contains(&id)),
         "{refused:?}"
     );
     assert_eq!(
@@ -2246,7 +2316,7 @@ fn an_edit_is_refused_until_the_text_is_done_for_empty_text_and_for_an_unknown_i
     let store = rig.store();
     let failed = "20261120T000000-0001";
     let mut d = saved(&store, failed, State::Transcribing, Some(&one(4)));
-    d.fail("boom".into()).unwrap();
+    d.fail("boom".into(), Failure::Decoder).unwrap();
     store.save(&d).unwrap();
     let handle = rig.start();
     assert_eq!(
@@ -2737,7 +2807,6 @@ fn a_dictation_pasted_into_another_app_gets_the_prompt_tag_and_nothing_else_does
     assert!(labels(&handle, &failed).is_empty(), "the paste failed");
     *lock(&rig.outlet.failing) = false;
 
-    // The user went to Toolcrab after the start: there was an app to paste into.
     let copied = handle.start_recording().unwrap();
     *lock(&rig.outlet.toolcrab_active) = true;
     let speech = one(3);
@@ -3156,7 +3225,6 @@ fn a_draft_shows_the_unfinished_words_until_their_chunk_replaces_it() {
     );
     assert_eq!(find(&handle, &id).text, "", "a draft is not the text");
     assert_eq!(rig.decoded(), [] as [u32; 0]);
-    // The piece ends and settles: its chunk takes the draft's place.
     let mut total = speech.len() + 4 * S;
     rig.record(&id, &audio(&[(4_000, None)]), total);
     wait_for("the chunk", || {
@@ -3236,7 +3304,6 @@ fn drafts_too_slow_for_the_speech_turn_off_for_the_model_until_another_is_chosen
     *lock(&rig.engines.preview_took_ms) = DRAFT_TOO_SLOW_MS + 100;
     let mut total = 0;
     for k in 1..=2 {
-        // The first draft is due after 1 s; the second only after twice the first took.
         let ms = if k == 1 { 1_000 } else { 8_000 };
         let step = audio(&[(ms, Some(1))]);
         total += step.len();
@@ -3391,7 +3458,6 @@ fn a_draft_of_closed_speech_is_decoded_once_and_not_again_while_silence_comes() 
         rig.clock.advance(LIVE_CHECK_MS);
         preview_of(&handle) == "w1."
     });
-    // A flush within the push may draft the speech still open; closed, it is decoded in full.
     let open = rig.previewed();
     assert!(
         open.iter()
@@ -3435,10 +3501,11 @@ fn pairs(handle: &DictationHandle) -> Vec<(String, String)> {
 
 #[test]
 fn a_failure_notice_is_an_error() {
-    let notice = failure_notice(PASTE_FAILED, "why".into());
+    let notice = failure_notice(SAVE_FAILED, &Fault::other("why"));
     assert_eq!((notice.kind, notice.tone), (NOTICE, Some(Tone::Error)));
-    assert_eq!(notice.text, Label::key(PASTE_FAILED));
-    assert_eq!(notice.detail, Some(Detail::Text("why".into())));
+    assert_eq!(notice.text, Label::key(SAVE_FAILED));
+    let told = Label::key("dictation.refusal.failed");
+    assert_eq!(notice.detail, Some(Detail::Text(told)), "not the reason");
 }
 
 fn troubles(handle: &DictationHandle) -> Vec<(String, Why)> {
@@ -3463,6 +3530,15 @@ fn a_failure_of_this_run_stays_until_it_is_retried_or_deleted() {
         [None],
         "the attention item marks it, not the notice"
     );
+    let details: Vec<_> = lock(&rig.glances.0)
+        .iter()
+        .filter_map(|glance| match glance {
+            Glance::Notice(notice) => notice.detail.clone(),
+            _ => None,
+        })
+        .collect();
+    let says = Label::key("dictation.failure.decoder");
+    assert_eq!(details, [Detail::Text(says)], "not the decoder's own words");
     let second = rig.dictate(&handle, &one(4));
     wait_state(&handle, &second, State::Failed);
     assert_eq!(
@@ -3500,6 +3576,7 @@ mod quiet_stop;
 mod review;
 mod text_actions;
 mod text_model;
+mod undeleted;
 
 #[test]
 fn replacements_apply_to_the_next_chunk_and_the_saved_text_stays() {
@@ -4005,7 +4082,6 @@ fn a_draft_that_is_a_command_shows_nothing() {
         rig.clock.advance(LIVE_CHECK_MS);
         preview_of(&handle) == "d1"
     });
-    // The draft now reaches piece 2, which reads as the whole phrase.
     let second = audio(&[(1_200, Some(2))]);
     rig.record(&id, &second, first.len() + second.len());
     wait_for("the command draft", || {
@@ -4234,7 +4310,6 @@ fn a_stop_in_a_draft_before_a_pause_too_short_for_it_never_fires_when_speech_goe
     let handle = rig.with_drafts();
     let id = handle.start_recording().unwrap();
     wait_for("the preload", || rig.loads() == 1);
-    // Every draft of piece 2 ends in its phrase, with at most 250 ms of pause after it.
     let pause = COMMAND_SILENCE as usize * 1000 / S - 50;
     let first = audio(&[(300, None), (1_200, Some(2)), (pause, None)]);
     rig.record(&id, &first, first.len());

@@ -1,5 +1,5 @@
 //! A Hann-windowed radix-2 FFT of the latest mono samples, reduced to logarithmic bands, in dB
-//! relative to a full-scale sine. Pure; `Analyzer` allocates once, in `new`.
+//! relative to a full-scale sine. Pure; [`Analyzer`] allocates once, in [`Analyzer::new`].
 
 use std::ops::Range;
 
@@ -64,8 +64,8 @@ impl<const B: usize> Analyzer<B> {
         self.reduce(samples, rate, false)
     }
 
-    /// Like `band_db`, but each band is its strongest bin; a full-scale sine on a bin's centre
-    /// is 0 dB.
+    /// Like [`Self::band_db`], but each band is its strongest bin; a full-scale sine on a bin's
+    /// centre is 0 dB.
     pub fn band_peak_db(&mut self, samples: &[f32], rate: f32) -> [f32; B] {
         self.reduce(samples, rate, true)
     }

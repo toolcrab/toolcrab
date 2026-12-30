@@ -1,9 +1,8 @@
-//! Commands for what the user does with the app's own windows: open and close the island,
-//! the menu-bar popover and the launcher window, show a tool or a settings page in the main window
-//! or close it, edit the widget panels by name and position, and list what the attention indicator
-//! shows. Each reuses the action the UI runs (the island hotkey, the tray click, the window's
-//! `show_*`, the panel's buttons); a widget change is stored through `settings_commands::change`,
-//! so it is checked and applied like `settings.set` of the same key.
+//! Commands for what the user does with the app's own windows: open and close the island, the
+//! menu-bar popover and the launcher window, show a tool or a settings page in the main window or
+//! close it, edit the widget panels by name and position, list what the attention indicator shows,
+//! and quit the app. Each reuses the action the UI runs; a widget change is stored through
+//! [`settings_commands::change`], so it is checked and applied like `settings.set` of the same key.
 
 use gpui::App;
 use serde_json::{Value, json};
@@ -29,6 +28,7 @@ pub const LAUNCHER_WINDOW_CLOSE: &str = "launcher_window.close";
 pub const WINDOW_OPEN: &str = "window.open";
 pub const WINDOW_CLOSE: &str = "window.close";
 pub const ATTENTION_LIST: &str = "attention.list";
+pub const APP_QUIT: &str = "app.quit";
 /// The windows `window.close` knows: the main window (its Tools and Settings modes are one
 /// window; the popover and the island have their own close commands).
 const WINDOWS: [&str; 1] = ["main"];
@@ -272,6 +272,13 @@ pub(crate) fn specs_on(capabilities: &Capabilities) -> Vec<CommandSpec> {
                 json!({ "type": "boolean", "description": "True: full width; false: half." }),
             )),
         ),
+        CommandSpec::without_params(
+            APP_QUIT,
+            "Quit Toolcrab. Only the user may run it, never an agent.",
+            Effect::Destructive,
+        )
+        .logs(LogArgs::All)
+        .user_only(),
     ];
     specs
         .into_iter()
@@ -297,7 +304,7 @@ pub fn handles(name: &str) -> bool {
         .any(|spec| spec.name == name)
 }
 
-/// Runs one of these commands (`handles` is true for its name).
+/// Runs one of these commands ([`handles`] is true for its name).
 pub fn run(command: Command, caller: Caller, cx: &mut App) -> Result<Value, CommandError> {
     let capabilities = toolcrab_platform::capabilities();
     checked(&command, crate::settings::get(cx), &capabilities)?;
@@ -331,7 +338,6 @@ pub fn run(command: Command, caller: Caller, cx: &mut App) -> Result<Value, Comm
             };
             let shown = popover::shown_section(cx);
             let open = popover::is_open(cx);
-            // The tray click toggles: it only runs when it opens or switches the tab.
             if !open || wanted.is_some_and(|wanted| shown != Some(wanted)) {
                 popover::toggle_app(crate::tray::tray_anchor(cx), wanted, cx);
             } else {
@@ -367,6 +373,10 @@ pub fn run(command: Command, caller: Caller, cx: &mut App) -> Result<Value, Comm
             &crate::attention::current(cx),
             caller,
         )),
+        APP_QUIT => {
+            crate::ipc::after_the_answer(cx, |cx| cx.quit());
+            Ok(json!({ "quitting": true }))
+        }
         _ => widget_command(&command, caller, cx),
     }
 }
@@ -493,10 +503,10 @@ fn window_open(
     }
 }
 
-/// What `run` checks of `command` before it acts, with `settings` where the session offers
-/// `capabilities`: the command is offered, a named real settings page is listed (one this
-/// system hides is `unsupported`, which the schema's enum of listed pages would call invalid)
-/// and the arguments fit the schema (an id of no page gets the schema's list of pages).
+/// What [`run`] checks of `command` before it acts, with `settings` where the session offers
+/// `capabilities`: the command is offered, a named real settings page is listed (one this system
+/// hides is `unsupported`, which the schema's enum of listed pages would call invalid) and the
+/// arguments fit the schema (an id of no page gets the schema's list of pages).
 fn checked(
     command: &Command,
     settings: &toolcrab_core::Settings,
@@ -627,8 +637,8 @@ fn offered_widgets(list: Vec<Widget>, capabilities: &Capabilities) -> Vec<Widget
         .collect()
 }
 
-/// `widgets::edited` of the offered widgets of the stored `list` and `wide`, with the widgets
-/// `capabilities` lacks kept in their places (`merge_shown`, the rule `settings.set` keeps).
+/// [`widgets::edited`] of the offered widgets of the stored `list` and `wide`, with the widgets
+/// `capabilities` lacks kept in their places ([`merge_shown`], the rule `settings.set` keeps).
 pub(crate) fn edited_keeping(
     place: Place,
     list: &[Widget],
@@ -876,7 +886,8 @@ mod tests {
                     "launcher_window",
                     "window",
                     "widgets",
-                    "attention"
+                    "attention",
+                    "app"
                 ]
                 .contains(&prefix),
                 "{}",
@@ -889,6 +900,38 @@ mod tests {
         );
         assert!(!handles("island.nope"));
         assert!(!handles("settings.set"));
+    }
+
+    #[gpui::test]
+    fn only_the_user_quits_the_app(cx: &mut gpui::TestAppContext) {
+        assert!(spec(APP_QUIT).rules.user_only);
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            crate::settings::store_for_test(cx, Default::default());
+            let call = |args| Command::new(APP_QUIT, args);
+            for agent in [None, Some("codex")] {
+                let error = settings_commands::dispatch_agent(
+                    call(json!({})),
+                    crate::agents::once::Call {
+                        key: agent.unwrap_or("unnamed"),
+                        reads: None,
+                    },
+                    cx,
+                )
+                .unwrap_err();
+                assert!(
+                    error.message.contains("only the user runs `app.quit`"),
+                    "{}",
+                    error.message
+                );
+            }
+            let refused = settings_commands::dispatch(call(json!({})), Caller::Mcp, cx);
+            assert!(refused.unwrap_err().message.starts_with("Refused:"));
+            let user = settings_commands::dispatch(call(json!({})), Caller::Cli, cx);
+            assert_eq!(user.unwrap(), json!({ "quitting": true }));
+            let extra = settings_commands::dispatch(call(json!({ "now": 1 })), Caller::Cli, cx);
+            assert_eq!(extra.unwrap_err().code, ErrorCode::InvalidArgs);
+        });
     }
 
     #[test]

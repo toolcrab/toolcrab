@@ -85,6 +85,8 @@ impl ClosingWatch {
     /// Watches `window`, whose frame is `panel` (global points) for as long as it is open.
     /// `opener` is the frame of the icon whose own click toggles the panel, as the panel opened
     /// (`None`: no icon opened it). `name` is what the log calls the panel.
+    ///
+    /// Decision record: `docs/adr/0062-main-thread-boundary.md`.
     pub(crate) fn new<V: 'static>(
         name: &'static str,
         panel: ScreenRect,
@@ -99,7 +101,6 @@ impl ClosingWatch {
             .usable()
             .then(|| {
                 toolcrab_platform::watch_pointer(Box::new(move |event| {
-                    // The icon's frame can be read only on the main thread, so the task decides.
                     if event_closes(event, panel, None) {
                         let _ = sender.unbounded_send(event);
                     }
@@ -115,6 +116,8 @@ impl ClosingWatch {
     }
 
     /// [`Self::new`] with the pointer's events from `presses`.
+    ///
+    /// Decision record: `docs/adr/0063-panel-activation-and-closing.md`.
     fn following<V: 'static>(
         mut presses: mpsc::UnboundedReceiver<PointerEvent>,
         panel: ScreenRect,
@@ -131,7 +134,6 @@ impl ClosingWatch {
         })
         .detach();
         let awaits_answer = Rc::new(Cell::new(false));
-        // Losing key status closes it (another app or window comes forward) …
         let grace = toolcrab_platform::focus_loss_grace();
         let focus_loss = Rc::new(RefCell::new(FocusLoss::default()));
         let activation = cx.observe_window_activation(window, move |view, window, cx| {
@@ -169,7 +171,6 @@ impl ClosingWatch {
             })
             .detach();
         });
-        // … and so does any press outside it: a click in the menu bar takes no key status.
         let handle = window.window_handle();
         let close_on_press = cx.spawn(async move |view, cx| {
             let closes = |event| {
@@ -207,6 +208,8 @@ fn remove<V: 'static>(
 /// may be typing in the app in front.
 ///
 /// It looks again and again and follows no signal, because a hold also ends by its age alone.
+///
+/// Decision record: `docs/adr/0063-panel-activation-and-closing.md`.
 async fn takes_keyboard_back<V: 'static>(
     handle: AnyWindowHandle,
     rules: PanelRules<V>,
@@ -230,7 +233,6 @@ async fn takes_keyboard_back<V: 'static>(
                 return Some(false);
             }
             if !is_given && calm >= CALM_LOOKS && (rules.front)() == *front_at_open.borrow() {
-                // As at the opening: a panel takes the keyboard without making its app active.
                 window.activate_window();
                 is_given = true;
             }
@@ -239,7 +241,6 @@ async fn takes_keyboard_back<V: 'static>(
         match has_keyboard {
             Ok(None) => {}
             Ok(Some(has_keyboard)) => return has_keyboard,
-            // The window is closed.
             Err(_) => return true,
         }
     }
@@ -291,7 +292,7 @@ fn opener_frame(now: Option<ScreenRect>, at_open: Option<ScreenRect>) -> Option<
 }
 
 /// Whether `event` is a press that closes the panel: both where it happened and where the
-/// pointer was before it are off the panel and its opener (`press_closes`). A polled watch sees
+/// pointer was before it are off the panel and its opener ([`press_closes`]). A polled watch sees
 /// a press late, so either point alone may be past an edge the press never crossed: a quick move
 /// in then a click, or a slider knob dragged out.
 fn event_closes(event: PointerEvent, panel: ScreenRect, opener: Option<ScreenRect>) -> bool {

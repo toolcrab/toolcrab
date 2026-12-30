@@ -5,11 +5,12 @@
 use std::collections::HashMap;
 use std::hash::Hash;
 
-use toolcrab_ui::i18n::bytes as format_bytes;
-use toolcrab_ui::t;
+use toolcrab_core::fault::Cause;
+use toolcrab_ui::i18n::{bytes as format_bytes, text_in};
+use toolcrab_ui::{key, t};
 
 use crate::service::list::{Port, Row, Sort};
-use crate::service::stop::Reason;
+use crate::service::stop::{Reason, StopFlow};
 
 /// Sub-views of the section.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -82,17 +83,36 @@ pub fn empty_text(view: View) -> String {
 }
 
 /// Why a stop was refused or failed, for the row.
+///
+/// Decision record: `docs/adr/0140-failures-say-why-in-the-apps-language.md`.
 pub fn reason_label(reason: &Reason) -> String {
+    reason_label_in(&toolcrab_ui::i18n::locale(), reason)
+}
+
+/// [`reason_label`] in the language `locale`.
+fn reason_label_in(locale: &str, reason: &Reason) -> String {
+    let text = |key| text_in(locale, key, &[]);
     match reason {
-        Reason::System(pid) => t!("processes.reason.system", pid = pid),
-        Reason::Ourselves => t!("processes.reason.ourselves"),
-        Reason::OurParent => t!("processes.reason.our_parent"),
-        Reason::NotYours => t!("processes.reason.not_yours"),
-        Reason::Protected(name) => t!("processes.reason.protected", name = name),
-        Reason::Ended => t!("processes.reason.ended"),
-        Reason::Failed(error) => t!("processes.reason.failed", error = error),
-        Reason::ForceNeeded => t!("processes.reason.force_needed"),
-        Reason::SurvivedForce => t!("processes.reason.survived_force"),
+        Reason::System(pid) => text_in(locale, key!("processes.reason.system"), &[("pid", pid)]),
+        Reason::Ourselves => text(key!("processes.reason.ourselves")),
+        Reason::OurParent => text(key!("processes.reason.our_parent")),
+        Reason::NotYours => text(key!("processes.reason.not_yours")),
+        Reason::Protected(name) => text_in(
+            locale,
+            key!("processes.reason.protected"),
+            &[("name", name)],
+        ),
+        Reason::Ended => text(key!("processes.reason.ended")),
+        Reason::Failed(fault) if fault.cause == Cause::NoPermission => {
+            text(key!("processes.reason.no_permission"))
+        }
+        Reason::Failed(_) => {
+            let why = toolcrab_ui::fault::reason_in(locale, Cause::Other);
+            text_in(locale, key!("processes.reason.failed"), &[("reason", &why)])
+        }
+        Reason::ParentsUnknown => text(key!("processes.reason.parents_unknown")),
+        Reason::ForceNeeded => text(key!("processes.reason.force_needed")),
+        Reason::SurvivedForce => text(key!("processes.reason.survived_force")),
     }
 }
 
@@ -113,7 +133,7 @@ pub fn stop_question(name: &str, pid: i32, force: bool) -> String {
     }
 }
 
-/// The section's height for `rows` rows (at least one, at most `VISIBLE_ROWS`; more scroll).
+/// The section's height for `rows` rows (at least one, at most [`VISIBLE_ROWS`]; more scroll).
 pub fn section_height(rows: usize) -> f32 {
     let gap = toolcrab_ui::tokens::GAP;
     let shown = rows.clamp(1, VISIBLE_ROWS);
@@ -165,7 +185,7 @@ pub fn process_tooltip(row: &Row) -> String {
     }
 }
 
-/// The process row's title: the name, with the helper count of an app.
+/// The process row's title: the name, with the process count of an app that has helpers.
 pub fn row_title(row: &Row) -> String {
     if row.count > 1 {
         format!("{} ({})", row.name, row.count)
@@ -221,9 +241,9 @@ pub fn port_table(ports: &[Port]) -> String {
     text.trim_end().to_string()
 }
 
-/// The rows to draw. While `held` (the pointer is over the list or a confirm is open) the
-/// shown rows keep their places: each takes its fresh values, a row that is gone stays (marked
-/// `true`), and new rows wait. Otherwise the fresh rows, as they come.
+/// The rows to draw. While `held` the shown rows keep their places: each takes its fresh values, a
+/// row that is gone stays (marked `true`), and new rows wait. Otherwise the fresh rows, as they
+/// come.
 pub fn hold<T: Clone, K: Eq + Hash>(
     shown: &[(T, bool)],
     fresh: Vec<T>,
@@ -246,9 +266,46 @@ pub fn hold<T: Clone, K: Eq + Hash>(
         .collect()
 }
 
+/// Whether a row of `shown`, gone or not, belongs to one of the open `stops`. `run` gives the pid
+/// and the start time of a row.
+///
+/// Decision record: `docs/adr/0090-process-lists-and-stop.md`.
+pub fn shows_a_stop<T>(
+    shown: &[(T, bool)],
+    stops: &[StopFlow],
+    run: impl Fn(&T) -> (i32, i64),
+) -> bool {
+    shown.iter().any(|(row, _)| {
+        let run = run(row);
+        stops.iter().any(|stop| (stop.pid, stop.started_us) == run)
+    })
+}
+
+/// The index in `shown` of the one row that shows the stop of `run` (pid, start time): the row of
+/// port `asked`, else the first row of the run. A row marked gone counts only when all rows of the
+/// run are gone. `None` when the run has no row.
+///
+/// Decision record: `docs/adr/0096-section-and-row-layout.md`.
+pub fn stop_row(shown: &[(Port, bool)], run: (i32, i64), asked: Option<u16>) -> Option<usize> {
+    shown
+        .iter()
+        .enumerate()
+        .filter(|(_, (port, _))| (port.pid, port.started_us) == run)
+        .min_by_key(|(_, (port, gone))| (*gone, Some(port.port) != asked))
+        .map(|(ix, _)| ix)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use toolcrab_core::fault::Fault;
+
+    fn failed(cause: Cause) -> Reason {
+        Reason::Failed(Fault {
+            cause,
+            reason: "Operation not permitted (os error 1)".into(),
+        })
+    }
 
     fn port(cwd: Option<&str>) -> Port {
         Port {
@@ -343,8 +400,19 @@ mod tests {
             ),
             (Reason::Ended, "This process has ended."),
             (
-                Reason::Failed("no permission".into()),
-                "The process was not stopped: no permission",
+                failed(Cause::NoPermission),
+                "Toolcrab is not allowed to stop this process. It belongs to another user or to \
+                 the system, or it runs with higher rights.",
+            ),
+            (
+                failed(Cause::Other),
+                "The process was not stopped: something unexpected went wrong. Try again; the \
+                 log says why.",
+            ),
+            (
+                Reason::ParentsUnknown,
+                "Toolcrab could not check whether this process started it, so nothing was \
+                 stopped. Try again in a moment.",
             ),
             (
                 Reason::ForceNeeded,
@@ -363,6 +431,48 @@ mod tests {
             "this process has ended",
             "the CLI keeps its own English text"
         );
+    }
+
+    #[test]
+    fn a_failed_stop_says_its_cause_in_each_language_without_the_raw_error() {
+        let shown = [
+            failed(Cause::NoPermission),
+            failed(Cause::Other),
+            Reason::ParentsUnknown,
+            Reason::Ended,
+        ];
+        for language in toolcrab_ui::i18n::LANGUAGES {
+            let code = language.code;
+            let texts = shown.each_ref().map(|reason| reason_label_in(code, reason));
+            for (n, text) in texts.iter().enumerate() {
+                for raw in ["os error", "not permitted", "%{", "processes."] {
+                    assert!(!text.contains(raw), "{code}: {text}");
+                }
+                assert!(!texts[..n].contains(text), "{code}: {text} twice");
+                assert!(
+                    code == "en" || *text != reason_label_in("en", &shown[n]),
+                    "{text} untranslated in {code}"
+                );
+            }
+            let unexpected = toolcrab_ui::fault::reason_in(code, Cause::Other);
+            assert!(texts[1].ends_with(&unexpected), "{code}: {}", texts[1]);
+            for cause in [
+                Cause::DiskFull,
+                Cause::FileGone,
+                Cause::Busy,
+                Cause::TimedOut,
+            ] {
+                let text = reason_label_in(code, &failed(cause));
+                assert_eq!(text, texts[1], "{code}: no sentence about files");
+            }
+        }
+        for cause in Cause::ALL {
+            assert_eq!(
+                failed(cause).to_string(),
+                "the process was not stopped: Operation not permitted (os error 1)",
+                "agents and the CLI keep the detail"
+            );
+        }
     }
 
     #[test]
@@ -436,6 +546,67 @@ mod tests {
         let shown = vec![((1, 10), false)];
         let held = hold(&shown, vec![(1, 11), (1, 12)], |row| row.0, true);
         assert_eq!(held, [((1, 11), false)]);
+    }
+
+    #[test]
+    fn only_a_row_of_the_same_run_shows_a_stop() {
+        let shown = [((11, 5), false), ((12, 6), true)];
+        let shows = |stops: &[(i32, i64)]| {
+            let stops: Vec<_> = stops
+                .iter()
+                .map(|&(pid, started_us)| StopFlow::ask(pid, started_us, "node"))
+                .collect();
+            shows_a_stop(&shown, &stops, |run| *run)
+        };
+        assert!(!shows(&[]));
+        assert!(shows(&[(11, 5)]));
+        assert!(shows(&[(12, 6)]), "a gone row still shows it");
+        assert!(!shows(&[(13, 5)]), "in the other view");
+        assert!(!shows(&[(11, 4)]), "an older run");
+        assert!(shows(&[(13, 5), (11, 5)]));
+        assert!(!shows_a_stop(
+            &[],
+            &[StopFlow::ask(11, 5, "node")],
+            |run: &(i32, i64)| *run
+        ));
+    }
+
+    #[test]
+    fn a_stop_shows_in_the_row_it_was_asked_in_or_in_one_that_is_left() {
+        let shown = |rows: &[(u16, i32, i64, bool)]| -> Vec<(Port, bool)> {
+            let rows = rows.iter().map(|&(number, pid, started_us, gone)| {
+                let port = Port {
+                    port: number,
+                    pid,
+                    started_us,
+                    ..port(None)
+                };
+                (port, gone)
+            });
+            rows.collect()
+        };
+        let run = (11, 5);
+        let live = shown(&[
+            (80, 11, 4, false),
+            (3000, 11, 5, false),
+            (8080, 12, 5, false),
+            (9229, 11, 5, false),
+        ]);
+        assert_eq!(stop_row(&live, run, Some(3000)), Some(1));
+        assert_eq!(stop_row(&live, run, Some(9229)), Some(3));
+        assert_eq!(stop_row(&live, run, None), Some(1), "asked in no port row");
+        assert_eq!(stop_row(&live, run, Some(8080)), Some(1), "another's port");
+        assert_eq!(stop_row(&live, run, Some(80)), Some(1), "an older run");
+        assert_eq!(stop_row(&live[..3], run, Some(9229)), Some(1), "no row");
+        assert_eq!(stop_row(&live, (13, 5), Some(3000)), None);
+        assert_eq!(stop_row(&[], run, Some(3000)), None);
+        let closed = shown(&[(3000, 11, 5, false), (9229, 11, 5, true)]);
+        assert_eq!(stop_row(&closed, run, Some(9229)), Some(0), "one is left");
+        let first_closed = shown(&[(3000, 11, 5, true), (9229, 11, 5, false)]);
+        assert_eq!(stop_row(&first_closed, run, None), Some(1));
+        let ended = shown(&[(3000, 11, 5, true), (9229, 11, 5, true)]);
+        assert_eq!(stop_row(&ended, run, Some(9229)), Some(1), "it stays");
+        assert_eq!(stop_row(&ended, run, None), Some(0));
     }
 
     #[test]

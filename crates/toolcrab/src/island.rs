@@ -34,8 +34,8 @@ fn capture_hidden(mode: CaptureMode, drawn: Option<&str>) -> bool {
     mode.hides(capture::shows_clipboard(drawn))
 }
 
-/// `toolcrab_island::closed_shape_is_strip` on the primary screen now; false outside the app
-/// (`crate::app_runs`), which reads no screen. Main thread only. In a test build always true,
+/// [`toolcrab_island::closed_shape_is_strip`] on the primary screen now; false outside the app
+/// ([`crate::app_runs`]), which reads no screen. Main thread only. In a test build always true,
 /// so a test never depends on the machine's screen.
 pub fn closed_shape_is_strip() -> bool {
     #[cfg(test)]
@@ -59,6 +59,9 @@ pub fn island_settings(cx: &App) -> IslandSettings {
 }
 
 /// Opens or closes the island window to match whether the feature runs.
+///
+/// Decision record: `docs/adr/0063-panel-activation-and-closing.md`.
+/// Decision record: `docs/adr/0074-theme-and-translucent-windows.md`.
 pub fn sync(cx: &mut App) {
     let running = cx.global::<Features>().0.is_running(ID);
     let open = cx.try_global::<IslandUi>().is_some_and(|ui| ui.0.is_some());
@@ -66,7 +69,6 @@ pub fn sync(cx: &mut App) {
         (true, false) => {
             let built_for: Rc<RefCell<Vec<&'static str>>> = Rc::default();
             let record = built_for.clone();
-            // Read at every opening, so a change in the settings shows the next time.
             let build: BuildSections = Rc::new(move |close, debug, window, cx| {
                 let running = popover::running_section_ids(cx);
                 *record.borrow_mut() = running.clone();
@@ -77,7 +79,6 @@ pub fn sync(cx: &mut App) {
             let open_settings: OpenSettings =
                 Rc::new(|cx| main_window::show_settings(SettingsPage::ISLAND, cx));
             let open_on_hover = island_settings(cx).open_on_hover;
-            // Reads the mode at each frame, so a change shows at the next redraw.
             let hidden: CaptureHidden =
                 Rc::new(|drawn, cx| capture_hidden(capture::mode(cx), drawn));
             let before = cx.windows();
@@ -120,8 +121,6 @@ pub fn sync(cx: &mut App) {
                     island.set_attention_source(Rc::new(crate::attention::told), cx);
                     let mut follow = follow_quick(island.clone(), built, cx);
                     follow.push(follow_features(island.clone(), built_for, cx));
-                    // The island lives while its feature runs, often without any other window,
-                    // so its window keeps a `System` theme in step with macOS.
                     let opened = cx.windows().into_iter().find(|w| !before.contains(w));
                     if let Some(appearance) = opened.and_then(|w| {
                         w.update(cx, |_, window, cx| theme::follow_system(window, cx))
@@ -129,9 +128,6 @@ pub fn sync(cx: &mut App) {
                     }) {
                         follow.push(appearance);
                     }
-                    // Only one of the popover, the launcher window and the island shows: hover
-                    // waits while another is open, and an island that opens (click, hotkey)
-                    // closes it.
                     island.set_popover_hooks(
                         Rc::new(|cx| !popover::is_open(cx) && !launcher_window::is_open(cx)),
                         Rc::new(|cx| cx.defer(close_other_panels)),
@@ -175,7 +171,7 @@ pub fn sync(cx: &mut App) {
     }
 }
 
-/// Closes the popover and the launcher window (the island or the tray menu is opening).
+/// Closes the popover and the launcher window.
 pub(crate) fn close_other_panels(cx: &mut App) {
     popover::close(cx);
     launcher_window::close(cx);
@@ -191,7 +187,7 @@ fn strip_ids(cx: &App) -> Vec<&'static str> {
     ids
 }
 
-/// Rebuilds the open island's quick strip as `quick::follow` says. An attention change also
+/// Rebuilds the open island's quick strip as [`quick::follow`] says. An attention change also
 /// redraws the island, whose tab marks and attention mark follow it.
 fn follow_quick(island: Island, built: quick::Built, cx: &mut App) -> Vec<Subscription> {
     let reload = island.clone();
@@ -247,7 +243,7 @@ pub fn reload(cx: &mut App) {
     }
 }
 
-/// Closes the island at once (the tray popover is opening).
+/// Closes the island at once.
 pub fn collapse(cx: &mut App) {
     if let Some(island) = cx.try_global::<IslandUi>().and_then(|ui| ui.0.as_ref()) {
         let island = island.clone();
@@ -373,7 +369,6 @@ mod tests {
             width: 180.0,
             height: 32.0,
         });
-        // The CLI and `toolcrab mcp` (the test process is not the app either).
         assert!(!crate::app_runs());
         assert!(!strip_on_screen(false, || panic!("read the screen")));
         assert!(strip_on_screen(true, || Some(top(None, true))));

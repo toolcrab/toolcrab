@@ -1,7 +1,7 @@
-//! The Read aloud `FeatureUi`: its quick-strip buttons (`quick`), its action on a selected text,
-//! the player bar while a reading other than a sample runs (`player`, where overlay windows can
-//! show), its Settings page (the voice model's state, how long it stays in memory, how it reads)
-//! and its `[read_aloud]` settings, given to the feature at start and after every change.
+//! The Read aloud [`FeatureUi`]: its quick-strip buttons ([`quick`]), its action on a selected
+//! text, the player bar while a reading other than a sample runs ([`player`], where overlay windows
+//! can show), its Settings page (the voice model's state, how long it stays in memory, how it
+//! reads) and its `[read_aloud]` settings, given to the feature at start and after every change.
 
 mod player;
 mod quick;
@@ -12,10 +12,10 @@ use std::sync::Arc;
 
 use gpui::{
     Anchor, App, AppContext, Div, Entity, Global, IntoElement, ParentElement, SharedString, Styled,
-    Subscription, SystemNotification, Window, px,
+    Subscription, SystemNotification, Window, div, px,
 };
 use gpui_component::button::Button;
-use gpui_component::menu::{DropdownMenu, PopupMenuItem};
+use gpui_component::menu::PopupMenuItem;
 use gpui_component::setting::RenderOptions;
 use gpui_component::{Disableable, Sizable, h_flex};
 use serde_json::json;
@@ -23,6 +23,7 @@ use toolcrab_core::setting::SettingSpec;
 use toolcrab_core::{Command, Settings};
 use toolcrab_fetch::set::ModelState;
 use toolcrab_ui::attention::Tone;
+use toolcrab_ui::clicks::{MenuOnFirstClick, OnFirstClick};
 use toolcrab_ui::feature::{
     Automatic, FeatureUi, HasUi, OnChange, QuickSpec, SelectionAction, read_given,
 };
@@ -30,17 +31,20 @@ use toolcrab_ui::follow;
 use toolcrab_ui::i18n::{bytes, speech_language_name};
 use toolcrab_ui::model_block::{self, ModelView};
 use toolcrab_ui::permission::{AskNotifications, post_when_answered};
-use toolcrab_ui::settings_page::{Control, Group, PageSpec, Row, Text, duck_rows};
+use toolcrab_ui::settings_page::{Control, Group, PageSpec, Row, Text, duck_rows, setting_label};
 use toolcrab_ui::{Lucide, QuickItem, ShowSection, host, key, t};
 
-use toolcrab_tts::Language;
 use toolcrab_tts::voices::{self, Voice as TtsVoice, VoiceKind, recommended_voice};
+use toolcrab_tts::{Language, Portuguese};
 
 use crate::service::{ReadError, ReadPlace, Reason, Sampled, State, Status};
 use crate::{
     AUTO, ID, LANGUAGES, MODEL_CANCEL, MODEL_DELETE, MODEL_DOWNLOAD, PLAY_SAMPLE, ReadAloudFeature,
-    ReadAloudSettings, STOP, Shared, read_error_text, voice_of, voice_setting,
+    ReadAloudSettings, STOP, Shared, portuguese_word, read_error_text, voice_of, voice_setting,
 };
+
+/// The registry name of the choice of Portuguese number words.
+const PORTUGUESE_NUMBERS: &str = "read_aloud.portuguese_numbers";
 
 /// The reading speeds offered, in percent.
 const SPEEDS: [i64; 7] = [50, 75, 100, 125, 150, 175, 200];
@@ -59,14 +63,13 @@ impl HasUi for ReadAloudFeature {
 
 /// Follows the service's changes for the observers of the settings page and the player.
 pub struct ReadAloudModel {
-    /// The service's status as the main thread last heard (`None`: it does not run); kept only
-    /// to notify when it changed, the page reads `Shared::status` itself.
+    /// The service's status as the main thread last heard (`None`: it does not run).
     status: Option<Status>,
     /// Where the reading is, in an entity of its own so a move notifies only the player.
     place: Entity<PlaceModel>,
 }
 
-/// Where the reading that runs is, for the player only (`Shared::place`).
+/// Where the reading that runs is, for the player only ([`Shared::place`]).
 pub(crate) struct PlaceModel {
     place: Option<ReadPlace>,
 }
@@ -74,7 +77,7 @@ pub(crate) struct PlaceModel {
 impl ReadAloudModel {
     /// Creates the model and follows the service's changes; it notifies only when the status
     /// changes, its `place` only when the place does, each at most once per
-    /// `follow::UPDATE_GAP` and always with the latest one. Create it once per app.
+    /// [`follow::UPDATE_GAP`] and always with the latest one. Create it once per app.
     pub fn new(shared: Arc<Shared>, cx: &mut App) -> Entity<Self> {
         let (on_status, statuses) = follow::changes();
         let (on_place, places) = follow::changes();
@@ -128,7 +131,7 @@ impl Global for SharedGlobal {}
 const REFUSED_TAG: &str = "read_aloud.refused";
 
 /// Shows each refusal or failure `shared` is told of as a system notification in the app's
-/// language, once `ask` answered (`permission::post_when_answered`).
+/// language, once `ask` answered ([`post_when_answered`]).
 fn connect_notices(shared: &Shared, ask: AskNotifications, cx: &mut App) {
     shared.set_on_refused(post_when_answered(
         ask,
@@ -138,7 +141,7 @@ fn connect_notices(shared: &Shared, ask: AskNotifications, cx: &mut App) {
 }
 
 /// The notification of `error` in `locale`: the module's name as the title, the reason as the
-/// body (`read_error_text`); never the text read.
+/// body ([`read_error_text`]); never the text read.
 fn refusal_notification(locale: &str, error: &ReadError) -> SystemNotification {
     SystemNotification {
         tag: REFUSED_TAG.into(),
@@ -153,7 +156,7 @@ fn read_aloud_settings(cx: &App) -> ReadAloudSettings {
     host::section::<ReadAloudSettings>(cx, ID)
 }
 
-/// Gives the feature the saved settings (at start and after every change).
+/// Gives the feature the saved settings.
 fn apply(cx: &mut App) {
     if let Some(shared) = cx.try_global::<SharedGlobal>() {
         shared.0.set_settings(read_aloud_settings(cx));
@@ -232,6 +235,7 @@ impl FeatureUi for ReadAloudUi {
             "keep" | "speed_percent" | "default_language" | "duck_others" | "duck_percent" => {
                 Some(apply)
             }
+            "portuguese_numbers" => Some(apply),
             key if key.starts_with("voice_") => Some(apply),
             _ => None,
         }
@@ -265,7 +269,11 @@ fn page_groups(settings: &Settings, status: Option<&Status>) -> Vec<Group> {
     vec![
         model_group(status),
         reading_group(settings, &current),
-        voices_group(speaks, status.and_then(|status| status.sample)),
+        voices_group(
+            speaks,
+            status.and_then(|status| status.sample),
+            &toolcrab_platform::preferred_languages(),
+        ),
     ]
 }
 
@@ -315,7 +323,9 @@ fn model_group(status: Option<&Status>) -> Group {
 /// What the voice model row shows for `status` and whether its buttons work: only while the
 /// service runs and has looked at the files; until then the row says it is checking, with no
 /// mark. The size is in the row's description, so a missing model just says so; a failed
-/// deletion says so with its error in the tooltip.
+/// deletion says why ([`model_block::delete_failed`]).
+///
+/// Decision record: `docs/adr/0140-failures-say-why-in-the-apps-language.md`.
 fn voice_model_view(status: Option<&Status>) -> (ModelView, bool) {
     let runs = status.is_some_and(|status| status.state != State::Unready(Reason::Starting));
     let state = status
@@ -324,7 +334,6 @@ fn voice_model_view(status: Option<&Status>) -> (ModelView, bool) {
     let size = status.map_or(0, |status| status.set.bytes());
     let mut view = model_block::model_view(&state, size, MODEL_DOWNLOAD, MODEL_CANCEL);
     if !runs {
-        // The files may well be there: nothing has looked yet.
         view.text = t!("settings.read_aloud.model_checking");
         view.alert = None;
         view.fraction = None;
@@ -334,25 +343,23 @@ fn voice_model_view(status: Option<&Status>) -> (ModelView, bool) {
         view.text = t!("settings.read_aloud.model_missing");
     }
     if let Some(why) = status.and_then(|status| status.delete_failure.as_ref()) {
-        view.text = t!("settings.read_aloud.delete_failed");
+        view.text = model_block::delete_failed(why.cause);
         view.alert = Some(Tone::Error);
-        view.shortens = true;
-        view.detail = Some(why.detail.clone());
     }
     (view, runs)
 }
 
 /// The helper's line, shown as a failed download is, when it is missing (its path in the
-/// tooltip) or did not start (the error in the tooltip); `None` for another state.
+/// tooltip) or did not start; `None` for another state.
+///
+/// Decision record: `docs/adr/0140-failures-say-why-in-the-apps-language.md`.
 fn helper_view(status: &Status) -> Option<ModelView> {
     let (text, detail) = match &status.state {
         State::Unready(Reason::HelperMissing(path)) => (
             t!("settings.read_aloud.helper_missing"),
-            path.display().to_string(),
+            Some(path.display().to_string()),
         ),
-        State::Unready(Reason::EngineFailed(why)) => {
-            (t!("settings.read_aloud.helper_failed"), why.clone())
-        }
+        State::Unready(Reason::EngineFailed(_)) => (t!("settings.read_aloud.helper_failed"), None),
         _ => return None,
     };
     Some(ModelView {
@@ -360,8 +367,8 @@ fn helper_view(status: &Status) -> Option<ModelView> {
         fraction: None,
         button: None,
         alert: Some(Tone::Error),
-        shortens: true,
-        detail: Some(detail),
+        shortens: false,
+        detail,
     })
 }
 
@@ -388,7 +395,7 @@ fn model_state_row(view: ModelView, runs: bool, cx: &App) -> Div {
 }
 
 /// How fast and, when unclear, in which language the voice reads, and whether other apps play
-/// quieter meanwhile (`duck_rows`).
+/// quieter meanwhile ([`duck_rows`]).
 fn reading_group(settings: &Settings, current: &ReadAloudSettings) -> Group {
     let speed = Control::integers(
         "read_aloud.speed_percent",
@@ -432,17 +439,21 @@ fn reading_group(settings: &Settings, current: &ReadAloudSettings) -> Group {
     duck.into_iter().fold(group, Group::row)
 }
 
-/// One row per language read, by its own name: the voice it is read in, its dropdown as wide
-/// in every row, and a play button at the edge that reads a sample in that voice; the button is
+/// One row per language read, by its own name, and under Portuguese one for whose number words it
+/// takes ([`portuguese_numbers_row`]). A language's row has the voice it is read in, its dropdown
+/// as wide in every row, and a play button at the edge that reads a sample in that voice; the button is
 /// disabled, its tooltip saying why, until the voice model `speaks`. The row of the sample that
 /// sounds (`sampled`) stops it instead.
-fn voices_group(speaks: bool, sampled: Option<Sampled>) -> Group {
+///
+/// `system`: the system's languages, most preferred first.
+fn voices_group(speaks: bool, sampled: Option<Sampled>, system: &[String]) -> Group {
     let group = Group::new().title(Text::Key(key!("settings.read_aloud.voices_group")));
     let every = LANGUAGES
         .iter()
         .map(|&(code, language)| (code, voice_options(language)))
         .collect::<Vec<_>>();
-    let labels = every_label(&every);
+    let numbers = portuguese_options(system);
+    let labels = every_label(every.iter().map(|(_, options)| options).chain([&numbers]));
     let measured: Rc<RefCell<Option<Measured>>> = Rc::default();
     every.into_iter().fold(group, |group, (code, options)| {
         let kind = if speaks {
@@ -450,23 +461,44 @@ fn voices_group(speaks: bool, sampled: Option<Sampled>) -> Group {
         } else {
             "read_aloud_voice"
         };
-        let (labels, measured) = (labels.clone(), measured.clone());
+        let width = {
+            let (labels, measured) = (labels.clone(), measured.clone());
+            move |window: &Window| dropdown_width(&labels, &measured, window)
+        };
+        let voice_width = width.clone();
         let control = Control::custom(kind, move |render, window, cx| {
-            let width = dropdown_width(&labels, &measured, window);
+            let width = voice_width(window);
             voice_row(code, &options, width, speaks, sampled, render, cx).into_any_element()
         });
-        group.row(Row::new(
+        let group = group.row(Row::new(
             Text::SettingLabel(voice_setting(code).name),
             control,
-        ))
+        ));
+        if code != "pt" {
+            return group;
+        }
+        let numbers = numbers.clone();
+        let control = Control::custom(
+            "read_aloud_portuguese_numbers",
+            move |render, window, cx| {
+                portuguese_numbers_row(&numbers, width(window), render, cx).into_any_element()
+            },
+        );
+        group.row(
+            Row::new(Text::SettingLabel(PORTUGUESE_NUMBERS), control).description(Text::Key(key!(
+                "settings.read_aloud.portuguese_numbers_description"
+            ))),
+        )
     })
 }
 
-/// Each label the voice dropdowns of `every` language offer, once.
-fn every_label(every: &[(&str, Vec<(SharedString, SharedString)>)]) -> Rc<[SharedString]> {
+/// Each label the dropdowns of `every` list of options offer, once.
+fn every_label<'a>(
+    every: impl IntoIterator<Item = &'a Vec<(SharedString, SharedString)>>,
+) -> Rc<[SharedString]> {
     every
-        .iter()
-        .flat_map(|(_, options)| options.iter().map(|(_, label)| label.clone()))
+        .into_iter()
+        .flat_map(|options| options.iter().map(|(_, label)| label.clone()))
         .collect::<std::collections::BTreeSet<_>>()
         .into_iter()
         .collect()
@@ -496,7 +528,7 @@ fn dropdown_width(
     width
 }
 
-/// The reading that plays the sample of `code` in the voice `shown` (an id or `AUTO`), if
+/// The reading that plays the sample of `code` in the voice `shown` (an id or [`AUTO`]), if
 /// `sampled` is it.
 fn sample_of_row(sampled: Option<Sampled>, code: &str, shown: &str) -> Option<u64> {
     sampled
@@ -508,7 +540,7 @@ fn sample_of_row(sampled: Option<Sampled>, code: &str, shown: &str) -> Option<u6
 }
 
 /// The voice dropdown of `code` with `options`, `width` points wide, and its sample button
-/// (`sample_button`).
+/// ([`sample_button`]).
 fn voice_row(
     code: &'static str,
     options: &[(SharedString, SharedString)],
@@ -519,35 +551,17 @@ fn voice_row(
     cx: &App,
 ) -> Div {
     let shown = SharedString::from(shown_voice(&read_aloud_settings(cx), code));
-    let label = options
-        .iter()
-        .find(|(value, _)| *value == shown)
-        .map_or_else(|| shown.clone(), |(_, label)| label.clone());
-    let id = |part: &str| (SharedString::from(format!("read-aloud-{part}-{code}")), 0);
-    let menu_options = options.to_vec();
-    let current = shown.clone();
-    let dropdown = Button::new(id("voice"))
-        .accessibility_label(format!("{}: {label}", speech_language_name(code)))
-        .label(label)
-        .dropdown_caret(true)
-        .outline()
-        .with_size(render.size())
-        .w(px(width))
-        .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
-            menu_options.iter().fold(menu, |menu, (value, label)| {
-                let value = value.clone();
-                menu.item(
-                    PopupMenuItem::new(label.clone())
-                        .checked(value == current)
-                        .on_click(move |_, _, cx| {
-                            host::store(voice_setting(code).name, json!(value), cx);
-                        }),
-                )
-            })
-        });
+    let dropdown = dropdown(
+        voice_setting(code).name,
+        speech_language_name(code),
+        options,
+        &shown,
+        width,
+        render,
+    );
     let button = sample_button(code, &shown, speaks, sample_of_row(sampled, code, &shown));
     let command = button.command;
-    let play = Button::new(id("sample"))
+    let play = Button::new((SharedString::from(format!("read-aloud-sample-{code}")), 0))
         .icon(button.icon)
         .outline()
         .accessibility_label(format!(
@@ -558,15 +572,80 @@ fn voice_row(
         .tooltip(toolcrab_ui::tooltip::text(t!(button.tooltip)))
         .with_size(render.size())
         .disabled(button.disabled)
-        .on_click(move |_, _, cx| {
+        .on_first_click(move |_, _, cx| {
             host::dispatch(command.clone(), cx);
         });
+    voice_columns(dropdown, play)
+}
+
+/// A row of the voices group: `dropdown`, then `edge` at the edge.
+fn voice_columns(dropdown: impl IntoElement, edge: impl IntoElement) -> Div {
     h_flex()
         .gap_2()
         .justify_end()
         .items_center()
         .child(dropdown)
-        .child(play)
+        .child(edge)
+}
+
+/// A dropdown `width` points wide, named `name` to a screen reader, with the `options` of
+/// `setting` and the one `shown`; a click on one stores it.
+fn dropdown(
+    setting: &'static str,
+    name: &str,
+    options: &[(SharedString, SharedString)],
+    shown: &SharedString,
+    width: f32,
+    render: &RenderOptions,
+) -> impl IntoElement + use<> {
+    let label = options
+        .iter()
+        .find(|(value, _)| value == shown)
+        .map_or_else(|| shown.clone(), |(_, label)| label.clone());
+    let (options, current) = (options.to_vec(), shown.clone());
+    Button::new((SharedString::from(setting), 0))
+        .accessibility_label(format!("{name}: {label}"))
+        .label(label)
+        .dropdown_caret(true)
+        .outline()
+        .with_size(render.size())
+        .w(px(width))
+        .menu_on_first_click(Anchor::TopRight, move |menu, _, _| {
+            options.iter().fold(menu, |menu, (value, label)| {
+                let value = value.clone();
+                menu.item(
+                    PopupMenuItem::new(label.clone())
+                        .checked(value == current)
+                        .on_first_click(move |_, _, cx| {
+                            host::store(setting, json!(value), cx);
+                        }),
+                )
+            })
+        })
+}
+
+/// The dropdown of whose number words Portuguese is read with, `width` points wide, over the
+/// voice dropdowns' column: a hidden copy of the sample button fills the edge.
+fn portuguese_numbers_row(
+    options: &[(SharedString, SharedString)],
+    width: f32,
+    render: &RenderOptions,
+    cx: &App,
+) -> Div {
+    let dropdown = dropdown(
+        PORTUGUESE_NUMBERS,
+        &setting_label(PORTUGUESE_NUMBERS),
+        options,
+        &SharedString::from(shown_portuguese(&read_aloud_settings(cx))),
+        width,
+        render,
+    );
+    let slot = Button::new("read-aloud-portuguese-numbers-slot")
+        .icon(Lucide::Play)
+        .outline()
+        .with_size(render.size())
+        .disabled(true);
+    voice_columns(dropdown, div().invisible().child(slot))
 }
 
 /// A voice row's sample button: `name` and `tooltip` are translation keys.
@@ -643,6 +722,38 @@ fn voice_options(language: Language) -> Vec<(SharedString, SharedString)> {
     .collect()
 }
 
+/// The choices of whose number words Portuguese is read with: automatic, naming the country it
+/// gives on a system in the languages `system`, then each country.
+fn portuguese_options(system: &[String]) -> Vec<(SharedString, SharedString)> {
+    let country = |portuguese| match portuguese {
+        Portuguese::Brazil => t!("settings.read_aloud.portuguese_brazil"),
+        Portuguese::Portugal => t!("settings.read_aloud.portuguese_portugal"),
+    };
+    let automatic = country(ReadAloudSettings::default().portuguese(system));
+    std::iter::once((
+        SharedString::from(AUTO),
+        SharedString::from(t!(
+            "settings.read_aloud.portuguese_auto",
+            country = automatic
+        )),
+    ))
+    .chain(
+        [Portuguese::Brazil, Portuguese::Portugal].map(|portuguese| {
+            (
+                portuguese_word(portuguese).into(),
+                country(portuguese).into(),
+            )
+        }),
+    )
+    .collect()
+}
+
+/// The word the dropdown of the Portuguese number words shows: the chosen one, [`AUTO`] also for
+/// an unknown word.
+fn shown_portuguese(current: &ReadAloudSettings) -> &'static str {
+    current.chosen_portuguese().map_or(AUTO, portuguese_word)
+}
+
 /// A voice's name in the app's language: its kind, with its number for a female or male one.
 fn voice_label(voice: &TtsVoice) -> String {
     let number = voice.number.unwrap_or(1);
@@ -658,7 +769,7 @@ fn voice_label(voice: &TtsVoice) -> String {
     }
 }
 
-/// The voice the dropdown of `code` shows: the chosen one, `AUTO` also for an unknown word.
+/// The voice the dropdown of `code` shows: the chosen one, [`AUTO`] also for an unknown word.
 fn shown_voice(current: &ReadAloudSettings, code: &str) -> &'static str {
     current.chosen_voice(code).map_or(AUTO, |voice| voice.id)
 }
@@ -673,7 +784,7 @@ fn speed_label(percent: i64) -> String {
     format!("{}×", percent as f64 / 100.0)
 }
 
-/// The language the dropdown shows: the chosen one, `AUTO` also for an unknown code.
+/// The language the dropdown shows: the chosen one, [`AUTO`] also for an unknown code.
 fn shown_language(current: &ReadAloudSettings) -> &'static str {
     current.chosen_language().unwrap_or(AUTO)
 }
@@ -682,10 +793,12 @@ fn shown_language(current: &ReadAloudSettings) -> &'static str {
 mod tests {
     use std::path::PathBuf;
 
+    use toolcrab_core::fault::Fault;
     use toolcrab_fetch::set::{DownloadFailure, FailureCause};
     use toolcrab_tts::models::Q8;
 
-    use crate::service::DeleteFailure;
+    use crate::service::{DeleteFailure, Failure};
+    use crate::tests::click_at;
 
     use super::*;
 
@@ -724,10 +837,14 @@ mod tests {
 
     fn delete_failure() -> DeleteFailure {
         DeleteFailure {
+            cause: FailureCause::Disk,
             kind: std::io::ErrorKind::PermissionDenied,
-            detail: "/m/voice/codec.gguf: permission denied".into(),
         }
     }
+
+    /// The model row after [`delete_failure`].
+    const UNDELETED: &str = "Could not delete the files: the models folder cannot be read or \
+                             written. Check its permissions, then try again.";
 
     /// Each row: its setting, else its custom control's kind.
     fn rows(group: &Group) -> Vec<String> {
@@ -827,7 +944,7 @@ mod tests {
                 ModelState::Downloading { done: 1, total: 2 },
             )),
             Some(unready(
-                Reason::EngineFailed("no pipe".into()),
+                Reason::EngineFailed(Fault::other("no pipe")),
                 ModelState::Ready,
             )),
         ];
@@ -841,15 +958,25 @@ mod tests {
                 group.title,
                 Some(Text::Key("settings.read_aloud.voices_group"))
             );
-            let settings: Vec<String> = group
+            let settings: Vec<&str> = group
                 .rows
                 .iter()
-                .map(|row| row.setting().unwrap().into())
+                .map(|row| row.setting().unwrap())
                 .collect();
-            let names: Vec<String> = LANGUAGES
-                .map(|(code, _)| format!("read_aloud.voice_{code}"))
-                .into();
-            assert_eq!(settings, names);
+            assert_eq!(
+                settings,
+                [
+                    "read_aloud.voice_en",
+                    "read_aloud.voice_de",
+                    "read_aloud.voice_es",
+                    "read_aloud.voice_fr",
+                    "read_aloud.voice_it",
+                    "read_aloud.voice_pt",
+                    "read_aloud.portuguese_numbers",
+                    "read_aloud.voice_ru",
+                    "read_aloud.voice_uk",
+                ]
+            );
             let kinds: Vec<&str> = group
                 .rows
                 .iter()
@@ -858,7 +985,9 @@ mod tests {
                     _ => panic!("a custom row"),
                 })
                 .collect();
-            assert_eq!(kinds, [kind; LANGUAGES.len()], "{status:?}");
+            let mut expected = vec![kind; LANGUAGES.len()];
+            expected.insert(6, "read_aloud_portuguese_numbers");
+            assert_eq!(kinds, expected, "{status:?}");
             let labels: Vec<String> = group.rows.iter().map(|row| row.label.text()).collect();
             assert_eq!(
                 labels,
@@ -869,6 +998,7 @@ mod tests {
                     "Français",
                     "Italiano",
                     "Português",
+                    "Portuguese numbers",
                     "Русский",
                     "Українська"
                 ]
@@ -882,7 +1012,7 @@ mod tests {
             .iter()
             .map(|&(code, language)| (code, voice_options(language)))
             .collect();
-        let labels = every_label(&every);
+        let labels = every_label(every.iter().map(|(_, options)| options));
         for (code, options) in &every {
             for (_, label) in options {
                 assert!(labels.contains(label), "{code}: {label}");
@@ -901,9 +1031,9 @@ mod tests {
             labels.iter().any(|label| label.chars().count() == longest),
             "the longest label of any language counts"
         );
-        assert!(every_label(&[]).is_empty(), "no languages, no labels");
+        assert!(every_label([]).is_empty(), "no languages, no labels");
         assert_eq!(
-            every_label(&every[..1]).len(),
+            every_label([&every[0].1]).len(),
             every[0].1.len(),
             "one language: its own labels, each once"
         );
@@ -953,6 +1083,74 @@ mod tests {
         for word in ["auto", "uk-m4", "nonsense", ""] {
             assert_eq!(shown_voice(&stored(word), "ru"), AUTO, "{word}");
         }
+    }
+
+    #[test]
+    fn the_portuguese_numbers_offer_auto_naming_the_systems_country_then_both() {
+        let labels = |system: &[&str]| -> Vec<(String, String)> {
+            let system: Vec<String> = system.iter().map(|tag| tag.to_string()).collect();
+            portuguese_options(&system)
+                .into_iter()
+                .map(|(word, label)| (word.to_string(), label.to_string()))
+                .collect()
+        };
+        for (system, automatic) in [
+            (&["pt-PT"][..], "Automatic (Portugal)"),
+            (&["pt-AO", "pt-BR"], "Automatic (Portugal)"),
+            (&["pt-BR", "pt-PT"], "Automatic (Brazil)"),
+            (&["en-US", "pt-PT"], "Automatic (Portugal)"),
+            (&["en-US"], "Automatic (Brazil)"),
+            (&[], "Automatic (Brazil)"),
+        ] {
+            let want = [
+                ("auto", automatic),
+                ("brazil", "Brazil"),
+                ("portugal", "Portugal"),
+            ]
+            .map(|(word, label)| (word.to_string(), label.to_string()));
+            assert_eq!(labels(system), want, "{system:?}");
+        }
+        for (stored, shown) in [
+            ("auto", "auto"),
+            ("brazil", "brazil"),
+            ("portugal", "portugal"),
+            ("Portugal", "auto"),
+            ("", "auto"),
+        ] {
+            let settings = ReadAloudSettings {
+                portuguese_numbers: stored.into(),
+                ..ReadAloudSettings::default()
+            };
+            assert_eq!(shown_portuguese(&settings), shown, "{stored:?}");
+        }
+    }
+
+    #[test]
+    fn the_portuguese_numbers_are_offered_exactly_where_the_portuguese_voice_is() {
+        use toolcrab_platform::{Capabilities, Capability, Support};
+        let page = ReadAloudUi {
+            shared: Arc::default(),
+        }
+        .settings_page()
+        .unwrap();
+        let offered = |capabilities: &Capabilities, setting: &str| {
+            page.offered(&Settings::default(), capabilities)
+                .iter()
+                .flat_map(|group| &group.rows)
+                .any(|row| row.setting() == Some(setting))
+        };
+        let none = Capability::ALL
+            .into_iter()
+            .fold(Capabilities::ALL, |all, capability| {
+                all.with(capability, Support::Absent)
+            });
+        for capabilities in [Capabilities::ALL, none] {
+            assert_eq!(
+                offered(&capabilities, PORTUGUESE_NUMBERS),
+                offered(&capabilities, voice_setting("pt").name)
+            );
+        }
+        assert!(offered(&Capabilities::ALL, PORTUGUESE_NUMBERS));
     }
 
     #[test]
@@ -1108,7 +1306,7 @@ mod tests {
                     Reason::DownloadFailed(failure()),
                     ModelState::Failed(failure()),
                 )),
-                "Download failed: no internet connection, or it broke",
+                "Download failed: no internet connection, or it broke. Check the connection, then try again.",
                 Some(("Try again", MODEL_DOWNLOAD)),
                 true,
             ),
@@ -1132,10 +1330,10 @@ mod tests {
             ),
             (
                 Some(unready(
-                    Reason::EngineFailed("no threads".into()),
+                    Reason::EngineFailed(Fault::other("no threads")),
                     ModelState::Failed(failure()),
                 )),
-                "Download failed: no internet connection, or it broke",
+                "Download failed: no internet connection, or it broke. Check the connection, then try again.",
                 Some(("Try again", MODEL_DOWNLOAD)),
                 true,
             ),
@@ -1144,13 +1342,13 @@ mod tests {
                     State::Unready(Reason::NoModel),
                     ModelState::Missing,
                 )),
-                "Could not delete the files",
+                UNDELETED,
                 Some(("Download", MODEL_DOWNLOAD)),
                 true,
             ),
             (
                 Some(undeleted(State::Ready, ModelState::Ready)),
-                "Could not delete the files",
+                UNDELETED,
                 None,
                 true,
             ),
@@ -1171,19 +1369,16 @@ mod tests {
             Reason::DownloadFailed(failure()),
             ModelState::Failed(failure()),
         )));
-        assert_eq!(failed.detail.as_deref(), Some("connection reset"));
+        assert_eq!(failed.detail, None);
         for (state, model) in [
             (State::Unready(Reason::NoModel), ModelState::Missing),
             (State::Ready, ModelState::Ready),
         ] {
             let (view, _) = voice_model_view(Some(&undeleted(state, model)));
             assert_eq!(
-                (view.alert, view.detail.as_deref()),
-                (
-                    Some(Tone::Error),
-                    Some("/m/voice/codec.gguf: permission denied")
-                ),
-                "the error with its path only in the tooltip"
+                (view.alert, view.shortens, view.detail),
+                (Some(Tone::Error), false, None),
+                "whole, and no raw error"
             );
         }
         let (missing, _) = voice_model_view(Some(&unready(Reason::NoModel, ModelState::Missing)));
@@ -1200,24 +1395,22 @@ mod tests {
     }
 
     #[test]
-    fn only_a_missing_or_failed_helper_adds_its_line_with_the_path_or_error_apart() {
+    fn only_a_missing_or_failed_helper_adds_its_line_and_no_raw_error() {
         let path = PathBuf::from("/Applications/Toolcrab.app/Contents/MacOS/toolcrab-tts");
         let missing = unready(Reason::HelperMissing(path.clone()), ModelState::Ready);
         let failed = unready(
-            Reason::EngineFailed("the voice model's holder did not start: no threads".into()),
+            Reason::EngineFailed(Fault::other(
+                "the voice model's holder did not start: no threads",
+            )),
             ModelState::Missing,
         );
         for (status, text, detail) in [
             (
                 &missing,
                 "Not found: install the app again",
-                path.display().to_string(),
+                Some(path.display().to_string()),
             ),
-            (
-                &failed,
-                "Could not start: open the app again",
-                "the voice model's holder did not start: no threads".to_string(),
-            ),
+            (&failed, "Could not start: open the app again", None),
         ] {
             let group = model_group_of(Some(status));
             assert_eq!(
@@ -1232,11 +1425,8 @@ mod tests {
             let view = helper_view(status).unwrap();
             assert_eq!(view.text, text);
             assert_eq!(view.alert, Some(Tone::Error));
-            assert_eq!(view.detail, Some(detail.clone()));
-            assert!(
-                !view.text.contains(&detail),
-                "the detail only in the tooltip"
-            );
+            assert!(!view.shortens, "the text is whole");
+            assert_eq!(view.detail, detail);
         }
         for other in [
             None,
@@ -1255,6 +1445,56 @@ mod tests {
         ] {
             let shown = rows(&model_group_of(other.as_ref()));
             assert!(!shown.contains(&"read_aloud_helper".into()), "{other:?}");
+        }
+    }
+
+    /// The controls of the model's and the helper's rows for this status, each this wide.
+    struct ModelRows(Status, f32);
+
+    impl gpui::Render for ModelRows {
+        fn render(
+            &mut self,
+            window: &mut Window,
+            cx: &mut gpui::Context<Self>,
+        ) -> impl IntoElement {
+            let group = model_group_of(Some(&self.0));
+            let mut list = div().w(px(self.1));
+            for row in &group.rows[..2] {
+                let Control::Custom { draw, .. } = &row.control else {
+                    panic!("a custom row");
+                };
+                list = list.child(draw(&RenderOptions::new(), window, cx));
+            }
+            list
+        }
+    }
+
+    #[gpui::test]
+    fn a_failed_deletion_and_a_missing_helper_are_drawn_whole(cx: &mut gpui::TestAppContext) {
+        use toolcrab_ui::failure_line::{FAILURE_LINE_HEIGHT, failure_height};
+        cx.update(gpui_component::init);
+        let missing = State::Unready(Reason::HelperMissing("/Applications/a".into()));
+        let status = undeleted(missing, ModelState::Ready);
+        let deletion = voice_model_view(Some(&status)).0.text;
+        let helper = helper_view(&status).unwrap().text;
+        for (width, one_line) in [(500.0, true), (120.0, false)] {
+            let status = status.clone();
+            let (_, cx) = cx.add_window_view(|_, _| ModelRows(status, width));
+            cx.run_until_parked();
+            for (id, text) in [
+                ("read-aloud-model", &deletion),
+                ("read-aloud-helper", &helper),
+            ] {
+                let line = cx.debug_bounds(id).unwrap();
+                let measured = cx.update(|_, cx| failure_height(text, line.size.width.into(), cx));
+                assert_eq!(f32::from(line.size.height), measured, "{text} at {width}");
+                assert!(line.right() <= px(width), "{text} at {width}: {line:?}");
+                if id == "read-aloud-helper" {
+                    assert_eq!(measured == FAILURE_LINE_HEIGHT, one_line, "{width}");
+                } else {
+                    assert!(measured > FAILURE_LINE_HEIGHT, "{width}");
+                }
+            }
         }
     }
 
@@ -1381,7 +1621,6 @@ mod tests {
             "settings.read_aloud.model_missing",
             "settings.read_aloud.model_checking",
             "settings.read_aloud.model_delete",
-            "settings.read_aloud.delete_failed",
             "settings.read_aloud.helper",
             "settings.read_aloud.helper_missing",
             "settings.read_aloud.helper_failed",
@@ -1391,6 +1630,9 @@ mod tests {
             "settings.read_aloud.default_language_description",
             "settings.read_aloud.voices_group",
             "settings.read_aloud.voice_auto",
+            "settings.read_aloud.portuguese_auto",
+            "settings.read_aloud.portuguese_brazil",
+            "settings.read_aloud.portuguese_numbers_description",
             "settings.read_aloud.voice_female",
             "settings.read_aloud.voice_male",
             "settings.read_aloud.voice_child",
@@ -1491,7 +1733,8 @@ mod tests {
     #[test]
     fn the_notification_says_the_reason_in_the_apps_language_and_never_the_text() {
         for language in toolcrab_ui::i18n::LANGUAGES {
-            let error = ReadError::Failed("the speech engine stopped: crash".into());
+            let raw = "the speech engine stopped: crash";
+            let error = ReadError::Failed(Failure::EngineStopped(Fault::other(raw)));
             let shown = refusal_notification(language.code, &error);
             assert_eq!(shown.tag.as_ref(), REFUSED_TAG);
             assert_eq!(
@@ -1500,8 +1743,117 @@ mod tests {
                 "{}",
                 language.code
             );
+            assert!(!shown.body.contains("crash"), "{}", shown.body);
             assert!(!shown.title.is_empty() && !shown.title.starts_with("settings."));
         }
+    }
+
+    thread_local! {
+        static LOG: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+    }
+
+    fn logged() -> Vec<String> {
+        LOG.with(|log| log.borrow().clone())
+    }
+
+    /// The row of the English voice; `sampled` once its sample plays.
+    struct VoiceRow {
+        sampled: Option<Sampled>,
+    }
+
+    impl gpui::Render for VoiceRow {
+        fn render(&mut self, _: &mut Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
+            let options =
+                [("auto", "Automatic"), ("one", "One")].map(|(a, b)| (a.into(), b.into()));
+            let render = RenderOptions::new();
+            div().w(px(400.0)).h(px(300.0)).child(voice_row(
+                "en",
+                &options,
+                200.0,
+                true,
+                self.sampled,
+                &render,
+                cx,
+            ))
+        }
+    }
+
+    fn voice_row_window(
+        cx: &mut gpui::TestAppContext,
+    ) -> (Entity<VoiceRow>, &mut gpui::VisualTestContext) {
+        LOG.with(|log| log.borrow_mut().clear());
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            cx.set_global(host::Host {
+                store: |name, value, _| {
+                    LOG.with(|log| log.borrow_mut().push(format!("{name}={value}")));
+                },
+                dispatch: |command, _| {
+                    LOG.with(|log| log.borrow_mut().push(command.name));
+                    true
+                },
+                ..toolcrab_ui::testing::quiet_host()
+            });
+            cx.set_global(toolcrab_ui::testing::TestSettings(Settings::default()));
+        });
+        let (view, window) = cx.add_window_view(|_, _| VoiceRow { sampled: None });
+        window.run_until_parked();
+        (view, window)
+    }
+
+    #[gpui::test]
+    fn a_double_click_on_the_sample_button_plays_it_and_does_not_stop_it(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (view, window) = voice_row_window(cx);
+        let at = gpui::point(px(390.0), px(10.0));
+        click_at(at, 2, window);
+        assert!(logged().is_empty(), "a row begun elsewhere");
+        click_at(at, 1, window);
+        view.update(window, |view, cx| {
+            view.sampled = Some(Sampled {
+                reading: 7,
+                language: Language::En,
+                voice: voice_of("en", AUTO).map(|voice| voice.id),
+            });
+            cx.notify();
+        });
+        window.run_until_parked();
+        for click_count in [2, 3] {
+            click_at(at, click_count, window);
+            assert_eq!(logged(), [PLAY_SAMPLE], "click {click_count}");
+        }
+        click_at(at, 1, window);
+        assert_eq!(logged(), [PLAY_SAMPLE, STOP], "a new click stops it");
+    }
+
+    #[gpui::test]
+    fn a_later_click_of_the_row_that_opened_the_voices_chooses_none(cx: &mut gpui::TestAppContext) {
+        let (_, window) = voice_row_window(cx);
+        let dropdown = gpui::point(px(300.0), px(10.0));
+        let item = gpui::point(px(300.0), px(50.0));
+        click_at(dropdown, 1, window);
+        click_at(item, 2, window);
+        assert!(logged().is_empty(), "{:?}", logged());
+        click_at(dropdown, 1, window);
+        click_at(item, 1, window);
+        let stored = logged();
+        assert_eq!(stored.len(), 1, "{stored:?}");
+        assert!(
+            stored[0].starts_with(voice_setting("en").name),
+            "{stored:?}"
+        );
+    }
+
+    #[gpui::test]
+    fn a_double_click_on_the_voice_leaves_its_list_open(cx: &mut gpui::TestAppContext) {
+        let (_, window) = voice_row_window(cx);
+        for click_count in [1, 2] {
+            click_at(gpui::point(px(300.0), px(10.0)), click_count, window);
+        }
+        assert!(logged().is_empty(), "{:?}", logged());
+        click_at(gpui::point(px(300.0), px(50.0)), 1, window);
+        assert_eq!(logged().len(), 1, "the list was open: {:?}", logged());
     }
 
     /// Read aloud's actions on a selection over `shared`.
@@ -1532,7 +1884,7 @@ mod tests {
             Reason::NoModel,
             Reason::Downloading { done: 1, total: 2 },
             Reason::DownloadFailed(failure()),
-            Reason::EngineFailed("no Metal device".into()),
+            Reason::EngineFailed(Fault::other("no Metal device")),
         ] {
             shared.publish(Some(unready(reason.clone(), ModelState::Missing)));
             assert!(!ready(), "{reason:?}");

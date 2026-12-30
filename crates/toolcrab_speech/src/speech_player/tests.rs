@@ -153,7 +153,6 @@ fn max_step(d: &[f32]) -> f32 {
 fn the_trim_keeps_30_ms_before_and_60_ms_after_the_speech_windows() {
     let d: Vec<f32> = framed().iter().map(|&v| f32::from(v)).collect();
     assert_eq!(speech_bounds(&d, RATE), (11_280, 37_440));
-    // A window at exactly 2 % of the top is silence; one sample above it is speech.
     let mut d = vec![0.0f32; 2_400];
     d[1_200] = 1.0;
     d[100] = 0.02;
@@ -171,7 +170,6 @@ fn the_trim_keeps_30_ms_before_and_60_ms_after_the_speech_windows() {
 
 #[test]
 fn the_trim_drops_a_click_a_long_silence_away_from_the_speech() {
-    // `burst_ms` of tone, `quiet_ms` of silence, 1 s of tone, 0.5 s of silence.
     let unit = |burst_ms: usize, quiet_ms: usize| -> Vec<f32> {
         let n = |ms: usize| ms * RATE as usize / 1_000;
         [
@@ -186,13 +184,11 @@ fn the_trim_drops_a_click_a_long_silence_away_from_the_speech() {
         .collect()
     };
     let speech_at = |burst_ms: usize, quiet_ms: usize| (burst_ms + quiet_ms) * 24 - 720;
-    // A click up to 50 ms before 150 ms of silence or more is dropped.
     for (burst, quiet) in [(10, 150), (50, 150), (50, 1_000), (20, 400)] {
         let (from, to) = speech_bounds(&unit(burst, quiet), RATE);
         assert_eq!(from, speech_at(burst, quiet), "{burst} {quiet}");
         assert_eq!(to, speech_at(burst, quiet) + 720 + 24_000 + 1_440);
     }
-    // Longer speech, or a shorter silence after it (a stop before its vowel), is kept.
     for (burst, quiet) in [(60, 150), (100, 1_000), (50, 140), (10, 40)] {
         assert_eq!(
             speech_bounds(&unit(burst, quiet), RATE).0,
@@ -200,11 +196,9 @@ fn the_trim_drops_a_click_a_long_silence_away_from_the_speech() {
             "{burst} {quiet}"
         );
     }
-    // Two clicks: both dropped.
     let mut two = unit(20, 200);
     two.splice(0..0, unit(20, 200)[..240 * 22].iter().copied());
     assert_eq!(speech_bounds(&two, RATE).0, 2 * 220 * 24 - 720);
-    // At the end too: 1 s of tone at 0.5 s, then a click 20 ms long after `quiet_ms`.
     let tail = |quiet_ms: usize| -> Vec<f32> {
         [
             zeros(12_000),
@@ -222,14 +216,12 @@ fn the_trim_drops_a_click_a_long_silence_away_from_the_speech() {
     assert_eq!(speech_bounds(&tail(150), RATE), (11_280, 37_440));
     let kept = 36_000 + 140 * 24 + 480 + 1_440;
     assert_eq!(speech_bounds(&tail(140), RATE), (11_280, kept));
-    // A click alone is what there is: kept.
     let alone: Vec<f32> = [tone(480, 8_000.0), zeros(12_000)]
         .concat()
         .iter()
         .map(|&v| f32::from(v))
         .collect();
     assert_eq!(speech_bounds(&alone, RATE), (0, 480 + 1_440));
-    // Clicks alone, 20 ms each at `at_ms` in 1 s: kept from the first to the last.
     let clicks = |at_ms: &[usize]| -> Vec<f32> {
         let mut d = vec![0.0f32; 24_000];
         for &at in at_ms {
@@ -257,13 +249,12 @@ fn breath_limit(ms: usize) -> f32 {
     8_000.0 * (share * speech / (speech + breath * (1.0 - share))).sqrt()
 }
 
+/// Decision record: `docs/adr/0098-speech-player-sound.md`.
 #[test]
 fn the_trim_drops_a_quiet_breath_a_long_silence_away_and_the_silence_with_it() {
     let f =
         |parts: &[Vec<i16>]| -> Vec<f32> { parts.concat().iter().map(|&v| f32::from(v)).collect() };
     let n = |ms: usize| ms * RATE as usize / 1_000;
-    // The take that read "…реализации." with a long pause after it: 1.34 s of silence, then a
-    // 340 ms breath.
     let tail = |quiet_ms: usize, breath: Vec<i16>| {
         f(&[
             zeros(12_000),
@@ -279,18 +270,15 @@ fn the_trim_drops_a_quiet_breath_a_long_silence_away_and_the_silence_with_it() {
         speech_bounds(&tail(1_340, quiet(340, 0.5)), RATE),
         (11_280, speech_end)
     );
-    // Its edges: 500 ms long, just under the level, at the gap of a click.
     assert_eq!(
         speech_bounds(&tail(150, quiet(500, 0.97)), RATE),
         (11_280, speech_end)
     );
-    // A breath with a short dip in it is one run.
     let dipped = [quiet(200, 0.5), zeros(n(100)), quiet(130, 0.5)].concat();
     assert_eq!(
         speech_bounds(&tail(1_000, dipped), RATE),
         (11_280, speech_end)
     );
-    // Kept: louder than the level, longer than 500 ms, or too near the speech.
     for (quiet_ms, breath) in [
         (1_340, quiet(340, 1.03)),
         (1_340, quiet(510, 0.5)),
@@ -304,7 +292,6 @@ fn the_trim_drops_a_quiet_breath_a_long_silence_away_and_the_silence_with_it() {
             "{quiet_ms} ms, {len} samples"
         );
     }
-    // At the start too.
     let head = f(&[
         zeros(2_400),
         quiet(240, 0.5),
@@ -317,7 +304,6 @@ fn the_trim_drops_a_quiet_breath_a_long_silence_away_and_the_silence_with_it() {
         speech_bounds(&head, RATE),
         (speech_at - 720, speech_at + 24_000 + 1_440)
     );
-    // A breath alone is what there is: kept.
     let alone = f(&[zeros(2_400), quiet(300, 0.5), zeros(2_400)]);
     assert_eq!(
         speech_bounds(&alone, RATE),
@@ -336,11 +322,10 @@ fn floats(parts: &[Vec<i16>]) -> Vec<f32> {
     parts.concat().iter().map(|&v| f32::from(v)).collect()
 }
 
+/// Decision record: `docs/adr/0098-speech-player-sound.md`.
 #[test]
 fn the_trim_takes_a_drift_below_hearing_for_silence() {
     let n = |ms: usize| ms * RATE as usize / 1_000;
-    // A ru-f3 take of one sentence: 100 ms of silence, then 460 ms of a drift of a
-    // few hertz at 3-6 % of full scale (2 % of the peak is speech by its peak alone), then speech.
     let take = |drift: Vec<i16>| {
         let head = n(100) + drift.len();
         let d = floats(&[
@@ -354,13 +339,10 @@ fn the_trim_takes_a_drift_below_hearing_for_silence() {
     };
     let (bounds, head) = take(wave(n(460), 2.2, 1_500.0));
     assert_eq!(bounds, (head - 720, head + 24_000 + 1_440));
-    // A drift at 5 Hz, a full period, is still below hearing.
     let (bounds, head) = take(wave(n(200), 5.0, 2_000.0));
     assert_eq!(bounds.0, head - 720);
-    // A soft voice at 300 Hz at 3 % of the speech's peak is heard: kept, from its start.
     let (bounds, _) = take(tone(n(460), 240.0));
     assert_eq!(bounds.0, n(100) - 720);
-    // A drift louder than the speech hides none of it.
     let d = floats(&[
         wave(n(500), 2.0, 20_000.0),
         tone(24_000, 4_000.0),
@@ -373,8 +355,6 @@ fn the_trim_takes_a_drift_below_hearing_for_silence() {
 fn a_silence_inside_a_unit_over_the_cap_is_cut_to_it_and_the_marks_follow() {
     let n = |ms: usize| ms * RATE as usize / 1_000;
     let cap = MAX_INNER_SILENCE_MS as usize;
-    // 0.5 s of tone, `quiet_ms` of silence, 0.5 s of tone; a mark at the second tone and one in
-    // the silence 100 ms before it.
     let unit = |quiet_ms: usize| {
         let second = n(500) + n(quiet_ms);
         Unit::new(
@@ -407,12 +387,10 @@ fn a_silence_inside_a_unit_over_the_cap_is_cut_to_it_and_the_marks_follow() {
             "{quiet_ms} ms"
         );
     }
-    // The join is faded: no step, the tones untouched.
     let heard: Vec<f32> = unit(3_100).samples.iter().map(|&v| i16_to_f32(v)).collect();
     let at = n(500) + n(cap / 2);
     assert_eq!(peak(&heard[n(500) + FADE..at + n(cap / 2) - FADE]), 0.0);
     assert!(peak(&heard[..n(500)]) > 0.1 && peak(&heard[at + n(cap / 2)..]) > 0.1);
-    // A drift counts as silence inside too.
     let drifting = Unit::new(
         clip(
             &[
@@ -439,7 +417,6 @@ fn inner_silences_cuts_only_between_speech() {
     let n = |ms: usize| ms * RATE as usize / 1_000;
     assert_eq!(inner_silences(&[], RATE), vec![]);
     assert_eq!(inner_silences(&[0.0; 48_000], RATE), vec![]);
-    // Long silences at either end are the trim's, not cut here.
     let ends = floats(&[zeros(n(2_000)), tone(n(500), 8_000.0), zeros(n(2_000))]);
     assert_eq!(inner_silences(&ends, RATE), vec![]);
     let two = floats(&[
@@ -462,9 +439,7 @@ fn the_played_length_is_the_length_of_the_unit_the_player_makes() {
         vec![],
         zeros(n(500)),
         framed(),
-        // No trim: speech from the first sample to the last.
         tone(n(1_000), 8_000.0),
-        // Long padding and a long silence inside, as the model fills a generous budget.
         [
             zeros(n(1_000)),
             tone(n(500), 8_000.0),
@@ -473,7 +448,6 @@ fn the_played_length_is_the_length_of_the_unit_the_player_makes() {
             zeros(n(1_000)),
         ]
         .concat(),
-        // A silence inside just at the cap and one over it.
         [tone(n(500), 8_000.0), zeros(n(cap)), tone(n(500), 8_000.0)].concat(),
         [
             tone(n(500), 8_000.0),
@@ -506,7 +480,6 @@ fn the_fade_is_8_ms_linear_at_both_ends() {
     );
     assert_eq!((d[999], d[999 - 96], d[999 - 192]), (0.0, 0.5, 1.0));
     assert_eq!(d[192..808], vec![1.0; 616][..]);
-    // Shorter than both fades: the two ramps multiply, the ends are still 0.
     let mut d = vec![1.0f32; 5];
     fade(&mut d, FADE);
     assert_eq!(d[0], 0.0);
@@ -517,7 +490,6 @@ fn the_fade_is_8_ms_linear_at_both_ends() {
 
 #[test]
 fn loudness_meets_the_target_and_the_peak_limit_never_lets_it_clip() {
-    // A quiet tone is lifted to the target RMS.
     let mut d: Vec<f32> = tone(24_000, 1_000.0)
         .iter()
         .map(|&v| i16_to_f32(v))
@@ -528,26 +500,21 @@ fn loudness_meets_the_target_and_the_peak_limit_never_lets_it_clip() {
         "{}",
         rms(&d)
     );
-    // A loud tone is brought down to it.
     let mut d: Vec<f32> = tone(24_000, 30_000.0)
         .iter()
         .map(|&v| i16_to_f32(v))
         .collect();
     level(&mut d);
     assert!((rms(&d) - TARGET_RMS).abs() < TARGET_RMS * 1e-4);
-    // Clicks in silence: the target would need a gain far past full scale; the peak stops at
-    // the limit.
     let mut d = vec![0.0f32; 24_000];
     d[100] = 0.5;
     d[20_000] = -0.25;
     level(&mut d);
     assert_eq!(peak(&d), PEAK_LIMIT);
     assert!(rms(&d) < TARGET_RMS);
-    // Full scale both ways stays inside the limit.
     let mut d = vec![1.0f32, -1.0, 1.0, -1.0];
     level(&mut d);
     assert!(peak(&d) <= PEAK_LIMIT);
-    // Near silence is lifted at most 10 times.
     let mut d: Vec<f32> = tone(24_000, 10.0).iter().map(|&v| i16_to_f32(v)).collect();
     let before = peak(&d);
     level(&mut d);
@@ -597,7 +564,6 @@ fn at_1x_the_unit_plays_as_prepared_then_the_exact_pause() {
         "each one the prepared 16-bit sample"
     );
     assert_eq!(heard[FRAMED_LEN..], vec![0.0; UNIT_PAUSE][..]);
-    // The RMS is over the whole trimmed unit, its kept silence included.
     let speech = &heard[..FRAMED_LEN];
     assert!(
         (rms(speech) - TARGET_RMS).abs() < TARGET_RMS * 1e-3,
@@ -634,7 +600,6 @@ fn a_loud_unit_fades_in_and_out_over_8_ms() {
 
 #[test]
 fn pauses_are_exact_divided_by_the_speed_and_rounded_to_the_nearest_sample() {
-    // A silent unit trims to nothing, so all that plays is its pause.
     let cases = [
         (Pauses::default(), 1.0, UNIT_PAUSE + 13_200),
         (Pauses::default(), 1.5, 4_800 + 8_800),
@@ -808,35 +773,29 @@ fn the_player_tells_when_it_played_all_it_has_and_when_it_sounds_again() {
     let (player, rx) = start(&output, 1.0);
     assert!(waits(&round(&player, &rx)).is_empty(), "no unit yet");
     player.push(clip(&[framed()], &[], false));
-    // The planned pause after a unit is not a wait: all but its last sample.
     output.take(FRAMED_LEN + UNIT_PAUSE - 1);
     assert!(waits(&round(&player, &rx)).is_empty(), "in the pause");
     output.take(1);
     assert_eq!(waits(&until_waiting(&rx, true)), [true]);
     assert!(waits(&round(&player, &rx)).is_empty(), "told once");
-    // Paused, nothing is awaited; resumed with no unit, it waits again.
     player.pause();
     assert_eq!(waits(&until_waiting(&rx, false)), [false]);
     assert!(player.resume().is_ok());
     assert_eq!(waits(&until_waiting(&rx, true)), [true]);
-    // The next unit sounds: its sentence, then the wait is over.
     player.push(clip(&[framed()], &[], false));
     let events = until_waiting(&rx, false);
     assert_eq!(sentences(&events), [(1, 0)]);
     assert_eq!(waits(&events), [false]);
-    // A restart while waiting sounds again with no new sentence.
     output.take(FRAMED_LEN + UNIT_PAUSE);
     until_waiting(&rx, true);
     player.restart_sentence();
     let events = until_waiting(&rx, false);
     assert!(sentences(&events).is_empty(), "{events:?}");
-    // The last unit and the end: no wait after it.
     player.push(clip(&[framed()], &[], true));
     player.end();
     let (_, events) = play_to_end(&output, &rx);
     assert!(waits(&events).is_empty(), "{events:?}");
     assert_eq!(ends(&events), [&PlayEnd::Finished]);
-    // A clear while waiting ends the wait; an empty player does not wait.
     let output = FakeOutput::new(RATE);
     let (player, rx) = start(&output, 1.0);
     player.push(clip(&[framed()], &[], false));
@@ -1011,7 +970,6 @@ fn previous_sentence_goes_to_the_mark_or_to_the_one_before_near_its_start() {
     player.push(two_sentences());
     let unit_len = Unit::new(two_sentences(), RATE).len();
     let prepared = prepared(two_sentences());
-    // Exactly 1 s into sentence 1 is no longer near its start: back to its mark.
     output.take(29_520 + 24_000);
     assert_eq!(player.place(), Some(place((0, 1), 53_520)));
     player.previous_sentence();
@@ -1025,7 +983,6 @@ fn previous_sentence_goes_to_the_mark_or_to_the_one_before_near_its_start() {
     assert_eq!(heard_now[53_520], 0.0, "faded in from the mark");
     let want = prepared[29_520 + 50] * 50.0 / 192.0;
     assert!((heard_now[53_520 + 50] - want).abs() < 1e-7);
-    // One sample short of a second: the one before.
     output.take(23_799);
     assert_eq!(player.place(), Some(place((0, 1), 29_520 + 23_899)));
     player.previous_sentence();
@@ -1040,7 +997,6 @@ fn previous_sentence_goes_to_the_mark_or_to_the_one_before_near_its_start() {
     assert_eq!(player.place(), Some(place((0, 1), 29_520)));
     assert!(player.next_sentence());
     assert_eq!(player.place(), Some(place((1, 0), 0)));
-    // Near the start of a unit's first sentence: the last sentence of the unit before.
     output.take(2_400);
     player.previous_sentence();
     assert_eq!(player.place(), Some(place((0, 1), 29_520)));
@@ -1053,7 +1009,6 @@ fn previous_sentence_goes_to_the_mark_or_to_the_one_before_near_its_start() {
     assert!(player.is_paused(), "jumps keep a pause");
     assert!(!output.running());
     player.resume().unwrap();
-    // Played to the end and waiting: back to the start of the last sentence.
     output.take(unit_len as usize - 29_520 + UNIT_PAUSE);
     let events = assert_waiting(&player, &output, &rx);
     assert_eq!(player.place(), Some(place((1, 1), unit_len)));
@@ -1272,7 +1227,6 @@ fn a_device_error_ends_the_playback_and_a_stop_ends_it_without_an_event() {
 
 #[test]
 fn every_sentence_crossed_is_reported_even_empty_ones_crossed_at_once() {
-    // Sentences 0..=4 start at 0, 0, 29_520, 29_520 and the end: 0, 2 and 4 are empty.
     let output = FakeOutput::new(RATE);
     let (player, rx) = start(&output, 1.0);
     player.push(clip_marks(
@@ -1287,7 +1241,6 @@ fn every_sentence_crossed_is_reported_even_empty_ones_crossed_at_once() {
 
 #[test]
 fn previous_after_a_short_last_sentence_replays_it_once_it_was_heard_to_the_end() {
-    // Sentence 1 is 18_720..26_160: 0.31 s.
     let output = FakeOutput::new(RATE);
     let (player, _rx) = start(&output, 1.0);
     let short = || clip(&[framed()], &[30_000], false);
@@ -1330,7 +1283,6 @@ fn previous_after_a_short_last_sentence_replays_it_once_it_was_heard_to_the_end(
 
 #[test]
 fn the_speed_is_clamped_and_a_non_finite_one_is_ignored() {
-    // A silent unit plays only its 0.30 s pause divided by the speed.
     for (speeds, total) in [
         (&[f32::NAN][..], 3_600),
         (&[f32::INFINITY, f32::NEG_INFINITY][..], 3_600),
@@ -1461,7 +1413,6 @@ fn a_resume_and_a_jump_fade_in_over_8_ms_when_stretched_too() {
 
     let output = FakeOutput::new(RATE);
     let (player, rx) = start(&output, 2.0);
-    // As `two_sentences` with a 2.5 s tone B: heard 1.05 s into it at 2x, back to its mark.
     let long_b = [
         zeros(12_000),
         tone(24_000, 8_000.0),
@@ -1605,7 +1556,6 @@ fn the_player_may_be_dropped_or_stopped_inside_its_end_event() {
         player.push(clip(&[tone(4_800, 8_000.0)], &[], false));
         *slot.lock().unwrap() = Some(player);
         slot.lock().unwrap().as_ref().unwrap().end();
-        // A panic in the callback drops the sender before the `End` is sent.
         let (taken, events) = play_to_end(&output, &rx);
         assert_eq!(taken, 4_800 + UNIT_PAUSE, "stop {stop}");
         assert_eq!(events.last(), Some(&SpeechEvent::End(PlayEnd::Finished)));
@@ -1826,7 +1776,6 @@ fn while_playing_the_feeder_tops_up_the_ring_with_no_wake() {
     let ring = ring_size(RATE);
     let output = FakeOutput::new(RATE);
     let (player, _rx) = start(&output, 1.0);
-    // More speech than the takes below can use: the ring never stays empty for lack of it.
     player.push(clip(&[tone(ring * (TOP_UPS + 2), 8_000.0)], &[], false));
     output.take(1_000);
     let mut seen = 0;

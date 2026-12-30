@@ -1,7 +1,7 @@
-//! The plain parts of naming a Windows app from its executable: the `AppId` of an exe path,
-//! which processes count as an app, the name shown when the exe's version resource has none,
-//! the version resource's keys and the alpha of an icon drawn with a mask. Plain Rust, so it
-//! builds and is tested on every OS; `apps` does the Win32 calls.
+//! The plain parts of naming a Windows app from its executable: the [`AppId`] of an exe path, which
+//! processes count as an app, the name shown when the exe's version resource has none, the version
+//! resource's keys and the alpha of an icon drawn with a mask. Plain Rust, so it builds and is
+//! tested on every OS.
 
 use crate::{AppId, AppIdKind};
 
@@ -56,7 +56,7 @@ pub fn hosted_app(children: &[(u32, Role)]) -> Option<u32> {
         .map(|(pid, _)| *pid)
 }
 
-/// The `AppId` of the exe at `path`: the Win32 form of the path (no `\\?\` prefix, backslashes,
+/// The [`AppId`] of the exe at `path`: the Win32 form of the path (no `\\?\` prefix, backslashes,
 /// no trailing separator) lower-cased, since Windows paths ignore case and one app must give
 /// one id. `None` without a file name.
 pub fn app_id(path: &str) -> Option<AppId> {
@@ -80,8 +80,9 @@ pub fn app_id(path: &str) -> Option<AppId> {
 /// The name an app is shown with: the version resource's description less a trailing `.exe`,
 /// else the exe's file name without its extension (`C:\Program Files\Foo\foo.exe` is `foo`);
 /// `None` when both are empty.
+///
+/// Decision record: `docs/adr/0002-app-identity.md`.
 pub fn display_name(description: Option<&str>, exe: &str) -> Option<String> {
-    // Some descriptions are just the file name (the Store Notepad's is "Notepad.exe").
     let description = description
         .map(|text| strip_exe(text.trim()).trim_end())
         .filter(|text| !text.is_empty());

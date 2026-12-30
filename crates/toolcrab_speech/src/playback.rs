@@ -1,8 +1,9 @@
 //! Plays a recording from its wav file: a feeder thread reads it, resamples it to the output's
 //! rate and fills a ring the output's audio callback drains.
 //!
-//! The position is on the file's timeline in samples at `SAMPLE_RATE`: audio missing from the
-//! file (a recorder gap) is not played, so the position matches `Chunk::start` / `end`.
+//! The position is on the file's timeline in samples at [`SAMPLE_RATE`]: audio missing from the
+//! file (a recorder gap) is not played, so the position matches the start and the end of a
+//! dictation's chunks.
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -50,8 +51,8 @@ impl PlaySignals {
             .take()
     }
 
-    /// Takes an error from the device's stream by its `capture::severity`: only a fatal one
-    /// ends the playback.
+    /// Takes an error from the device's stream by its [`severity`]: only a fatal one ends the
+    /// playback.
     pub fn device_error(&self, error: &cpal::Error) {
         if severity(error.kind()) == Severity::Fatal {
             self.fail(error.to_string());
@@ -62,7 +63,7 @@ impl PlaySignals {
 /// A sink for audio: the system's output device, or a fake.
 pub trait Output: Send {
     /// The rate the output plays at; the ring carries mono samples at this rate and the output
-    /// writes each to all of its `channels`.
+    /// writes each to all of its [`Format::channels`].
     fn format(&self) -> Format;
     /// Starts taking samples from `ring`; an empty ring plays silence. Never blocks.
     fn start(&mut self, ring: Consumer<f32>, signals: Arc<PlaySignals>) -> Result<()>;
@@ -70,7 +71,7 @@ pub trait Output: Send {
     fn stop(&mut self);
 }
 
-/// The ring's size for `RING_MS` at `rate`.
+/// The ring's size for [`RING_MS`] at `rate`.
 pub(crate) fn ring_size(rate: u32) -> usize {
     (rate as usize * RING_MS / 1000).max(1)
 }
@@ -79,7 +80,6 @@ pub(crate) fn ring_size(rate: u32) -> usize {
 pub(crate) fn push_pending(ring: &mut Producer<f32>, pending: &[f32], sent: &mut usize) -> usize {
     let n = ring.slots().min(pending.len() - *sent);
     for &v in &pending[*sent..*sent + n] {
-        // Room for `n` was checked above and only this thread pushes.
         let _ = ring.push(v);
     }
     *sent += n;
@@ -136,12 +136,12 @@ struct Shared {
     stop: AtomicBool,
 }
 
-/// The position of one playback (`Player::position`), readable from any thread.
+/// The position of one playback ([`Player::position`]), readable from any thread.
 #[derive(Clone)]
 pub struct Position(Arc<Shared>);
 
 impl Position {
-    /// The sample of the file playing now, at `SAMPLE_RATE`; `from..=to`.
+    /// The sample of the file playing now, at [`SAMPLE_RATE`]; `from..=to`.
     pub fn sample(&self) -> u32 {
         let played = self.0.signals.played.load(Ordering::Relaxed);
         let at = played * u64::from(SAMPLE_RATE) / u64::from(self.0.rate);
@@ -154,7 +154,7 @@ impl Position {
     }
 }
 
-/// A playback in progress. Dropping it stops it like `stop`.
+/// A playback in progress. Dropping it stops it like [`Player::stop`].
 pub struct Player {
     output: Box<dyn Output>,
     shared: Arc<Shared>,
@@ -162,8 +162,8 @@ pub struct Player {
 }
 
 impl Player {
-    /// Plays the samples `from..` of `wav` (cut to what it holds) through `output`. `on_end`
-    /// runs once on the feeder thread when the playback ends by itself, never after `stop`; it
+    /// Plays the samples `from..` of `wav` (cut to what it holds) through `output`. `on_end` runs
+    /// once on the feeder thread when the playback ends by itself, never after [`Player::stop`]; it
     /// may drop the player.
     pub fn start(
         wav: &Path,

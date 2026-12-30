@@ -1,7 +1,8 @@
-//! Pasting through the RemoteDesktop portal (rules in `remote_desktop`). Jobs run one at a time
-//! on the thread `toolcrab-paste`, on its own connection registered under the app id: a grant
-//! (the portal's dialog, once) and pastes (a session restored with the stored token, Ctrl+V, the
-//! session closed). Sessions stay short, since GNOME shows a sharing indicator while one is open.
+//! Pasting through the RemoteDesktop portal (rules in [`super::remote_desktop`]). Jobs run one at
+//! a time on the thread `toolcrab-paste`, on its own connection registered under the app id: a
+//! grant (the portal's dialog, once) and pastes (a session restored with the stored token, Ctrl+V,
+//! the session closed). Sessions stay short, since GNOME shows a sharing indicator while one is
+//! open.
 //! `TOOLCRAB_DEBUG_PASTE=1` logs each job's steps and the focus checks, never the token.
 
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -12,8 +13,8 @@ use ashpd::desktop::remote_desktop::{DeviceType, KeyState, RemoteDesktop, Select
 use ashpd::desktop::{PersistMode, Session};
 use ashpd::enumflags2::BitFlags;
 
-use super::remote_desktop::{self as rules, Outcome, PasteKeys, TokenStore};
-use crate::{Capability, KeysDone, Permission};
+use super::remote_desktop::{self as rules, JobQueue, Outcome, PasteKeys, TokenStore, Unqueued};
+use crate::{Capability, KeysDone, Permission, Unsupported};
 
 /// The pause between two key events, as a hand would leave.
 const KEY_GAP: Duration = Duration::from_millis(10);
@@ -30,9 +31,15 @@ enum Job {
     },
 }
 
-/// The queue of the paste thread, once started.
-static JOBS: OnceLock<mpsc::Sender<Job>> = OnceLock::new();
-/// Whether a token is stored; read on every redraw.
+/// What the paste thread starts with.
+struct Prepared {
+    app_id: String,
+    on_change: Box<dyn Fn() + Send>,
+}
+
+/// The queue of the paste thread.
+static JOBS: JobQueue<Prepared, Job> = JobQueue::new();
+/// Whether a token is stored.
 static GRANTED: OnceLock<AtomicBool> = OnceLock::new();
 /// Whether a grant is queued or running, so a second click shows no second dialog.
 static GRANTING: AtomicBool = AtomicBool::new(false);
@@ -64,14 +71,17 @@ pub(crate) fn permission() -> Permission {
     rules::permission(offered(), granted().load(Ordering::Relaxed))
 }
 
-/// Starts the paste thread where pasting is offered; `on_change` runs (on that thread) after
-/// the permission changed. Later calls do nothing.
+/// Keeps what the paste thread needs; the first job sent while pasting is offered starts it.
+/// `on_change` runs (on that thread) after the permission changed. Later calls do nothing.
 pub(crate) fn prepare(app_id: &str, on_change: Box<dyn Fn() + Send>) {
-    if !offered() || JOBS.get().is_some() {
-        return;
-    }
-    let (jobs, queued) = mpsc::channel();
-    let app_id = app_id.to_string();
+    JOBS.prepare(Prepared {
+        app_id: app_id.to_string(),
+        on_change,
+    });
+}
+
+fn start(with: Prepared, queued: mpsc::Receiver<Job>) {
+    let Prepared { app_id, on_change } = with;
     let spawned = std::thread::Builder::new()
         .name("toolcrab-paste".into())
         .spawn(move || {
@@ -85,11 +95,8 @@ pub(crate) fn prepare(app_id: &str, on_change: Box<dyn Fn() + Send>) {
                 );
             }
         });
-    match spawned {
-        Ok(_) => {
-            let _ = JOBS.set(jobs);
-        }
-        Err(error) => log::error!("cannot start the paste thread: {error}"),
+    if let Err(error) = spawned {
+        log::error!("cannot start the paste thread: {error}");
     }
 }
 
@@ -115,12 +122,13 @@ pub(crate) fn enter() -> anyhow::Result<()> {
     keys(true, None)
 }
 
-/// `paste`, with `done` told by the paste thread whether the keys went out.
+/// [`paste()`], with `done` told whether the keys went out: by the paste thread, or at once by
+/// this one when the job cannot be queued.
 pub(crate) fn paste_then(done: KeysDone) {
     let _ = keys(false, Some(done));
 }
 
-/// `enter`, with `done` told as `paste_then` tells it.
+/// [`enter()`], with `done` told as [`paste_then`] tells it.
 pub(crate) fn enter_then(done: KeysDone) {
     let _ = keys(true, Some(done));
 }
@@ -132,24 +140,24 @@ fn keys(enter: bool, done: Option<KeysDone>) -> anyhow::Result<()> {
         enter,
         done,
     };
-    let Err(job) = queue(job) else {
+    let Err((job, why)) = queue(job) else {
         return Ok(());
     };
-    let stopped = || anyhow::anyhow!("the paste thread is not running");
+    let error = || match why {
+        Unqueued::Absent => Unsupported("pasting").into(),
+        Unqueued::Stopped => anyhow::anyhow!("the paste thread is not running"),
+    };
     if let Job::Keys {
         done: Some(done), ..
     } = job
     {
-        done(Err(stopped()));
+        done(Err(error()));
     }
-    Err(stopped())
+    Err(error())
 }
 
-fn queue(job: Job) -> Result<(), Job> {
-    match JOBS.get() {
-        Some(jobs) => jobs.send(job).map_err(|unsent| unsent.0),
-        None => Err(job),
-    }
+fn queue(job: Job) -> Result<(), (Job, Unqueued)> {
+    JOBS.send(job, offered(), start)
 }
 
 fn send(job: Job) -> bool {
@@ -158,7 +166,7 @@ fn send(job: Job) -> bool {
 
 /// The process's own windows hold the focus: `_NET_ACTIVE_WINDOW` is a window of this pid; on
 /// native Wayland, where no other client's window can be asked about, one of its windows says
-/// it has the keyboard (`note_window_focus`).
+/// it has the keyboard ([`crate::note_window_focus`]).
 pub(crate) fn this_app_is_active() -> bool {
     if super::window_protocol() != super::session::Protocol::X11 {
         let ours = crate::own_windows::any_focused();
@@ -206,6 +214,8 @@ fn serve(app_id: &str, queued: &mpsc::Receiver<Job>, on_change: &dyn Fn()) {
 /// Runs `job` on `portal` (connected first when `None`, dropped after a failure so the next job
 /// connects again), telling `done` whether the keys of a `Keys` job went out. Whether a token is
 /// held afterwards.
+///
+/// Decision record: `docs/adr/0010-linux-dbus-and-portals.md`.
 async fn run(
     app_id: &str,
     portal: &mut Option<RemoteDesktop>,
@@ -222,7 +232,6 @@ async fn run(
         Job::Grant => None,
         Job::Keys { .. } => match store.token() {
             Some(token) => Some(token),
-            // Without a token the portal would ask; a paste never shows its dialog.
             None => {
                 let why = "sending keys is not allowed at the portal yet";
                 tell(done, Err(anyhow::anyhow!(why)));
@@ -262,12 +271,12 @@ fn unsent(outcome: &Outcome) -> anyhow::Result<()> {
 
 /// A new connection registered under `app_id` with the RemoteDesktop portal on it, checked to
 /// restore keyboard sessions (a portal the bus started for it was not checked before).
+///
+/// Decision record: `docs/adr/0010-linux-dbus-and-portals.md`.
 async fn connect(app_id: &str) -> anyhow::Result<RemoteDesktop> {
     let connection = zbus::Connection::session().await?;
     let app_id = ashpd::AppID::try_from(app_id)
         .map_err(|error| anyhow::anyhow!("bad app id {app_id}: {error}"))?;
-    // Must be the connection's first portal call: the registry refuses a connection that the
-    // portal already knows.
     ashpd::register_host_app_with_connection(connection.clone(), app_id).await?;
     let proxy = RemoteDesktop::with_connection(connection).await?;
     let device_types = proxy
@@ -392,9 +401,9 @@ async fn in_session(
     (outcome, keys)
 }
 
-/// Ctrl+V in the mode the current keyboard mapping allows (`paste_keys_for`), or Enter by its
-/// code. Every key is sent even after a failure, so no key stays held; the first failure is
-/// returned.
+/// Ctrl+V in the mode the current keyboard mapping allows ([`rules::paste_keys_for`]), or Enter
+/// by its code. Every key is sent even after a failure, so no key stays held; the first failure
+/// is returned.
 async fn send_keys(
     proxy: &RemoteDesktop,
     session: &Session<RemoteDesktop>,

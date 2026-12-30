@@ -1,9 +1,8 @@
-//! Copy on select while the clipboard runs: a listener on the app's `SelectionHub`, watching
+//! Copy on select while the clipboard runs: a listener on the app's [`SelectionHub`], watching
 //! while the switch is on, and a thread that takes each finished selection, has the hub read it,
-//! asks `select_copy::decide` and writes the text to the pasteboard; where the text cannot be
-//! read but the app offers its own Copy, the app's `PressEngine` presses that and the app's copy
-//! is kept or undone (`copy_by_menu`), also when it comes late (`await_press`). The selected
-//! text is never logged.
+//! asks [`select_copy::decide`] and writes the text to the pasteboard; where the text cannot be
+//! read but the app offers its own Copy, the app's [`PressEngine`] presses that and the app's copy
+//! is kept or undone, also when it comes late. The selected text is never logged.
 
 use std::hash::{BuildHasher, RandomState};
 #[cfg(test)]
@@ -35,7 +34,8 @@ use super::{
 const FOREIGN_PRESS_WAIT: Duration = Duration::from_millis(100);
 
 /// Copy on select for one run of the clipboard: a reading thread from `start` on, a watch while
-/// `set_watching(true)`. Main thread only; dropping it stops both without waiting for a read.
+/// [`set_watching(true)`](SelectionCopier::set_watching). Main thread only; dropping it stops both
+/// without waiting for a read.
 pub struct SelectionCopier {
     shared: Arc<Shared>,
     listener: Listener,
@@ -48,7 +48,7 @@ struct Ends {
     inbox: Inbox,
     seen: Arc<Mutex<Option<Seen>>>,
     pressed: Arc<Mutex<Option<(Pid, SelectionEnd)>>>,
-    /// Keyed per copier, so `Seen` tells nothing outside this run.
+    /// Keyed per copier, so [`Seen`] tells nothing outside this run.
     hasher: RandomState,
     /// How many ends the reading thread dealt with (read, then copied, skipped or pressed).
     #[cfg(test)]
@@ -75,7 +75,7 @@ impl Ends {
     }
 
     /// Whether `end` in the app `pid` is the gesture that pressed Copy last again: pressed and
-    /// released where it was, within `DRAG_MIN` each.
+    /// released where it was, within [`DRAG_MIN`] each.
     fn again(&self, pid: Pid, end: SelectionEnd) -> bool {
         let near = |a: Option<(f64, f64)>, b: Option<(f64, f64)>| {
             a.zip(b)
@@ -93,9 +93,9 @@ impl Ends {
         }
     }
 
-    /// Whether `read` is another selection than the one judged last, or `end` is one the
-    /// system told (`at: None`): a guessed end (a scrollbar or window drag) reads an old
-    /// selection again, which must not overwrite what was copied since.
+    /// Whether `read` is another selection than the one judged last, or `end` is one the system
+    /// told ([`SelectionEnd::at`] is `None`): a guessed end (a scrollbar or window drag) reads an
+    /// old selection again, which must not overwrite what was copied since.
     fn is_new(&self, end: SelectionEnd, read: &SelectionRead) -> bool {
         end.at.is_none() || lock(&self.seen).as_ref() != Some(&self.seen(read))
     }
@@ -112,11 +112,13 @@ impl Ends {
 }
 
 impl SelectionCopier {
-    /// Listens on `hub` and starts the thread that has it read and writes to `pasteboard` (one
-    /// read at a time), pressing an app's own Copy through `engine`; nothing is watched until
-    /// `set_watching(true)`. A click forgets the selection judged last and the gesture pressed
-    /// last, so selecting the same text again copies it. `shared` is the running service's,
-    /// reading `engine`'s marks. Errs when the hub has no source.
+    /// Listens on `hub` and starts the thread that has it read and writes to `pasteboard` (one read
+    /// at a time), pressing an app's own Copy through `engine`; nothing is watched until
+    /// [`set_watching(true)`](SelectionCopier::set_watching). A click forgets the selection judged
+    /// last and the gesture pressed last, so selecting the same text again copies it. `shared` is
+    /// the running service's, reading `engine`'s marks. Errs when the hub has no source.
+    ///
+    /// Decision record: `docs/adr/0065-pressing-an-apps-copy.md`.
     pub fn start(
         hub: &SelectionHub,
         engine: PressEngine,
@@ -156,7 +158,6 @@ impl SelectionCopier {
                     Ok(None) => continue,
                     Err(Stopped) => break,
                 };
-                // A new gesture: a copy coming after it is told as the user's anyway.
                 awaited = None;
                 let read = waiting.inbox.read(end);
                 if waiting.stopped() {
@@ -204,10 +205,10 @@ impl Drop for SelectionCopier {
     }
 }
 
-/// What the reading thread does with one read: an error is a missing permission. Nothing is
-/// copied before the history has loaded, nor the selection judged last again. Logs the outcome
-/// at debug, with the app and the text's length only. An app's pressed Copy whose copy is still
-/// awaited, if one is. `gestures`: the count `end` got (`Inbox::next`).
+/// What the reading thread does with one read: an error is a missing permission. Nothing is copied
+/// before the history has loaded, nor the selection judged last again. Logs the outcome at debug,
+/// with the app and the text's length only. An app's pressed Copy whose copy is still awaited, if
+/// one is. `gestures`: the count `end` got ([`Inbox::next`]).
 fn handle(
     shared: &Shared,
     pasteboard: &dyn Pasteboard,
@@ -260,13 +261,15 @@ fn handle(
     None
 }
 
-/// Writes `selected` as plain text when `decide` says so and records it, as one own write the
-/// watcher leaves alone: in the history marked `Origin::Selection` with "Copied", or, when it
-/// looks like a password, concealed and out of the history. Nothing is written or recorded
-/// once the copier or the service stopped, nor while another feature's press of an app's Copy
-/// is still awaited after `FOREIGN_PRESS_WAIT`; that skip has no retry of its own, so the
-/// selection is copied only when it is read again. Whether it was judged for good: written, or
-/// skipped for a reason other than the clipboard's state, which may change.
+/// Writes `selected` as plain text when [`select_copy::decide`] says so and records it, as one own
+/// write the watcher leaves alone: in the history marked [`super::Origin::Selection`] with
+/// "Copied", or, when it looks like a password, concealed and out of the history. Nothing is
+/// written or recorded once the copier or the service stopped, nor while another feature's press of
+/// an app's Copy is still awaited after [`FOREIGN_PRESS_WAIT`]; that skip has no retry of its own,
+/// so the selection is copied only when it is read again. Whether it was judged for good: written,
+/// or skipped for a reason other than the clipboard's state, which may change.
+///
+/// Decision record: `docs/adr/0055-clipboard-watching-and-own-writes.md`.
 fn copy(
     shared: &Shared,
     pasteboard: &dyn Pasteboard,
@@ -282,7 +285,6 @@ fn copy(
         thread::sleep(PRESS_POLL);
     }
     let keep_out_of_history = {
-        // Held until the write is remembered, so the watcher cannot take it for a copy.
         let mut own = lock(&shared.own_write);
         if own.press_awaited(shared.now()) {
             log::debug!("copy on select: skipped, another press of an app's Copy is awaited");
@@ -332,7 +334,6 @@ fn copy(
             } => keep_out_of_history,
             Verdict::Skip(skip) => return Ok(skip != Skip::ClipboardNotKept),
         };
-        // Another copy came in meanwhile: it is the user's, never overwritten.
         if pasteboard.change_count() != count || !alive() {
             log::debug!("copy on select: skipped, the clipboard changed or the copier stopped");
             return Ok(false);
@@ -344,9 +345,11 @@ fn copy(
     Ok(true)
 }
 
-/// Records `selected`, now on the clipboard: in the history marked `Origin::Selection` with
-/// "Copied", or, `keep_out_of_history`, only the password notice. Nothing once the copier or
-/// the service stopped.
+/// Records `selected`, now on the clipboard: in the history marked [`super::Origin::Selection`]
+/// with "Copied", or, `keep_out_of_history`, only the password notice. Neither a record nor a
+/// notice once the copier or the service stopped.
+///
+/// Decision record: `docs/adr/0055-clipboard-watching-and-own-writes.md`.
 fn record(
     shared: &Shared,
     store: &Store,
@@ -356,7 +359,7 @@ fn record(
 ) -> Result<()> {
     let alive = || !ends.stopped() && shared.live.load(Ordering::SeqCst);
     if keep_out_of_history {
-        if shared.secret_settings().signal {
+        if alive() && shared.secret_settings().signal {
             lock(&shared.notifier).notice(password_skipped_notice());
         }
         return Ok(());
@@ -391,11 +394,11 @@ fn record(
     Ok(())
 }
 
-/// Has `engine` press the app's own Copy (`offer`) for a selection Toolcrab cannot read, when
-/// the gesture may (`gesture_may_press`), `may_press` allows it and the engine can put what the
-/// clipboard holds back exactly, and no gesture came after `end`'s (counted `gestures`). A copy
-/// within `PRESS_WAIT` is judged at once (`judge_change`); else the press is returned, awaited
-/// until `PRESS_PENDING` (`await_press`). Logs the outcome at debug.
+/// Has `engine` press the app's own Copy (`offer`) for a selection Toolcrab cannot read, when the
+/// gesture may ([`gesture_may_press`]), [`select_copy::may_press`] allows it and the engine can put
+/// what the clipboard holds back exactly, and no gesture came after `end`'s (counted `gestures`). A
+/// copy within [`toolcrab_core::selection::PRESS_WAIT`] is judged at once; else the press is
+/// returned, awaited until [`toolcrab_core::selection::PRESS_PENDING`]. Logs the outcome at debug.
 fn copy_by_menu(
     shared: &Shared,
     pasteboard: &dyn Pasteboard,
@@ -461,8 +464,8 @@ fn copy_by_menu(
     Ok(None)
 }
 
-/// Checks an awaited `press` once: a change is judged (`judge_change`); without one it is
-/// awaited further until its time is up. The press still awaited, if it is.
+/// Checks an awaited `press` once: a change is judged; without one it is awaited further until its
+/// time is up. The press still awaited, if it is.
 fn await_press(
     shared: &Shared,
     pasteboard: &dyn Pasteboard,
@@ -486,11 +489,11 @@ fn await_press(
     }
 }
 
-/// Judges the clipboard change that came while `press` was awaited (`PressEngine::judge`):
-/// plain text `decide` copies is kept and recorded as `record` does (a likely password is
-/// written again concealed, as a selection copy is); text that is the selection judged last
-/// again, or that `decide` skips, is put back, except `Skip::Same`, which is kept and not
-/// recorded.
+/// Judges the clipboard change that came while `press` was awaited ([`PressEngine::judge`]): plain
+/// text [`select_copy::decide`] copies is kept and recorded as [`record`] does (a likely password
+/// is written again concealed, as a selection copy is); text that is the selection judged last
+/// again, or that [`select_copy::decide`] skips, is put back, except [`Skip::Same`], which is kept
+/// and not recorded.
 fn judge_change(
     shared: &Shared,
     pasteboard: &dyn Pasteboard,
@@ -606,11 +609,11 @@ fn judge_change(
     )
 }
 
-/// How `judge_change` records a kept copy.
+/// How [`judge_change`] records a kept copy.
 enum Kept {
     /// The clipboard held the same text: marked as judged, never recorded.
     Same,
-    /// Recorded as `record` does.
+    /// Recorded as [`record`] does.
     Copied { keep_out_of_history: bool },
 }
 
@@ -619,7 +622,7 @@ fn app_name(app: Option<&AppId>) -> String {
 }
 
 impl Shared {
-    /// `Current::kept` for what the clipboard held at `prepared`: Toolcrab wrote it, it holds
+    /// [`Current::kept`] for what the clipboard held at `prepared`: Toolcrab wrote it, it holds
     /// nothing at all, or the history holds its content (none while the service is stopped).
     pub fn kept(&self, prepared: &Prepared) -> bool {
         current(
@@ -633,10 +636,10 @@ impl Shared {
     }
 }
 
-/// The clipboard as `decide` sees it. `empty`: it holds nothing at all (`Pasteboard::is_empty`),
-/// unlike an `Empty` read of content Toolcrab cannot read, which is never overwritten;
-/// `selection`: the selected text's kind (`None` when it is not stored); `ours`: Toolcrab wrote
-/// what it holds, which is never lost.
+/// The clipboard as [`select_copy::decide`] sees it. `empty`: it holds nothing at all
+/// ([`Pasteboard::is_empty`]), unlike a [`PasteboardRead::Empty`] read of content Toolcrab cannot
+/// read, which is never overwritten; `selection`: the selected text's kind (`None` when it is not
+/// stored); `ours`: Toolcrab wrote what it holds, which is never lost.
 fn current(
     read: &PasteboardRead,
     empty: bool,
@@ -677,22 +680,22 @@ mod tests {
     };
     use crate::test_dir;
     use crate::test_support::{FakePasteboard, PATIENCE, excluded, text_from};
-    use std::sync::Condvar;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::{Condvar, LazyLock};
     use std::time::{Duration, Instant};
     use toolcrab_core::notice::{Glance, Notice, Notifier};
     use toolcrab_core::selection::{
         Fetched, MIN_CHARS, OwnWrite, PRESS_PENDING, PRESS_WAIT, RETRIES, SNAPSHOT_CAP,
         WARMING_FOR, read_clipboard,
     };
-    use toolcrab_core::testing::TempDir;
+    use toolcrab_core::testing::{TempDir, fake_token};
     use toolcrab_platform::{
         AppId, CopyFocus, Editability, FakeSelection, PasteboardSnapshot, Pid, RichText,
         SelectionGesture, SelectionSource, SelectionWatch,
     };
 
     const POLL: Duration = Duration::from_millis(5);
-    const TOKEN: &str = "ghp_aBcDeFgHiJkLmNoPqRsTuVwXyZ0123456789";
+    static TOKEN: LazyLock<String> = LazyLock::new(|| fake_token(&["gh", "p_"], 36));
 
     fn end_at(x: f64) -> SelectionEnd {
         SelectionEnd {
@@ -1201,9 +1204,9 @@ mod tests {
     #[test]
     fn a_secret_looking_selection_is_written_concealed_and_never_kept() {
         let rig = Rig::new("select-secret", ON);
-        rig.select(TOKEN, "com.apple.Safari", Editability::ReadOnly);
+        rig.select(&TOKEN, "com.apple.Safari", Editability::ReadOnly);
         rig.end_and_settle();
-        assert_eq!(rig.writes(), [written(TOKEN, true)]);
+        assert_eq!(rig.writes(), [written(&TOKEN, true)]);
         assert!(rig.shared.entries().is_empty());
         assert_eq!(rig.notice_kinds(), [PASSWORD_NOTICE]);
         rig.select("plain words", "com.apple.Safari", Editability::ReadOnly);
@@ -1255,7 +1258,6 @@ mod tests {
     fn what_toolcrab_put_back_after_a_paste_is_replaced_only_while_the_history_keeps_it() {
         let earlier = PasteboardContent::Text("the user's earlier copy".into());
         let never = "com.agilebits.onepassword7";
-        // (name, the earlier copy's app, a foreign concealed copy after the put-back, copied)
         let cases = [
             ("kept", "com.apple.Notes", false, true),
             ("never app", never, false, false),
@@ -1268,7 +1270,6 @@ mod tests {
             rig.pasteboard
                 .copy(text_from("the user's earlier copy", app));
             rig.watcher_saw();
-            // A pasted dictation: its own concealed copy, then the earlier copy put back.
             rig.pasteboard.copy(PasteboardRead::Concealed);
             rig.pasteboard
                 .put_back(&earlier, &RichText::default())
@@ -1388,7 +1389,6 @@ mod tests {
         assert!(wait(|| rig.source.fake.reads().len() == 1));
         assert!(rig.source.fake.end(end_at(2.0)));
         assert!(rig.source.fake.click());
-        // The worker is held in its read, so nothing else takes the end meanwhile.
         let inbox = rig.copier.ends.inbox.clone();
         assert_eq!(inbox.next(Some(Instant::now())).unwrap(), None);
         rig.source.hold(false);
@@ -1460,7 +1460,6 @@ mod tests {
         rig.pasteboard.copy_text("https://example.com/link");
         assert!(wait(|| rig.shared.entries().len() == 2), "the link is kept");
 
-        // A scrollbar, tab or window drag reads the same selection again.
         rig.end_and_settle();
         rig.end_and_settle();
         assert_eq!(rig.writes().len(), 1, "the link is not overwritten");
@@ -1494,7 +1493,6 @@ mod tests {
         rig.end_and_settle();
         rig.pasteboard.copy_text("something else");
         rig.watcher_saw();
-        // The click deselects without a read; the same words are selected again later.
         assert!(rig.source.fake.click());
         rig.end_and_settle();
         assert_eq!(
@@ -1668,7 +1666,6 @@ mod tests {
             assert_eq!(rig.own_last(), None, "rise {rise}, changed {changed}");
             let entries = texts(&rig.shared.entries());
             if changed {
-                // The watcher records what the failed write left, as any change not ours.
                 assert!(wait(|| rig.shared.entries().len() == 1), "rise {rise}");
                 assert_eq!(
                     texts(&rig.shared.entries()),
@@ -1721,6 +1718,49 @@ mod tests {
                 None,
                 "rise {rise}: nothing marked"
             );
+        }
+    }
+
+    #[test]
+    fn a_copy_ending_after_the_stop_posts_no_notice_and_records_nothing() {
+        type Stop = fn(&mut Rig);
+        let stops: [(&str, bool, Stop); 3] = [
+            ("running", true, |_| {}),
+            ("copier-stopped", false, |rig| rig.copier.listener.stop()),
+            ("service-stopped", false, |rig| {
+                rig.shared.live.store(false, Ordering::SeqCst);
+            }),
+        ];
+        for (name, runs, stop) in stops {
+            for (text, keep_out_of_history, kind) in [
+                ("hello world", false, COPIED_NOTICE),
+                (TOKEN.as_str(), true, PASSWORD_NOTICE),
+            ] {
+                let mut rig = Rig::new(&format!("select-late-{name}-{keep_out_of_history}"), ON);
+                let selected = SelectionRead {
+                    text: text.into(),
+                    app: None,
+                    editability: Editability::ReadOnly,
+                    blocks: Vec::new(),
+                };
+                let store = rig.shared.store().unwrap();
+                stop(&mut rig);
+                record(
+                    &rig.shared,
+                    &store,
+                    &rig.copier.ends,
+                    &selected,
+                    keep_out_of_history,
+                )
+                .unwrap();
+                let notices = if runs { vec![kind] } else { vec![] };
+                assert_eq!(rig.notice_kinds(), notices, "{name}: {kind}");
+                assert_eq!(
+                    rig.shared.entries().len(),
+                    usize::from(runs && !keep_out_of_history),
+                    "{name}: {kind}"
+                );
+            }
         }
     }
 
@@ -2174,7 +2214,6 @@ mod tests {
         rig.end_and_settle();
         assert_eq!(rig.shared.entries().len(), 2);
         rig.user_copy("https://example.com/link");
-        // A scrollbar drag presses Copy again over the same selection.
         rig.end_and_settle();
         assert_eq!(
             rig.put_back_now(),
@@ -2182,7 +2221,6 @@ mod tests {
         );
         assert_eq!(rig.shared.entries().len(), 3);
         assert_eq!(rig.notice_kinds().len(), 3, "no notice for the undo");
-        // After a click the same words count as selected anew.
         assert!(rig.source.fake.click());
         rig.end_and_settle();
         assert_eq!(rig.pasteboard.current(), plain_text("chat words"));
@@ -2211,7 +2249,6 @@ mod tests {
         let mut rig = Rig::new("menu-user-after", ON);
         rig.user_copy("the user's copy");
         let board = Board::new(&rig.pasteboard, Gate::default(), None);
-        // The first read is before the press; the user copies right before the second.
         *board.before_reads.lock().unwrap() = vec![None, Some("the user's late copy")];
         rig.copy_through(board);
         let file =
@@ -2235,9 +2272,9 @@ mod tests {
     fn a_likely_password_copied_by_the_app_is_written_again_concealed_and_never_kept() {
         let rig = Rig::new("menu-secret", ON);
         rig.user_copy("the user's copy");
-        rig.offer(in_messages(), Some(plain_text(TOKEN)));
+        rig.offer(in_messages(), Some(plain_text(&TOKEN)));
         rig.end_and_settle();
-        assert_eq!(rig.writes(), [written(TOKEN, true)]);
+        assert_eq!(rig.writes(), [written(&TOKEN, true)]);
         assert_eq!(rig.pasteboard.current(), PasteboardRead::Concealed);
         assert_eq!(rig.shared.entries().len(), 1);
         assert_eq!(rig.notice_kinds(), [COPIED_NOTICE, PASSWORD_NOTICE]);
@@ -2255,7 +2292,6 @@ mod tests {
         };
         use CopyFocus::{EmptyField, Field, Other, Window};
         let none = CopyFocus::None;
-        // (focus, switches, app = Everywhere, copied)
         let cases = [
             (EmptyField, ON, false, true),
             (Other, ON, false, true),
@@ -2452,7 +2488,6 @@ mod tests {
             assert_eq!(rig.shared.entries()[0].origin, None, "{name}");
             assert!(rig.pasteboard.snapshot_writes().is_empty(), "{name}");
         }
-        // Nothing tells it apart: taken for the pressed Copy's, as files undone.
         let rig = Rig::new("menu-user-untold", ON);
         rig.user_copy("the user's copy");
         rig.source.fake.bring_to_front(Some(Pid(42)));
@@ -2509,7 +2544,6 @@ mod tests {
 
     #[test]
     fn a_fetchers_put_back_press_leaves_the_clipboard_and_the_history_as_they_were() {
-        // Copy on select off, as while the quick action is Read aloud.
         let rig = Rig::new("menu-fetch-put-back", SelectSwitches::default());
         rig.user_copy("the user's copy");
         let offered = in_messages();
@@ -2546,7 +2580,6 @@ mod tests {
     #[test]
     fn a_fetch_gated_by_kept_presses_only_over_a_clipboard_the_history_keeps() {
         let never = "com.agilebits.onepassword7";
-        // (name, what the clipboard holds, pressed)
         let cases = [
             ("in the history", None, true),
             (
@@ -2574,7 +2607,6 @@ mod tests {
             };
             let read = match held {
                 Some(read) => {
-                    // Paused: the watcher has not recorded it yet.
                     rig.shared.set_paused(name == "not yet recorded");
                     rig.pasteboard.copy(read.clone());
                     rig.watcher_saw();

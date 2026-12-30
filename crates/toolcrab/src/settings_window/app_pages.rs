@@ -14,6 +14,7 @@ use serde_json::json;
 use toolcrab_core::{Settings, ThemeMode};
 use toolcrab_island::IslandSettings;
 use toolcrab_platform::{Capabilities, Capability};
+use toolcrab_ui::clicks::OnFirstClick;
 use toolcrab_ui::host::read_section;
 use toolcrab_ui::settings_page::{Control, Group, PageSpec, Row, Text, capped};
 use toolcrab_ui::{Lucide, hotkeys, key, t};
@@ -103,11 +104,10 @@ fn themes_folder_row() -> Row {
                         .label(t!("settings.general.themes_folder.show"))
                         .small()
                         .disabled(dir.is_none())
-                        .on_click(move |_, _, _| {
+                        .on_first_click(move |_, _, _| {
                             let Some(dir) = &dir else {
                                 return;
                             };
-                            // The user may have removed it while the app runs.
                             crate::theme::make_dir(dir);
                             if let Err(error) = toolcrab_platform::reveal_in_file_manager(dir) {
                                 log::warn!("{error:#}");
@@ -133,7 +133,7 @@ fn tray_icon_row(url: &'static str) -> Row {
         capped(Button::new("open-tray-icon-settings"), options.layout())
             .label(t!("settings.general.tray_icon.open"))
             .small()
-            .on_click(move |_, _, _| {
+            .on_first_click(move |_, _, _| {
                 if let Err(error) = toolcrab_platform::open_url(url) {
                     log::warn!("{error:#}");
                 }
@@ -156,7 +156,7 @@ fn launch_at_login_row() -> Row {
     .needs(Some(Capability::LaunchAtLogin))
 }
 
-/// Every permission the features that are on need (`permissions::entries`), each with its
+/// Every permission the features that are on need ([`crate::permissions::entries`]), each with its
 /// state or the button that asks for it; one that this OS does not ask for, or that nothing on
 /// needs, is left out. After them the folders that the system refuses the launcher, while there are
 /// any: whether one is allowed is not known without reading it.
@@ -184,7 +184,7 @@ fn permissions_row() -> Row {
                 )
                 .label(permission_button(need, can_request))
                 .small()
-                .on_click(move |_, _, cx| need.request(cx))
+                .on_first_click(move |_, _, cx| need.request(cx))
                 .into_any_element(),
                 _ => div()
                     .text_xs()
@@ -202,7 +202,7 @@ fn permissions_row() -> Row {
                 .debug_selector(|| "permissions-folders-open".into())
                 .label(t!("settings.permissions.open_settings"))
                 .small()
-                .on_click(|_, _, cx| toolcrab_launcher::ui::contract::open_folder_access(cx))
+                .on_first_click(|_, _, cx| toolcrab_launcher::ui::contract::open_folder_access(cx))
                 .into_any_element();
             let name = t!("settings.permissions.folders");
             let why = t!("settings.permissions.folders_why", names = names);
@@ -245,7 +245,7 @@ fn permission_why(need: crate::permissions::Need) -> String {
     match need {
         Need::Accessibility => t!("settings.permissions.accessibility_why"),
         Need::Microphone => t!("settings.permissions.microphone_why"),
-        Need::LaunchAtLogin => crate::login_item::description().text(),
+        Need::LaunchAtLogin => crate::login_item::permission_description().text(),
         Need::Notifications => t!("settings.permissions.notifications_why"),
     }
 }
@@ -262,7 +262,7 @@ fn permission_button(need: crate::permissions::Need, can_request: bool) -> Strin
 }
 
 /// The General page; `tray_icon_settings` is the OS's page for keeping the tray icon visible
-/// (`OsWords::tray_icon_settings`), which adds a row that opens it.
+/// ([`toolcrab_platform::OsWords::tray_icon_settings`]), which adds a row that opens it.
 pub fn general_page(tray_icon_settings: Option<&'static str>) -> PageSpec {
     PageSpec {
         id: "general",
@@ -357,12 +357,10 @@ pub fn island_page() -> PageSpec {
 }
 
 /// The Selection page, right after Clipboard: what happens by itself when text is selected
-/// (`toolcrab_clipboard::ui::contract::selection_groups`, while Read aloud's selection action is
-/// `read_aloud_ready` or not, or Read aloud is not offered here, with its one permission row
-/// while a quick action is chosen or the buttons are on), then the buttons by the selection
-/// (`pill_group`) and, while they are on, the text actions shown as buttons (`pinned_group`).
-/// Every row needs the selection-copy capability, so the page is not listed where the system
-/// cannot read selections.
+/// ([`toolcrab_clipboard::ui::contract::selection_groups`]), then the buttons by the selection
+/// ([`pill_group`]) and, while they are on, the text actions shown as buttons ([`pinned_group`]).
+/// `read_aloud_ready`: whether Read aloud's selection action is ready. Every row needs the
+/// selection-copy capability, so the page is not listed where the system cannot read selections.
 pub fn selection_page(read_aloud_ready: bool) -> PageSpec {
     PageSpec {
         id: toolcrab_clipboard::SELECTION,
@@ -457,6 +455,8 @@ fn pill_group(settings: &Settings) -> Group {
 }
 
 /// The groups of the Island page; `strip`: the closed island is a thin strip on this screen.
+///
+/// Decision record: `docs/adr/0073-tests-on-every-system.md`.
 pub(super) fn island_groups(
     settings: &Settings,
     capabilities: &Capabilities,
@@ -473,7 +473,6 @@ pub(super) fn island_groups(
         .description(Text::Key(key!("settings.island.open_on_hover_description"))),
     );
     if now.open_on_hover {
-        // Only the keys that work here; every one in tests, so golden files agree on all systems.
         let choices = if cfg!(test) {
             toolcrab_island::HOVER_MODIFIER_CHOICES.to_vec()
         } else {
@@ -553,7 +552,6 @@ pub(super) fn island_groups(
                     .needs(crate::features::needs(id))
                 }),
         );
-    // `feature`: the one whose notices the switch lets through (none: any).
     let closed_switch = |name: &'static str,
                          read: fn(&IslandSettings) -> bool,
                          description,
@@ -679,7 +677,8 @@ pub(super) fn points_label(points: i64) -> SharedString {
     t!("settings.island.points", points = points).into()
 }
 
-/// The label of `[island] hover_modifier` word `word` (one of `HOVER_MODIFIER_CHOICES`).
+/// The label of `[island] hover_modifier` word `word` (one of
+/// [`toolcrab_island::HOVER_MODIFIER_CHOICES`]).
 pub(super) fn hover_modifier_label(word: &str) -> String {
     match word {
         "option" => t!("settings.island.hover_modifier.option"),
@@ -691,7 +690,8 @@ pub(super) fn hover_modifier_label(word: &str) -> String {
     }
 }
 
-/// The label of `[island] activities_in` word `word` (one of `ACTIVITIES_IN_CHOICES`).
+/// The label of `[island] activities_in` word `word` (one of
+/// [`toolcrab_island::ACTIVITIES_IN_CHOICES`]).
 fn activities_in_label(word: &str) -> String {
     match word {
         "island" => t!("settings.island.activities_in.island"),

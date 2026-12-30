@@ -1,5 +1,5 @@
 //! The [`AudioSource`] over the PulseAudio protocol, through a [`Server`] (the real one in
-//! `system`, a fake in tests).
+//! [`super::system`], a fake in tests).
 //!
 //! Threading: a subscriber thread reads the server's change events and sends an empty message
 //! for each event that can change the snapshot; when the subscription ends (the server went
@@ -20,12 +20,12 @@ use crate::linux::restart::Backoff;
 use super::balance;
 use super::meter::{Hears, Recorder};
 use super::restore::StateFile;
-use super::server::{self, Call, Recorded, Server, Sink};
+use super::server::{self, Call, Recorded, Server, Sink, Source};
 use super::snapshot::{self, DesktopLookup, Lists};
 use super::tap::{self, Hub};
 use crate::audio::{
-    AudioProcess, AudioSnapshot, AudioSource, AudioWatch, MAX_MERGE, MERGE_WINDOW, OnAudioUpdate,
-    TapError, TapGain, VolumeTap,
+    AudioProcess, AudioSide, AudioSnapshot, AudioSource, AudioWatch, ControlState, MAX_MERGE,
+    MERGE_WINDOW, OnAudioUpdate, TapError, TapGain, VolumeTap, control_of, find_step, output_there,
 };
 use crate::equalizer::EqCurve;
 
@@ -40,7 +40,8 @@ pub fn checked_name(name: &str) -> Result<&str> {
 #[derive(Clone)]
 struct Reader {
     server: Arc<dyn Server>,
-    /// The output device names of the last read, which `set_default_output` accepts.
+    /// The output device names of the last read, which [`AudioSource::set_default_output`]
+    /// accepts.
     known: Arc<Mutex<Vec<String>>>,
     apps: DesktopLookup,
 }
@@ -76,6 +77,23 @@ impl Reader {
         let sinks = self.sinks()?;
         Ok(snapshot::default_sink(&info, &sinks).cloned())
     }
+
+    fn default_input(&self) -> Result<Option<Source>> {
+        let info = self.server.info()?;
+        let sources = self.server.sources()?;
+        Ok(snapshot::default_input(&info, &sources).cloned())
+    }
+}
+
+/// The mute of the default device of `side` from what the server `answered`, as `mute` reads it;
+/// the cause of a failed lookup is logged.
+fn mute_in<D>(
+    side: AudioSide,
+    answered: Result<Option<D>>,
+    mute: impl FnOnce(&D) -> Option<bool>,
+) -> ControlState<bool> {
+    let found = answered.map_err(|error| tap::not_started(find_step(side), &error));
+    control_of(&found, |device| Ok(mute(device)))
 }
 
 /// The audio source over the PulseAudio protocol.
@@ -86,8 +104,8 @@ pub struct PulseAudioSource {
 }
 
 impl PulseAudioSource {
-    /// `state` keeps the streams the taps changed (see `restore`); `apps` names the apps of
-    /// streams without a process.
+    /// `state` keeps the streams the taps changed (see [`super::restore`]); `apps` names the
+    /// apps of streams without a process.
     pub fn new(
         server: Arc<dyn Server>,
         backoff: Backoff,
@@ -110,12 +128,14 @@ impl PulseAudioSource {
         self.taps.clone()
     }
 
-    /// The mute of the default output device; `None` when there is none or it cannot be read.
-    pub fn output_mute(&self) -> Option<bool> {
-        self.reader.default_sink().ok()??.mute
+    /// The mute of the default output device.
+    pub fn output_mute(&self) -> ControlState<bool> {
+        mute_in(AudioSide::Output, self.reader.default_sink(), |sink| {
+            sink.mute
+        })
     }
 
-    /// `crate::headset_call_mode`; `false` when the server does not answer.
+    /// [`crate::headset_call_mode`]; `false` when the server does not answer.
     pub fn headset_call_mode(&self) -> bool {
         self.reader
             .server
@@ -123,11 +143,31 @@ impl PulseAudioSource {
             .is_ok_and(|info| snapshot::headset_call_mode(&info))
     }
 
-    /// The mute of the default input device; `None` when there is none (a monitor is none).
-    pub fn input_mute(&self) -> Option<bool> {
-        let lists = self.reader.lists().ok()?;
-        snapshot::default_input(&lists.info, &lists.sources)?.mute
+    /// The mute of the default input device; a monitor is no input device.
+    pub fn input_mute(&self) -> ControlState<bool> {
+        mute_in(AudioSide::Input, self.reader.default_input(), |source| {
+            source.mute
+        })
     }
+
+    /// Records the default device of `side` for its level.
+    fn record_level(&self, side: crate::AudioSide) -> Result<LevelTap> {
+        if side == crate::AudioSide::Output {
+            output_there(self.reader.default_sink())?;
+        }
+        let recording = self.reader.server.record(Recorded::Default(side))?;
+        let meter = Arc::new(crate::TapMeter::new(1.0));
+        let recorder = level_thread(Recorder::start(recording, meter.clone(), Hears::AsIs))?;
+        Ok(LevelTap {
+            meter,
+            _recorder: recorder,
+        })
+    }
+}
+
+/// What starting the thread of a level gave, with the step it failed in.
+pub(super) fn level_thread<T>(started: std::io::Result<T>) -> Result<T> {
+    started.context("cannot start the thread of the level")
 }
 
 impl AudioSource for PulseAudioSource {
@@ -213,11 +253,11 @@ impl AudioSource for PulseAudioSource {
         })
     }
 
+    /// Decision record: `docs/adr/0008-linux-audio-streams.md`.
     fn set_volume(&self, side: crate::AudioSide, volume: f32) -> Result<()> {
         if volume.is_nan() {
             bail!("the volume is not a number");
         }
-        // Linear in the raw volume, as the snapshot reads it and the system mixers show it.
         let raw =
             (f64::from(volume.clamp(0.0, 1.0)) * f64::from(server::VOLUME_NORM)).round() as u32;
         let lists = self.reader.lists()?;
@@ -257,25 +297,13 @@ impl AudioSource for PulseAudioSource {
     }
 
     fn start_level(&self, side: crate::AudioSide) -> Result<Box<dyn VolumeTap>, TapError> {
-        let refused = || match side {
-            crate::AudioSide::Output => TapError::NoOutputDevice,
-            crate::AudioSide::Input => TapError::Failed {
-                step: "record the microphone",
-                status: 0,
-            },
+        let step = match side {
+            crate::AudioSide::Output => "read the output level",
+            crate::AudioSide::Input => "record the microphone",
         };
-        let recording = self
-            .reader
-            .server
-            .record(Recorded::Default(side))
-            .map_err(|_| refused())?;
-        let meter = Arc::new(crate::TapMeter::new(1.0));
-        let recorder =
-            Recorder::start(recording, meter.clone(), Hears::AsIs).ok_or_else(refused)?;
-        Ok(Box::new(LevelTap {
-            meter,
-            _recorder: recorder,
-        }))
+        self.record_level(side)
+            .map(|tap| Box::new(tap) as Box<dyn VolumeTap>)
+            .map_err(|error| tap::not_started(step, &error))
     }
 
     fn output_balance(&self) -> Result<Option<f32>> {
@@ -363,6 +391,7 @@ impl Drop for ServerWatch {
     }
 }
 
+/// Decision record: `docs/adr/0008-linux-audio-streams.md`.
 fn subscribe_loop(
     server: &dyn Server,
     notify: &Sender<()>,
@@ -384,13 +413,11 @@ fn subscribe_loop(
                 }
                 *stop = Some(subscription.stop);
             }
-            // Changes between the last read and this subscription would be missed otherwise.
             taps.wake();
             if notify.send(()).is_err() {
                 return;
             }
             for facility in subscription.events {
-                // A change can be a move off a tap's output (a new default, another mixer).
                 if facility == Facility::SinkInput {
                     taps.wake();
                 }
@@ -439,14 +466,14 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
-    use crate::Transport;
     use crate::linux::audio::meter::Recording;
     use crate::linux::audio::restore::tests::MemoryFile;
     use crate::linux::audio::server::tests::{
         HEADPHONES_SINK as HEADPHONES, SPEAKERS, pipewire_sinks, props, sink_info, source_info,
         stream_info,
     };
-    use crate::linux::audio::server::{ServerInfo, Source, Stream, Subscription};
+    use crate::linux::audio::server::{ServerInfo, Stream, Subscription};
+    use crate::{Transport, VolumesBack};
 
     fn info_with(default_sink: &str, default_source: &str) -> ServerInfo {
         ServerInfo {
@@ -782,11 +809,68 @@ mod tests {
         fake.fail("info", "Connection refused");
         let source = source(&fake);
         assert!(source.output_balance().is_err());
-        assert_eq!(source.output_mute(), None);
-        assert_eq!(source.input_mute(), None);
         fake.fail("streams", "Connection reset by peer");
         assert!(source.processes().is_err());
         assert!(fake.setters().is_empty());
+    }
+
+    #[test]
+    fn a_mute_that_cannot_be_looked_up_is_not_an_absent_one() {
+        let failed = |side| {
+            ControlState::Failed(TapError::Failed {
+                step: find_step(side),
+                status: 0,
+            })
+        };
+        for (read, output_fails, input_fails) in [
+            ("info", true, true),
+            ("sinks", true, false),
+            ("sources", false, true),
+            ("streams", false, false),
+        ] {
+            let fake = FakeServer::standard();
+            fake.fail(read, "Connection refused");
+            let source = source(&fake);
+            let told = |side, fails: bool| match fails {
+                true => failed(side),
+                false => ControlState::Present(false),
+            };
+            let output = told(AudioSide::Output, output_fails);
+            let input = told(AudioSide::Input, input_fails);
+            assert_eq!(source.output_mute(), output, "{read}");
+            assert_eq!(source.input_mute(), input, "{read}");
+        }
+    }
+
+    #[test]
+    fn a_mute_keeps_the_systems_code_and_is_absent_only_when_the_server_said_so() {
+        const REFUSED: i32 = 111;
+        for side in [AudioSide::Output, AudioSide::Input] {
+            let told = |answered| mute_in(side, answered, |mute: &Option<bool>| *mute);
+            assert_eq!(told(Ok(Some(Some(true)))), ControlState::Present(true));
+            assert_eq!(told(Ok(Some(Some(false)))), ControlState::Present(false));
+            assert_eq!(told(Ok(Some(None))), ControlState::Absent, "no control");
+            assert_eq!(told(Ok(None)), ControlState::Absent, "no device");
+            let refused = std::io::Error::from_raw_os_error(REFUSED);
+            for (error, status) in [
+                (anyhow::Error::from(refused).context("no server"), REFUSED),
+                (anyhow::anyhow!("no answer"), 0),
+            ] {
+                let step = find_step(side);
+                let failed = ControlState::Failed(TapError::Failed { step, status });
+                assert_eq!(told(Err(error)), failed);
+            }
+        }
+    }
+
+    #[test]
+    fn without_a_default_device_there_is_no_mute() {
+        let fake = FakeServer::standard();
+        fake.answer("sinks", Answer::Sinks(Vec::new()));
+        fake.answer("sources", Answer::Sources(Vec::new()));
+        let source = source(&fake);
+        assert_eq!(source.output_mute(), ControlState::Absent);
+        assert_eq!(source.input_mute(), ControlState::Absent);
     }
 
     #[test]
@@ -962,8 +1046,65 @@ mod tests {
         assert!(lock(&fake.feeds).contains_key(&DEFAULT_OUTPUT_FEED));
         drop(speakers);
         assert!(lock(&fake.feeds).is_empty());
+    }
+
+    #[test]
+    fn a_level_has_no_output_device_only_when_the_server_answers_with_none() {
+        let sink = pipewire_sinks().remove(0);
+        let name = sink.name.clone();
+        let told = |answered: Result<Option<Sink>>| {
+            output_there(answered)
+                .map(|sink| sink.name)
+                .map_err(|error| tap::not_started("read the output level", &error))
+        };
+        assert_eq!(told(Ok(Some(sink))), Ok(name));
+        assert_eq!(told(Ok(None)), Err(TapError::NoOutputDevice));
+        let refused = std::io::Error::from_raw_os_error(111);
+        for (error, status) in [
+            (anyhow::anyhow!("no answer"), 0),
+            (anyhow::Error::from(refused).context("cannot connect"), 111),
+        ] {
+            let step = "read the output level";
+            assert_eq!(told(Err(error)), Err(TapError::Failed { step, status }));
+        }
+    }
+
+    #[test]
+    fn a_level_without_a_thread_fails_with_the_systems_error() {
+        let step = "read the output level";
+        let told = |started| level_thread(started).map_err(|error| tap::not_started(step, &error));
+        assert_eq!(told(Ok(7)), Ok(7));
+        for (error, status) in [
+            (std::io::Error::from_raw_os_error(11), 11),
+            (std::io::Error::from_raw_os_error(12), 12),
+            (std::io::ErrorKind::WouldBlock.into(), 0),
+        ] {
+            assert_eq!(told(Err(error)), Err(TapError::Failed { step, status }));
+        }
+    }
+
+    #[test]
+    fn a_level_that_cannot_reach_the_server_fails_and_starts_once_it_answers() {
+        use crate::AudioSide::{Input, Output};
+        let failed = |step| Some(TapError::Failed { step, status: 0 });
+        let fake = FakeServer::standard();
+        let source = source(&fake);
+        for read in ["info", "sinks"] {
+            let answer = lock(&fake.answers)[read].clone();
+            fake.fail(read, "Connection refused");
+            let error = source.start_level(Output).err();
+            assert_eq!(error, failed("read the output level"), "{read}");
+            lock(&fake.answers).insert(read.into(), answer);
+            assert!(source.start_level(Output).is_ok(), "{read}");
+        }
         fake.record_fails.store(true, Ordering::SeqCst);
-        assert!(source.start_level(crate::AudioSide::Input).is_err());
+        let error = source.start_level(Output).err();
+        assert_eq!(error, failed("read the output level"));
+        let error = source.start_level(Input).err();
+        assert_eq!(error, failed("record the microphone"));
+        fake.answer("sinks", Answer::Sinks(Vec::new()));
+        let error = source.start_level(Output).err();
+        assert_eq!(error, Some(TapError::NoOutputDevice));
     }
 
     #[test]
@@ -981,8 +1122,8 @@ mod tests {
                 "set-source-mute mic 1"
             ]
         );
-        assert_eq!(source.output_mute(), Some(false));
-        assert_eq!(source.input_mute(), Some(false));
+        assert_eq!(source.output_mute(), ControlState::Present(false));
+        assert_eq!(source.input_mute(), ControlState::Present(false));
     }
 
     #[test]
@@ -994,7 +1135,7 @@ mod tests {
         );
         let source = source(&fake);
         assert!(source.set_input_mute(true).is_err());
-        assert_eq!(source.input_mute(), None);
+        assert_eq!(source.input_mute(), ControlState::Absent);
         assert!(fake.setters().is_empty());
     }
 
@@ -1234,7 +1375,6 @@ mod tests {
         streams[0] = on(80, 53, 42, FL_FR, &volumes(&set[0]));
         streams[1].channels[0].volume = volume;
         fake.answer("streams", Answer::Streams(streams));
-        // Counted after the new answer: each of these reads sees it.
         let reads = || fake.reads_on("streams", "toolcrab-audio-tap");
         let before = reads();
         assert!(fake.send(Facility::SinkInput));
@@ -1366,7 +1506,6 @@ mod tests {
         wait_for(|| !lock(&fake.feeds).contains_key(&81));
         drop(tap);
         let given = fake.setters().len();
-        // The app's next stream, of another process, starts where the server kept 81.
         fake.answer(
             "streams",
             Answer::Streams(vec![
@@ -1510,18 +1649,39 @@ mod tests {
                 TapError::NoOutputDevice
             );
         }
-        fake.fail("streams", "Connection refused");
-        assert_eq!(
-            error(source.start_tap(
-                &[crate::Pid(42)],
-                TapGain::centred(0.5),
-                EqCurve::flat(),
-                SPEAKERS
-            )),
-            TapError::ProcessesGone
-        );
+        fake.answer("streams", Answer::Streams(Vec::new()));
+        let gone = Some(TapError::ProcessesGone);
+        assert_eq!(source.start_meter(&[crate::Pid(42)]).err(), gone);
         assert!(fake.setters().is_empty());
         assert!(lock(&fake.feeds).is_empty());
+    }
+
+    #[test]
+    fn a_tap_that_cannot_read_the_server_fails_and_starts_once_it_answers() {
+        for read in ["streams", "info", "sinks"] {
+            let fake = tap_fake();
+            let source = source(&fake);
+            let start = || {
+                source.start_tap(
+                    &[crate::Pid(42)],
+                    TapGain::centred(0.5),
+                    EqCurve::flat(),
+                    SPEAKERS,
+                )
+            };
+            let failed = TapError::Failed {
+                step: "read the app's streams",
+                status: 0,
+            };
+            let answer = lock(&fake.answers)[read].clone();
+            fake.fail(read, "Connection refused");
+            assert_eq!(start().err(), Some(failed.clone()), "{read}");
+            let meter = source.start_meter(&[crate::Pid(42)]).err();
+            assert_eq!(meter, (read == "streams").then_some(failed), "{read}");
+            assert!(fake.setters().is_empty(), "{read}");
+            lock(&fake.answers).insert(read.into(), answer);
+            assert!(start().is_ok(), "{read}");
+        }
     }
 
     #[test]
@@ -1832,6 +1992,124 @@ mod tests {
         );
     }
 
+    fn moves(calls: &[String]) -> Vec<String> {
+        let mut moves = changes(calls);
+        moves.retain(|call| call.starts_with("move-"));
+        moves
+    }
+
+    /// The moves of the two streams of pid 42 to `sink`.
+    fn both_to(sink: &str) -> [String; 2] {
+        [80, 81].map(|index| format!("move-sink-input {index} {sink}"))
+    }
+
+    /// Where the streams of pid 42, on the speakers, go when a tap towards the headphones ends:
+    /// the default was `first` when it started and is `last` (none: not readable) at its end.
+    fn moves_at_the_end(first: &str, last: Option<&str>) -> Vec<String> {
+        let fake = tap_fake();
+        fake.answer("info", Answer::Info(info_with(first, "mic")));
+        let file = MemoryFile::default();
+        let source = source_with(&fake, file.clone());
+        let level = TapGain::centred(1.0);
+        let tap = source
+            .start_tap(&[crate::Pid(42)], level, EqCurve::flat(), HEADPHONES)
+            .unwrap();
+        assert_eq!(moves(&fake.calls()), both_to(HEADPHONES));
+        fake.answer("streams", Answer::Streams(tap_streams_on(61)));
+        match last {
+            Some(last) => fake.answer("info", Answer::Info(info_with(last, "mic"))),
+            None => fake.fail("info", "Timeout"),
+        }
+        let before = fake.calls().len();
+        drop(tap);
+        assert_eq!(file.read(), None, "given back");
+        moves(&fake.calls()[before..])
+    }
+
+    #[test]
+    fn a_routed_app_goes_back_to_the_default_device_of_now() {
+        assert_eq!(
+            moves_at_the_end(SPEAKERS, Some(HEADPHONES)),
+            both_to(HEADPHONES)
+        );
+        assert_eq!(
+            moves_at_the_end(SPEAKERS, Some(SPEAKERS)),
+            both_to(SPEAKERS)
+        );
+    }
+
+    #[test]
+    fn a_routed_app_goes_back_to_its_noted_device_without_a_default_to_go_to() {
+        for last in [None, Some("gone"), Some("--server=evil")] {
+            assert_eq!(
+                moves_at_the_end(SPEAKERS, last),
+                both_to(SPEAKERS),
+                "{last:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_routed_app_that_was_not_on_the_default_device_goes_back_to_its_own() {
+        for last in [HEADPHONES, SPEAKERS] {
+            assert_eq!(
+                moves_at_the_end(HEADPHONES, Some(last)),
+                both_to(SPEAKERS),
+                "{last}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_app_routed_to_the_old_default_device_goes_back_to_the_default_of_now() {
+        let fake = tap_fake();
+        let source = source(&fake);
+        let start = |output| {
+            let level = TapGain::centred(1.0);
+            source
+                .start_tap(&[crate::Pid(42)], level, EqCurve::flat(), output)
+                .unwrap()
+        };
+        let first = start(HEADPHONES);
+        fake.answer("streams", Answer::Streams(tap_streams_on(61)));
+        fake.answer("info", Answer::Info(info_with(HEADPHONES, "mic")));
+        let second = start(SPEAKERS);
+        drop(first);
+        fake.answer("streams", tap_streams());
+        let before = fake.calls().len();
+        drop(second);
+        assert_eq!(moves(&fake.calls()[before..]), both_to(HEADPHONES));
+    }
+
+    #[test]
+    fn a_crashed_route_goes_back_to_the_default_device_of_now_when_its_home_was_the_default() {
+        for (noted, back) in [
+            (r#","home_was_default":true"#, HEADPHONES),
+            (r#","home_was_default":false"#, SPEAKERS),
+            (r#","home_was_default":"yes""#, SPEAKERS),
+            ("", SPEAKERS),
+        ] {
+            let fake = tap_fake();
+            fake.answer("info", Answer::Info(info_with(HEADPHONES, "mic")));
+            fake.answer("streams", Answer::Streams(tap_streams_on(61)));
+            let file = MemoryFile::default();
+            *lock(&file.text) = Some(format!(
+                r#"{{"server":"pw|1:2","streams":[
+                    {{"index":80,"pid":42,"volumes":[1000,2000],"sink":"{SPEAKERS}"{noted}}}]}}"#
+            ));
+            source_with(&fake, file.clone()).hub().recover();
+            assert_eq!(
+                changes(&fake.calls()),
+                [
+                    format!("move-sink-input 80 {back}"),
+                    "set-sink-input-volume 80 1000 2000".into(),
+                ],
+                "{noted:?}"
+            );
+            assert_eq!(file.read(), None);
+        }
+    }
+
     #[test]
     fn a_failed_give_back_stays_listed_and_is_retried_at_the_next_start() {
         let fake = tap_fake();
@@ -1897,12 +2175,113 @@ mod tests {
         let fake = tap_fake();
         let file = crashed("pw|1:2");
         let hub = crate::linux::audio::tap::Hub::new(fake.clone(), Box::new(file.clone()));
-        hub.recover_unless(|| true);
+        assert_eq!(
+            hub.recover_unless(|| true).unwrap(),
+            VolumesBack::NothingLeft
+        );
         assert!(fake.setters().is_empty());
         assert!(file.read().is_some(), "kept for the hub that has it");
-        hub.recover_unless(|| false);
+        assert_eq!(
+            hub.recover_unless(|| false).unwrap(),
+            VolumesBack::Except(vec!["process 99".into()]),
+            "its stream is another process's now"
+        );
         assert_eq!(fake.setters(), ["set-sink-input-volume 80 1000 2000"]);
         assert_eq!(file.read(), None);
+    }
+
+    /// What [`Hub::recover_all`] tells for the list `text` and the streams of `fake`, with
+    /// `meanwhile` run in its pause, and whether the list is still there.
+    fn recovered(
+        fake: &Arc<FakeServer>,
+        text: &str,
+        meanwhile: impl FnOnce(),
+    ) -> (Result<VolumesBack>, bool) {
+        let file = MemoryFile::default();
+        *lock(&file.text) = Some(text.into());
+        let hub = Hub::new(fake.clone(), Box::new(file.clone()));
+        let back = hub.recover_all(
+            || false,
+            |time| {
+                meanwhile();
+                std::thread::sleep(time);
+            },
+        );
+        (back, file.read().is_some())
+    }
+
+    const LOWERED: &str = r#"{"server":"pw|1:2","streams":[
+        {"index":80,"pid":42,"volumes":[65536,65536],"keys":["media.role=music","Player"],
+         "lowered":[30000,30000]}]}"#;
+
+    #[test]
+    fn a_recovery_names_the_apps_that_wait_for_their_volume() {
+        let except = |name: &str| VolumesBack::Except(vec![name.into()]);
+        let set = LOWERED.replace("[30000,30000]", "[]");
+        let other = |text: &str| text.replace("pw|1:2", "pw|9:9");
+        let role_only = LOWERED.replace(r#","Player""#, "");
+        let unnamed = set.replace(r#""media.role=music","Player""#, "");
+        for (text, closed, back, stays) in [
+            (LOWERED.to_string(), false, VolumesBack::All, false),
+            (set.clone(), false, VolumesBack::All, false),
+            (LOWERED.to_string(), true, except("Player"), true),
+            (set.clone(), true, except("Player"), false),
+            (other(LOWERED), true, except("Player"), true),
+            (other(&set), true, except("Player"), false),
+            (role_only, true, except("an app that plays music"), true),
+            (unnamed, true, except("process 42"), false),
+            (
+                LOWERED.replace("65536,65536", "30000,30000"),
+                true,
+                VolumesBack::All,
+                false,
+            ),
+        ] {
+            let fake = tap_fake();
+            if closed {
+                fake.answer("streams", Answer::Streams(Vec::new()));
+            }
+            let (told, left) = recovered(&fake, &text, || ());
+            assert_eq!((told.unwrap(), left), (back, stays), "{closed} {text}");
+        }
+        assert_eq!(
+            recovered(&tap_fake(), "{not json", || ()).0.unwrap(),
+            VolumesBack::NothingLeft
+        );
+    }
+
+    #[test]
+    fn a_recovery_looks_again_before_it_names_an_app() {
+        let open = |volume| {
+            let mut stream = player(on(95, 53, 7, FL_FR, &[volume; 2]));
+            let role = ("media.role".to_owned(), "music".to_owned());
+            stream.properties.extend([role]);
+            Answer::Streams(vec![stream])
+        };
+        let own = tap_fake();
+        own.answer("streams", open(50000));
+        let (told, left) = recovered(&own, LOWERED, || ());
+        assert_eq!((told.unwrap(), left), (VolumesBack::All, false));
+        assert!(own.setters().is_empty(), "it plays at its own volume");
+
+        let late = tap_fake();
+        late.answer("streams", open(50000));
+        let restored = late.clone();
+        let (told, left) = recovered(&late, LOWERED, || restored.answer("streams", open(30000)));
+        assert_eq!((told.unwrap(), left), (VolumesBack::All, false));
+        assert_eq!(late.setters(), ["set-sink-input-volume 95 65536 65536"]);
+
+        let refused = tap_fake();
+        refused.fail("set-sink-input-volume 80 65536 65536", "Timeout");
+        let (told, left) = recovered(&refused, LOWERED, || ());
+        let waits = VolumesBack::Except(vec!["Player".into()]);
+        assert_eq!((told.unwrap(), left), (waits, true));
+        assert_eq!(refused.setters().len(), 2);
+
+        let silent = tap_fake();
+        silent.fail("info", "Connection refused");
+        let (told, left) = recovered(&silent, LOWERED, || ());
+        assert!(told.is_err() && left, "the list waits for the server");
     }
 
     #[test]
@@ -1981,6 +2360,23 @@ mod tests {
             let _ = lock(&fake.feeds)[&81].send(loud.clone());
             meter.latest_samples(&mut [0.0; 8], Instant::now(), Duration::from_secs(1))
         });
+        drop(tap);
+    }
+
+    #[test]
+    fn a_running_tap_records_a_refused_stream_once_the_server_allows_it() {
+        let fake = tap_fake();
+        fake.record_fails.store(true, Ordering::SeqCst);
+        let source = source(&fake);
+        let tap = source.start_meter(&[crate::Pid(42)]).unwrap();
+        assert!(lock(&fake.recorded).is_empty());
+        fake.record_fails.store(false, Ordering::SeqCst);
+        source.hub().wake();
+        wait_for(|| *lock(&fake.recorded) == [80, 81]);
+        source.hub().wake();
+        fake.answer("streams", later_streams());
+        source.hub().wake();
+        wait_for(|| *lock(&fake.recorded) == [80, 81, 82]);
         drop(tap);
     }
 

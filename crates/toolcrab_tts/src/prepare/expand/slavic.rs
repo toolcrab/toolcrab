@@ -12,8 +12,9 @@ enum Count {
     Part,
 }
 
-/// The number words of one language. Word arrays are indexed by case (nominative, genitive),
-/// then by digit. Ordinal stems carry the index of their ending set in `endings`.
+/// The number words of one language. Word arrays are indexed by case (nominative, genitive), then
+/// by digit. A unit or ten stem carries the index of its ending set in `endings`; the other ordinal
+/// stems take set 0.
 pub(super) struct Numbers {
     /// 0–9, masculine.
     pub units: [[&'static str; 10]; 2],
@@ -35,7 +36,7 @@ pub(super) struct Numbers {
     pub ten_stems: [(&'static str, usize); 10],
     pub hundred_stems: [&'static str; 10],
     pub scale_stems: [&'static str; 3],
-    /// Ending sets, each indexed by `Form`.
+    /// Ending sets, each indexed by [`Form`].
     pub endings: [[&'static str; 12]; 3],
     /// "целая".
     pub whole: Noun,
@@ -68,7 +69,7 @@ pub(super) struct Numbers {
     pub accusative: &'static [&'static str],
     /// Words, lower case, after which a day is dative ("к десятому мая").
     pub dative: &'static [&'static str],
-    /// Prepositions, lower case, in no other word list here or in `Lang`. After them, as after a
+    /// Prepositions, lower case, in no other word list here or in [`Lang`]. After them, as after a
     /// word of those lists other than `since`, a dash between days stays a dash ("при 5–10 мая").
     pub other_prepositions: &'static [&'static str],
 }
@@ -227,21 +228,22 @@ pub(super) fn suffixed(
     ends(words)
 }
 
-/// The first word of `since` before `words`, the second when they start with a word of
-/// `since_long` ("со второго").
+/// The first word of [`Numbers::since`] before `words`, the second when they start with a word of
+/// [`Numbers::since_long`] ("со второго").
 pub(super) fn since_before(t: &Numbers, words: &str) -> &'static str {
     let long = t.since_long.iter().any(|start| words.starts_with(start));
     t.since[usize::from(long)]
 }
 
-/// Whether a number after `before` (lower case) is genitive: after a genitive word or `since`.
+/// Whether a number after `before` (lower case) is genitive: after a genitive word or
+/// [`Numbers::since`].
 fn genitive(lang: &Lang, t: &Numbers, before: &str) -> bool {
     lang.genitive.contains(&before) || t.since.contains(&before)
 }
 
 /// The form of an ordinal hour after `before` (lower case) and the index of its noun in
-/// `ordinal_hours`: locative after `at`, accusative after `accusative` or `through`, genitive as
-/// `genitive` says, else nominative.
+/// [`Numbers::ordinal_hours`]: locative after [`Numbers::at`], accusative after
+/// [`Numbers::accusative`] or [`Numbers::through`], genitive as [`genitive`] says, else nominative.
 pub(super) fn hour_form(lang: &Lang, t: &Numbers, before: &str) -> (Form, usize) {
     if t.at.contains(&before) {
         (Form::LocF, 2)
@@ -254,6 +256,7 @@ pub(super) fn hour_form(lang: &Lang, t: &Numbers, before: &str) -> (Form, usize)
     }
 }
 
+/// Decision record: `docs/adr/0103-tts-numbers-only-when-sure.md`.
 pub(super) fn say(lang: &Lang, t: &Numbers, phrase: Phrase) -> Option<String> {
     match phrase {
         Phrase::Amount {
@@ -340,7 +343,6 @@ pub(super) fn say(lang: &Lang, t: &Numbers, phrase: Phrase) -> Option<String> {
         } => {
             let before = before.to_lowercase();
             let round = minute == 0 && with_noun;
-            // Minutes after an ordinal hour stay nominative ("до вісімнадцятої тридцять").
             let case = if t.ordinal_hours.is_none() && genitive(lang, t, &before) {
                 Case::Gen
             } else {

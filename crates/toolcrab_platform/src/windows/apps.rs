@@ -1,7 +1,7 @@
 //! Which app a window or the clipboard belongs to, its name and icon, and the running apps. A
 //! window names its process, the process its exe; a packaged app's frame names the process of
 //! a child window. The name is the exe's version-resource description, the icon the exe's own.
-//! No window or process is asked about in a test build. The rules live in `app_names`.
+//! No window or process is asked about in a test build. The rules live in [`app_names`].
 
 use std::collections::HashMap;
 
@@ -42,7 +42,7 @@ fn usable() -> bool {
 }
 
 /// The app that owns the clipboard now; `None` when no window owns it, or Toolcrab or a broker
-/// does (the copy then goes by the app in front).
+/// does.
 pub(crate) fn clipboard_owner() -> Option<AppId> {
     if !usable() {
         return None;
@@ -284,7 +284,7 @@ pub(super) fn image_path(process: HANDLE) -> Option<String> {
     Some(String::from_utf16_lossy(buffer.get(..len as usize)?))
 }
 
-/// `path` with its 8.3 short parts spelled out, so one exe gives one `AppId`; `path` itself
+/// `path` with its 8.3 short parts spelled out, so one exe gives one [`AppId`]; `path` itself
 /// when the long form cannot be had.
 fn long_path(path: String) -> String {
     let short = HSTRING::from(path.as_str());
@@ -298,7 +298,6 @@ fn long_path(path: String) -> String {
         if len < buffer.len() {
             return String::from_utf16_lossy(&buffer[..len]);
         }
-        // Too small: `len` is the size needed, its NUL included.
         buffer.resize(len, 0);
     }
     path
@@ -400,7 +399,7 @@ pub(super) fn bitmap_pixels(color: HBITMAP, mask: Option<HBITMAP>) -> Option<Bgr
     })
 }
 
-/// The width and height of `bitmap`, at most `MAX_ICON_SIDE` each.
+/// The width and height of `bitmap`, at most [`MAX_ICON_SIDE`] each.
 fn bitmap_size(bitmap: HBITMAP) -> Option<(u32, u32)> {
     let mut found = BITMAP::default();
     // SAFETY: the call writes at most `size_of::<BITMAP>()` bytes into the live local.

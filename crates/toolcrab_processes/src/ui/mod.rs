@@ -1,6 +1,7 @@
 //! The processes section (popover and island): a Ports / Processes switch, a filter field and
 //! rows with an inline Stop confirm (gpui + gpui-component). A drawn section renews the
-//! sampler's lease; rows hold their places while the pointer is over the list or a stop runs.
+//! sampler's lease; rows hold their places while the pointer is over the list or one of them
+//! shows an open stop.
 
 pub mod contract;
 pub mod logic;
@@ -13,13 +14,16 @@ use std::time::{Duration, Instant};
 use futures::StreamExt;
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, AnyView, App, Context, Entity, Image, ImageFormat, ObjectFit, SharedString,
-    Subscription, Task, Window, div, img, px,
+    AnyElement, AnyView, App, Context, Entity, Image, ImageFormat, ObjectFit, ScrollHandle,
+    SharedString, Subscription, Task, Window, canvas, div, img, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{ActiveTheme, Selectable, Sizable, h_flex, v_flex};
+use toolcrab_ui::attention::Tone;
+use toolcrab_ui::clicks::OnFirstClick;
+use toolcrab_ui::failure_line::failure_line;
 use toolcrab_ui::rows::Rows;
 use toolcrab_ui::scroll::ChainScroll as _;
 use toolcrab_ui::{Lucide, Section, icon_button, t, tokens};
@@ -74,7 +78,7 @@ impl ProcessesModel {
         &self.handle
     }
 
-    /// The saved sub-view and sort (the app sets them at start and after a change).
+    /// The saved sub-view and sort.
     pub fn set_choice(&mut self, view: View, sort: Sort, cx: &mut Context<Self>) {
         (self.view, self.sort) = (view, sort);
         cx.notify();
@@ -127,7 +131,7 @@ pub fn section(
         title_key: toolcrab_ui::key!("processes.section.title"),
         icon: Lucide::Cpu.into(),
         view: AnyView::from(view),
-        height: Rc::new(move |cx| height_view.read(cx).model.read(cx).wanted_height()),
+        height: Rc::new(move |cx| height_view.read(cx).wanted_height(cx)),
         focus: Rc::new(move |window, cx| {
             let input = focus_view.read(cx).input(cx);
             input.update(cx, |state, cx| state.focus(window, cx));
@@ -152,8 +156,14 @@ pub struct ProcessesSection {
     ports_stale: bool,
     /// Whether `shown_ports` was made while held.
     ports_held: bool,
+    rows_scroll: ScrollHandle,
     /// Open stops, by process run.
     flows: Vec<StopFlow>,
+    /// The port of the row an open stop was asked in, by process run; none for a stop asked in the
+    /// Processes view.
+    asked_ports: HashMap<(i32, i64), u16>,
+    /// The heights of the drawn rows that say why a stop is not done, by process run.
+    sentence_heights: HashMap<(i32, i64), f32>,
     /// The pointer is over the list.
     hovered: bool,
     _tick: Option<Task<()>>,
@@ -161,6 +171,7 @@ pub struct ProcessesSection {
 }
 
 impl ProcessesSection {
+    /// Decision record: `docs/adr/0090-process-lists-and-stop.md`.
     fn new(
         model: Entity<ProcessesModel>,
         on_choice: OnChoice,
@@ -172,7 +183,6 @@ impl ProcessesSection {
             cx.new(|cx| InputState::new(window, cx).placeholder(placeholders.0.clone()));
         let processes_input =
             cx.new(|cx| InputState::new(window, cx).placeholder(placeholders.1.clone()));
-        // A new filter shows its rows at once, held or not.
         let subscriptions = vec![
             cx.observe(&model, |this, _, cx| {
                 this.ports_stale = true;
@@ -204,7 +214,10 @@ impl ProcessesSection {
             ports_rows: Rows::new(px(ROW_HEIGHT + tokens::ROW_GAP)),
             ports_stale: true,
             ports_held: false,
+            rows_scroll: ScrollHandle::new(),
             flows: Vec::new(),
+            asked_ports: HashMap::new(),
+            sentence_heights: HashMap::new(),
             hovered: false,
             _tick: None,
             _subscriptions: subscriptions,
@@ -220,6 +233,7 @@ impl ProcessesSection {
 
     fn choose(&mut self, view: View, sort: Sort, cx: &mut Context<Self>) {
         self.shown_rows.clear();
+        self.sentence_heights.clear();
         self.model
             .update(cx, |model, cx| model.set_choice(view, sort, cx));
         (self.on_choice)(view, sort, cx);
@@ -242,12 +256,65 @@ impl ProcessesSection {
         if let Some(flow) = self.flow_mut(pid, started_us) {
             change(flow, handle.shared());
         }
+        self.forget_gone_sentences();
         cx.notify();
     }
 
     fn cancel(&mut self, pid: i32, started_us: i64, cx: &mut Context<Self>) {
         self.flows
             .retain(|flow| !(flow.pid == pid && flow.started_us == started_us));
+        self.asked_ports.remove(&(pid, started_us));
+        self.forget_gone_sentences();
+        cx.notify();
+    }
+
+    /// The index in `shown_ports` of the row that shows the stop of `run`.
+    fn stop_row(&self, run: (i32, i64)) -> Option<usize> {
+        stop_row(&self.shown_ports, run, self.asked_ports.get(&run).copied())
+    }
+
+    /// Drops the heights of the rows that show no sentence now.
+    fn forget_gone_sentences(&mut self) {
+        let flows = &self.flows;
+        self.sentence_heights.retain(|run, _| {
+            flows
+                .iter()
+                .any(|flow| (flow.pid, flow.started_us) == *run && shows_sentence(&flow.phase))
+        });
+    }
+
+    /// The model's height, with the room that the rows with a sentence take above [`ROW_HEIGHT`].
+    fn wanted_height(&self, cx: &App) -> f32 {
+        let extra: f32 = self
+            .sentence_heights
+            .values()
+            .map(|height| height - ROW_HEIGHT)
+            .sum();
+        self.model.read(cx).wanted_height() + extra
+    }
+
+    /// Keeps the drawn height of the row of `run` with a sentence, and scrolls the row into view
+    /// when that height is new.
+    fn sentence_drawn(&mut self, run: (i32, i64), height: f32, cx: &mut Context<Self>) {
+        let flow = self.flow_mut(run.0, run.1);
+        if !flow.is_some_and(|flow| shows_sentence(&flow.phase))
+            || self.sentence_heights.insert(run, height) == Some(height)
+        {
+            return;
+        }
+        match self.model.read(cx).view {
+            View::Ports => {
+                if let Some(ix) = self.stop_row(run) {
+                    self.ports_rows.reveal(ix);
+                }
+            }
+            View::Processes => {
+                let mut rows = self.shown_rows.iter();
+                if let Some(ix) = rows.position(|(row, _)| (row.pid, row.started_us) == run) {
+                    self.rows_scroll.scroll_to_item(ix);
+                }
+            }
+        }
         cx.notify();
     }
 
@@ -259,9 +326,65 @@ impl ProcessesSection {
             flow.tick(now, handle.shared());
         }
         self.flows.retain(|flow| !flow.finished(now));
+        let flows = &self.flows;
+        self.asked_ports
+            .retain(|run, _| flows.iter().any(|flow| (flow.pid, flow.started_us) == *run));
+        self.forget_gone_sentences();
         cx.notify();
     }
 
+    /// The row of the stop of `run` that says `text` whole and grows with it. The buttons stand
+    /// beside the text, or under it when they leave it less than [`tokens::ROW_TEXT_MIN_WIDTH`].
+    /// Tests find the row by `name`.
+    ///
+    /// Decision record: `docs/adr/0096-section-and-row-layout.md`.
+    fn sentence_row(
+        entity: Entity<Self>,
+        run: (i32, i64),
+        name: &'static str,
+        tone: Tone,
+        text: String,
+        buttons: Vec<Button>,
+        cx: &App,
+    ) -> AnyElement {
+        let measure = canvas(
+            move |bounds, window, cx| {
+                let height = f32::from(bounds.size.height);
+                if entity.read(cx).sentence_heights.get(&run) != Some(&height) {
+                    window.defer(cx, move |_, cx| {
+                        entity.update(cx, |this, cx| this.sentence_drawn(run, height, cx))
+                    });
+                }
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .inset_0();
+        h_flex()
+            .id(SharedString::from(format!("{name}-{}-{}", run.0, run.1)))
+            .relative()
+            .flex_none()
+            .min_h(px(ROW_HEIGHT))
+            .px_2()
+            .py_1()
+            .gap_1()
+            .flex_wrap()
+            .justify_end()
+            .items_center()
+            .debug_selector(|| name.into())
+            .child(measure)
+            .child(
+                failure_line("processes-failure", tone, text, cx)
+                    .flex_1()
+                    .min_w(px(tokens::ROW_TEXT_MIN_WIDTH)),
+            )
+            .child(h_flex().flex_none().gap_1().children(buttons))
+            .into_any_element()
+    }
+
+    /// The row of a stop in place of its process's row.
+    ///
+    /// Decision record: `docs/adr/0096-section-and-row-layout.md`.
     fn render_flow(&self, flow: &StopFlow, cx: &Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let (pid, started) = (flow.pid, flow.started_us);
@@ -273,8 +396,9 @@ impl ProcessesSection {
                 .label(t!("processes.stop.cancel"))
                 .ghost()
                 .xsmall()
+                .debug_selector(|| "processes-cancel".into())
                 .tab_stop(true)
-                .on_click(move |_, _, cx| {
+                .on_first_click(move |_, _, cx| {
                     entity.update(cx, |this, cx| this.cancel(pid, started, cx))
                 })
         };
@@ -299,8 +423,9 @@ impl ProcessesSection {
                     })
                     .danger()
                     .xsmall()
+                    .debug_selector(|| "processes-confirm".into())
                     .tab_stop(true)
-                    .on_click(move |_, _, cx| {
+                    .on_first_click(move |_, _, cx| {
                         entity.update(cx, |this, cx| {
                             this.update_flow(
                                 pid,
@@ -325,23 +450,27 @@ impl ProcessesSection {
                 ))
                 .into_any_element(),
             Phase::StillRunning(why) => {
+                let section = entity.clone();
                 let force = Button::new(id("force"))
                     .label(t!("processes.stop.force"))
                     .danger()
                     .xsmall()
+                    .debug_selector(|| "processes-force".into())
                     .tab_stop(true)
-                    .on_click(move |_, _, cx| {
+                    .on_first_click(move |_, _, cx| {
                         entity.update(cx, |this, cx| {
                             this.update_flow(pid, started, |flow, _| flow.offer_force(), cx)
                         })
                     });
-                row.child(text(
+                Self::sentence_row(
+                    section,
+                    (pid, started),
+                    "processes-still-running",
+                    Tone::Warning,
                     force_offer_text(&flow.name, why.as_ref()),
-                    theme.warning,
-                ))
-                .child(force)
-                .child(cancel)
-                .into_any_element()
+                    vec![force, cancel],
+                    cx,
+                )
             }
             Phase::Stopped { .. } => row
                 .child(text(
@@ -349,19 +478,32 @@ impl ProcessesSection {
                     theme.success,
                 ))
                 .into_any_element(),
-            Phase::Failed(reason) => row
-                .child(text(reason_label(reason), theme.danger))
-                .child(cancel.label(t!("processes.stop.ok")))
-                .into_any_element(),
+            Phase::Failed(reason) => Self::sentence_row(
+                entity,
+                (pid, started),
+                "processes-failed",
+                Tone::Error,
+                reason_label(reason),
+                vec![cancel.label(t!("processes.stop.ok"))],
+                cx,
+            ),
         }
     }
 
-    /// A row: icon, title, values, and Stop (or why there is none).
-    #[allow(clippy::too_many_arguments)]
+    /// A row: icon, title, values, and Stop (or why there is none). `port` is the index of a port's
+    /// row in `shown_ports`; `None` for a process's row. Of the port rows of a process that is
+    /// being stopped one shows the stop, and the others have no Stop.
+    ///
+    /// Decision record: `docs/adr/0096-section-and-row-layout.md`.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "a process and a port have different types, so each list passes the parts that both rows show"
+    )]
     fn render_row(
         &self,
         key: String,
         process: (i32, i64, String),
+        port: Option<usize>,
         title: String,
         tooltip: String,
         values: Option<String>,
@@ -370,13 +512,16 @@ impl ProcessesSection {
         cx: &Context<Self>,
     ) -> AnyElement {
         let (pid, started, name) = process;
-        if let Some(flow) = self
+        let flow = self
             .flows
             .iter()
-            .find(|flow| flow.pid == pid && flow.started_us == started)
+            .find(|flow| flow.pid == pid && flow.started_us == started);
+        if let Some(flow) = flow
+            && (port.is_none() || port == self.stop_row((pid, started)))
         {
             return self.render_flow(flow, cx);
         }
+        let asked_port = port.map(|ix| self.shown_ports[ix].0.port);
         let theme = cx.theme();
         let refusal = self
             .model
@@ -385,7 +530,7 @@ impl ProcessesSection {
             .shared()
             .refusal(pid, started, &name);
         let entity = cx.entity();
-        let stop: AnyElement = match (gone, refusal) {
+        let stop: AnyElement = match (gone || flow.is_some(), refusal) {
             (true, _) => div().into_any_element(),
             (false, Some(reason)) => {
                 let reason = reason_label(&reason);
@@ -404,10 +549,13 @@ impl ProcessesSection {
                 Lucide::CircleStop,
                 t!("processes.stop.tooltip", name = name, pid = pid),
             )
+            .debug_selector(move || format!("processes-stop-{pid}"))
             .tab_stop(true)
-            .on_click(move |_, _, cx| {
+            .on_first_click(move |_, _, cx| {
                 entity.update(cx, |this, cx| {
                     this.flows.push(StopFlow::ask(pid, started, name.clone()));
+                    this.asked_ports
+                        .extend(asked_port.map(|port| ((pid, started), port)));
                     cx.notify();
                 })
             })
@@ -473,6 +621,7 @@ impl ProcessesSection {
         let row = self.render_row(
             format!("{}-{}", port.port, port.pid),
             (port.pid, port.started_us, port.name.clone()),
+            Some(ix),
             port_title(port),
             port_tooltip(port),
             None,
@@ -514,6 +663,11 @@ impl ProcessesSection {
     }
 }
 
+/// Whether the row of a stop in `phase` says why the stop is not done.
+fn shows_sentence(phase: &Phase) -> bool {
+    matches!(phase, Phase::StillRunning(_) | Phase::Failed(_))
+}
+
 type PortKey = (u16, i32, i64);
 
 fn port_key(port: &Port) -> PortKey {
@@ -533,7 +687,6 @@ impl Render for ProcessesSection {
             });
         }
         let handle = self.model.read(cx).handle.clone();
-        // Drawn means watched: keep the sampler going.
         handle.shared().keep_sampling();
         self._tick = self.flows.iter().any(StopFlow::watching).then(|| {
             cx.spawn(async move |this, cx| {
@@ -556,8 +709,11 @@ impl Render for ProcessesSection {
             .xsmall()
             .ghost()
             .selected(view == target)
+            .debug_selector(move || format!("processes-view-{}", target.name()))
             .tab_stop(true)
-            .on_click(move |_, _, cx| entity.update(cx, |this, cx| this.choose(target, sort, cx)))
+            .on_first_click(move |_, _, cx| {
+                entity.update(cx, |this, cx| this.choose(target, sort, cx))
+            })
         };
         let sort_button = (view == View::Processes).then(|| {
             let entity = entity.clone();
@@ -570,9 +726,10 @@ impl Render for ProcessesSection {
                 .icon(Lucide::ArrowDownWideNarrow)
                 .xsmall()
                 .ghost()
+                .debug_selector(|| "processes-sort".into())
                 .tab_stop(true)
                 .tooltip(toolcrab_ui::tooltip::text(sort_tooltip(next)))
-                .on_click(move |_, _, cx| {
+                .on_first_click(move |_, _, cx| {
                     entity.update(cx, |this, cx| this.choose(View::Processes, next, cx))
                 })
         });
@@ -601,7 +758,15 @@ impl Render for ProcessesSection {
                 )
                 .into_any_element();
         }
-        let held = self.hovered || !self.flows.is_empty();
+        let held = self.hovered
+            || match view {
+                View::Ports => shows_a_stop(&self.shown_ports, &self.flows, |port| {
+                    (port.pid, port.started_us)
+                }),
+                View::Processes => shows_a_stop(&self.shown_rows, &self.flows, |row| {
+                    (row.pid, row.started_us)
+                }),
+            };
         let on_hover = cx.listener(|this, hovered: &bool, _, cx| {
             if this.hovered != *hovered {
                 this.hovered = *hovered;
@@ -666,6 +831,7 @@ impl Render for ProcessesSection {
                         self.render_row(
                             format!("{}-{}", row.pid, row.started_us),
                             (row.pid, row.started_us, row.name.clone()),
+                            None,
                             row_title(row),
                             tooltip,
                             Some(format!(
@@ -692,6 +858,7 @@ impl Render for ProcessesSection {
                     .gap(px(tokens::ROW_GAP))
                     .on_hover(on_hover)
                     .overflow_y_chained()
+                    .track_scroll(&self.rows_scroll)
                     .children(rows)
                     .children(empty)
                     .into_any_element()
@@ -704,5 +871,618 @@ impl Render for ProcessesSection {
             .child(input)
             .child(list)
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::{
+        Bounds, MouseButton, MouseDownEvent, MouseUpEvent, Pixels, Point, TestAppContext,
+        VisualTestContext, size,
+    };
+    use std::cell::RefCell;
+    use toolcrab_platform::{ForceNeeded, ListeningPort, Pid, StopMode};
+    use toolcrab_ui::failure_line::{FAILURE_LINE_HEIGHT, failure_height};
+
+    use crate::service::stop::Reason;
+    use crate::service::tests::{FakeSource, freeze, shared};
+
+    /// The press and the release number `click_count` of a row of clicks, at `position`.
+    fn click_at(position: Point<Pixels>, click_count: usize, cx: &mut VisualTestContext) {
+        cx.simulate_event(MouseDownEvent {
+            button: MouseButton::Left,
+            position,
+            click_count,
+            ..Default::default()
+        });
+        cx.simulate_event(MouseUpEvent {
+            button: MouseButton::Left,
+            position,
+            click_count,
+            ..Default::default()
+        });
+        cx.run_until_parked();
+    }
+
+    /// What the section gave its `on_choice`.
+    type Choices = Rc<RefCell<Vec<(View, Sort)>>>;
+
+    /// A section in a window over frozen readings, whose polite stops end with `error`.
+    fn drawn(
+        error: Option<fn() -> anyhow::Error>,
+        cx: &mut TestAppContext,
+    ) -> (
+        Entity<ProcessesSection>,
+        Arc<FakeSource>,
+        Choices,
+        &mut VisualTestContext,
+    ) {
+        drawn_with_ports(error, &[], cx)
+    }
+
+    /// Such a section, with processes that listen on `more` (port, pid) too.
+    fn drawn_with_ports<'a>(
+        error: Option<fn() -> anyhow::Error>,
+        more: &[(u16, u32)],
+        cx: &'a mut TestAppContext,
+    ) -> (
+        Entity<ProcessesSection>,
+        Arc<FakeSource>,
+        Choices,
+        &'a mut VisualTestContext,
+    ) {
+        let (shared, source) = shared();
+        *source.polite_error.lock().unwrap() = error;
+        let more = more.iter().map(|&(port, pid)| ListeningPort {
+            port,
+            address: "127.0.0.1".into(),
+            pid: Pid(pid),
+        });
+        source.sockets.lock().unwrap().extend(more);
+        freeze(&shared);
+        let model = cx.update(|cx| {
+            gpui_component::init(cx);
+            ProcessesModel::new(ProcessesHandle { shared }, cx)
+        });
+        let choices = Choices::default();
+        let on_choice = {
+            let choices = choices.clone();
+            Rc::new(move |view, sort, _: &mut App| choices.borrow_mut().push((view, sort)))
+        };
+        let (section, cx) =
+            cx.add_window_view(|window, cx| ProcessesSection::new(model, on_choice, window, cx));
+        cx.run_until_parked();
+        (section, source, choices, cx)
+    }
+
+    fn place(selector: &'static str, cx: &mut VisualTestContext) -> Bounds<Pixels> {
+        cx.debug_bounds(selector).expect(selector)
+    }
+
+    fn phases(section: &Entity<ProcessesSection>, cx: &VisualTestContext) -> Vec<Phase> {
+        section.read_with(cx, |section, _| {
+            let phases = section.flows.iter().map(|flow| flow.phase.clone());
+            phases.collect()
+        })
+    }
+
+    fn denied() -> anyhow::Error {
+        std::io::Error::from(std::io::ErrorKind::PermissionDenied).into()
+    }
+
+    #[gpui::test]
+    fn a_double_click_on_force_asks_and_does_not_answer(cx: &mut TestAppContext) {
+        let (section, source, _, cx) = drawn(Some(|| ForceNeeded.into()), cx);
+        let stop = place("processes-stop-11", cx);
+        click_at(stop.center(), 1, cx);
+        let confirm = place("processes-confirm", cx);
+        assert!(confirm.right() <= stop.left(), "not under Stop");
+        click_at(confirm.center(), 1, cx);
+        let position = place("processes-force", cx).center();
+        for click_count in [1, 2, 3] {
+            click_at(position, click_count, cx);
+            assert!(place("processes-confirm", cx).contains(&position));
+            assert_eq!(
+                phases(&section, cx),
+                [Phase::Confirm { force: true }],
+                "{click_count}"
+            );
+            assert!(source.signals.lock().unwrap().is_empty(), "{click_count}");
+        }
+        click_at(position, 1, cx);
+        assert_eq!(
+            *source.signals.lock().unwrap(),
+            [(Pid(11), StopMode::Force)]
+        );
+    }
+
+    #[gpui::test]
+    fn a_double_click_on_the_first_confirm_does_not_go_on_to_force(cx: &mut TestAppContext) {
+        let (section, _, _, cx) = drawn(Some(|| ForceNeeded.into()), cx);
+        click_at(place("processes-stop-11", cx).center(), 1, cx);
+        click_at(place("processes-confirm", cx).center(), 1, cx);
+        let force = place("processes-force", cx).center();
+        click_at(force, 2, cx);
+        assert!(matches!(phases(&section, cx)[..], [Phase::StillRunning(_)]));
+        click_at(force, 1, cx);
+        assert_eq!(phases(&section, cx), [Phase::Confirm { force: true }]);
+    }
+
+    #[gpui::test]
+    fn a_double_click_on_stop_or_cancel_counts_once(cx: &mut TestAppContext) {
+        let (section, _, _, cx) = drawn(None, cx);
+        let position = place("processes-stop-11", cx).center();
+        let ask = Phase::Confirm { force: false };
+        click_at(position, 1, cx);
+        assert!(
+            place("processes-cancel", cx).contains(&position),
+            "Cancel comes under the pointer"
+        );
+        click_at(position, 2, cx);
+        assert_eq!(phases(&section, cx), [ask], "the question stays");
+        click_at(position, 1, cx);
+        assert!(phases(&section, cx).is_empty());
+        assert!(place("processes-stop-11", cx).contains(&position));
+        for click_count in [2, 3] {
+            click_at(position, click_count, cx);
+            assert!(phases(&section, cx).is_empty(), "{click_count}: asks again");
+        }
+    }
+
+    #[gpui::test]
+    fn a_double_click_on_the_view_or_the_sort_switches_once(cx: &mut TestAppContext) {
+        let (_, _, choices, cx) = drawn(None, cx);
+        let view = place("processes-view-processes", cx).center();
+        for click_count in [1, 2] {
+            click_at(view, click_count, cx);
+        }
+        assert_eq!(choices.take(), [(View::Processes, Sort::Cpu)]);
+        let sort = place("processes-sort", cx).center();
+        for click_count in [1, 2, 3] {
+            click_at(sort, click_count, cx);
+        }
+        assert_eq!(choices.take(), [(View::Processes, Sort::Memory)]);
+        click_at(sort, 1, cx);
+        assert_eq!(choices.take(), [(View::Processes, Sort::Cpu)]);
+    }
+
+    /// The width of the section in the narrowest island.
+    const NARROWEST: f32 = 276.0;
+
+    #[gpui::test]
+    fn a_failed_row_shows_its_whole_sentence_and_the_section_grows(cx: &mut TestAppContext) {
+        let (section, _, _, cx) = drawn(Some(denied), cx);
+        cx.simulate_resize(size(px(NARROWEST), px(400.0)));
+        cx.run_until_parked();
+        let before = section.read_with(cx, |section, cx| section.wanted_height(cx));
+        let next = place("processes-stop-12", cx).top();
+        click_at(place("processes-stop-11", cx).center(), 1, cx);
+        click_at(place("processes-confirm", cx).center(), 1, cx);
+        let [Phase::Failed(reason)] = &phases(&section, cx)[..] else {
+            panic!("not failed");
+        };
+        let sentence = reason_label(reason);
+        let text = place("processes-failure-text", cx);
+        let row = place("processes-failed", cx);
+        let ok = place("processes-cancel", cx);
+        let lines = cx.update(|window, _| {
+            let width = f32::from(text.size.width);
+            toolcrab_ui::wrapped_lines(&sentence, px(tokens::TEXT_SMALL), width, window)
+        });
+        assert!(lines >= 3, "{lines} lines");
+        assert!(
+            text.size.height >= px(tokens::TEXT_SMALL) * lines as f32,
+            "{lines} lines in {text:?}"
+        );
+        assert!(row.top() <= text.top() && text.bottom() <= row.bottom());
+        assert!(text.right() <= ok.left() && ok.right() <= row.right());
+        assert!(row.right() <= px(NARROWEST));
+        let extra = row.size.height - px(ROW_HEIGHT);
+        let pushed = place("processes-stop-12", cx).top() - next;
+        assert!((pushed - extra).abs() < px(1.0), "{pushed:?} {extra:?}");
+        let grown = section.read_with(cx, |section, cx| section.wanted_height(cx));
+        assert!((grown - before - f32::from(extra)).abs() < 1.0);
+        click_at(ok.center(), 1, cx);
+        assert!(phases(&section, cx).is_empty());
+        let after = section.read_with(cx, |section, cx| section.wanted_height(cx));
+        assert_eq!(after, before, "OK gives the room back");
+    }
+
+    #[gpui::test]
+    fn a_short_failure_keeps_the_height_of_a_row(cx: &mut TestAppContext) {
+        let (section, _, _, cx) = drawn(None, cx);
+        let before = section.read_with(cx, |section, cx| section.wanted_height(cx));
+        section.update(cx, |section, cx| {
+            let mut flow = StopFlow::ask(11, 1_011, "node");
+            flow.phase = Phase::Failed(Reason::Ended);
+            section.flows.push(flow);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert_eq!(place("processes-failed", cx).size.height, px(ROW_HEIGHT));
+        let after = section.read_with(cx, |section, cx| section.wanted_height(cx));
+        assert_eq!(after, before);
+    }
+
+    #[gpui::test]
+    fn the_force_stop_row_shows_its_whole_reason_and_the_section_grows(cx: &mut TestAppContext) {
+        let (section, _, _, cx) = drawn(Some(|| ForceNeeded.into()), cx);
+        cx.simulate_resize(size(px(NARROWEST), px(400.0)));
+        cx.run_until_parked();
+        let before = section.read_with(cx, |section, cx| section.wanted_height(cx));
+        let next = place("processes-stop-12", cx).top();
+        click_at(place("processes-stop-11", cx).center(), 1, cx);
+        click_at(place("processes-confirm", cx).center(), 1, cx);
+        assert!(matches!(phases(&section, cx)[..], [Phase::StillRunning(_)]));
+        let sentence = force_offer_text("node", Some(&Reason::ForceNeeded));
+        let line = place("processes-failure", cx);
+        let measured = cx.update(|_, cx| failure_height(&sentence, line.size.width.into(), cx));
+        assert!(measured > FAILURE_LINE_HEIGHT, "more than one line");
+        assert_eq!(f32::from(line.size.height), measured);
+        let row = place("processes-still-running", cx);
+        let force = place("processes-force", cx);
+        let cancel = place("processes-cancel", cx);
+        assert!(row.top() <= line.top() && line.bottom() <= row.bottom());
+        assert!(line.right() <= force.left() && force.right() <= cancel.left());
+        assert_eq!(cancel.right(), row.right() - px(8.0), "at the row's edge");
+        assert!(row.right() <= px(NARROWEST));
+        let extra = row.size.height - px(ROW_HEIGHT);
+        let pushed = place("processes-stop-12", cx).top() - next;
+        assert!((pushed - extra).abs() < px(1.0), "{pushed:?} {extra:?}");
+        let height = |cx: &mut VisualTestContext| {
+            section.read_with(cx, |section, cx| section.wanted_height(cx))
+        };
+        assert!((height(cx) - before - f32::from(extra)).abs() < 1.0);
+        click_at(force.center(), 1, cx);
+        assert_eq!(phases(&section, cx), [Phase::Confirm { force: true }]);
+        assert_eq!(height(cx), before, "the question gives the room back");
+        assert_eq!(place("processes-stop-12", cx).top(), next);
+    }
+
+    #[gpui::test]
+    fn a_process_that_ends_gives_the_room_of_its_force_stop_row_back(cx: &mut TestAppContext) {
+        let (section, _, _, cx) = drawn(Some(|| ForceNeeded.into()), cx);
+        cx.simulate_resize(size(px(NARROWEST), px(400.0)));
+        cx.run_until_parked();
+        let height = |cx: &mut VisualTestContext| {
+            section.read_with(cx, |section, cx| section.wanted_height(cx))
+        };
+        let before = height(cx);
+        section.update(cx, |section, cx| {
+            let mut flow = StopFlow::ask(11, 1, "node");
+            flow.phase = Phase::StillRunning(Some(Reason::ForceNeeded));
+            section.flows.push(flow);
+            section.sentence_heights.insert((11, 1), 62.0);
+            assert_eq!(section.wanted_height(cx), before + 62.0 - ROW_HEIGHT);
+            section.tick_flows(cx);
+        });
+        assert!(matches!(phases(&section, cx)[..], [Phase::Stopped { .. }]));
+        assert_eq!(height(cx), before);
+    }
+
+    #[gpui::test]
+    fn a_short_force_stop_row_keeps_the_height_of_a_row(cx: &mut TestAppContext) {
+        let (section, _, _, cx) = drawn(None, cx);
+        let before = section.read_with(cx, |section, cx| section.wanted_height(cx));
+        section.update(cx, |section, cx| {
+            let mut flow = StopFlow::ask(11, 1_011, "node");
+            flow.phase = Phase::StillRunning(None);
+            section.flows.push(flow);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let row = place("processes-still-running", cx);
+        assert_eq!(row.size.height, px(ROW_HEIGHT));
+        let after = section.read_with(cx, |section, cx| section.wanted_height(cx));
+        assert_eq!(after, before);
+    }
+
+    /// The Force stop row with the words of one language.
+    struct ForceRow(Entity<ProcessesSection>, &'static str);
+
+    impl Render for ForceRow {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            use toolcrab_ui::{i18n::text_in, key};
+            let text = |key| text_in(self.1, key, &[]);
+            let why = text(key!("processes.reason.force_needed"));
+            let button = |name: &'static str, label| {
+                Button::new(name)
+                    .label(label)
+                    .xsmall()
+                    .debug_selector(move || name.into())
+            };
+            let buttons = vec![
+                button("force", text(key!("processes.stop.force"))),
+                button("cancel", text(key!("processes.stop.cancel"))),
+            ];
+            v_flex()
+                .w(px(NARROWEST))
+                .child(ProcessesSection::sentence_row(
+                    self.0.clone(),
+                    (11, 1_011),
+                    "row",
+                    Tone::Warning,
+                    why,
+                    buttons,
+                    cx,
+                ))
+        }
+    }
+
+    #[gpui::test]
+    fn the_force_stop_row_fits_the_narrowest_island_in_every_language(cx: &mut TestAppContext) {
+        let (section, _, _, _) = drawn(None, cx);
+        let mut layouts = std::collections::HashSet::new();
+        for language in toolcrab_ui::i18n::LANGUAGES {
+            let code = language.code;
+            let (_, cx) = cx.add_window_view(|_, _| ForceRow(section.clone(), code));
+            cx.run_until_parked();
+            let (row, line) = (place("row", cx), place("processes-failure", cx));
+            let words = place("processes-failure-text", cx);
+            assert!(row.contains(&line.origin) && line.bottom() <= row.bottom());
+            assert_eq!(words.size.height, line.size.height, "{code}");
+            let least = px(tokens::ROW_TEXT_MIN_WIDTH);
+            assert!(line.size.width >= least, "{code}");
+            assert!(row.size.height <= px(4.0 * ROW_HEIGHT), "{code}: {row:?}");
+            let (force, cancel) = (place("force", cx), place("cancel", cx));
+            let beside = line.right() <= force.left();
+            assert!(beside || line.bottom() <= force.top(), "{code}: {force:?}");
+            assert!(force.right() <= cancel.left(), "{code}");
+            assert_eq!(cancel.right(), px(NARROWEST - 8.0), "{code}");
+            assert!(cancel.bottom() <= row.bottom(), "{code}");
+            layouts.insert(beside);
+        }
+        assert_eq!(layouts.len(), 2, "beside the text and under it");
+    }
+
+    #[gpui::test]
+    fn a_failure_at_the_lower_edge_scrolls_into_view(cx: &mut TestAppContext) {
+        let force_needed = || ForceNeeded.into();
+        let errors: [(fn() -> anyhow::Error, _); 2] = [
+            (denied, "processes-failed"),
+            (force_needed, "processes-still-running"),
+        ];
+        for (error, name) in errors {
+            for view in [View::Ports, View::Processes] {
+                let (section, _, _, cx) = drawn(Some(error), cx);
+                section.update(cx, |section, cx| section.choose(view, Sort::Cpu, cx));
+                cx.run_until_parked();
+                let last = "processes-stop-12";
+                let edge = place(last, cx).bottom() + px(4.0);
+                cx.simulate_resize(size(px(NARROWEST), edge));
+                cx.run_until_parked();
+                click_at(place(last, cx).center(), 1, cx);
+                click_at(place("processes-confirm", cx).center(), 1, cx);
+                let row = place(name, cx);
+                let at = format!("{view:?}, {name}: {row:?} {edge:?}");
+                assert!(row.size.height > px(ROW_HEIGHT), "{at}");
+                assert!(row.bottom() <= edge + px(1.0), "{at}");
+            }
+        }
+    }
+
+    /// From the top of a port row to the top of the next one.
+    const ROW_STEP: Pixels = px(ROW_HEIGHT + tokens::ROW_GAP);
+
+    /// Stops process 11 from the row at `stop` and returns the place of its sentence.
+    fn fail_to_stop(
+        section: &Entity<ProcessesSection>,
+        stop: Point<Pixels>,
+        cx: &mut VisualTestContext,
+    ) -> Bounds<Pixels> {
+        click_at(stop, 1, cx);
+        assert_eq!(place("processes-confirm", cx).center().y, stop.y, "asks");
+        click_at(place("processes-confirm", cx).center(), 1, cx);
+        let phases = phases(section, cx);
+        assert!(matches!(phases[..], [Phase::Failed(_)]), "{phases:?}");
+        let row = place("processes-failed", cx);
+        assert!(row.size.height > px(ROW_HEIGHT), "{row:?}");
+        row
+    }
+
+    #[gpui::test]
+    fn a_process_on_two_ports_says_its_sentence_once_under_the_clicked_row(
+        cx: &mut TestAppContext,
+    ) {
+        for clicked in [1, 0] {
+            let (section, _, _, cx) = drawn_with_ports(Some(denied), &[(3001, 11)], cx);
+            cx.simulate_resize(size(px(NARROWEST), px(600.0)));
+            cx.run_until_parked();
+            let height = |cx: &mut VisualTestContext| {
+                section.read_with(cx, |section, cx| section.wanted_height(cx))
+            };
+            let (before, next) = (height(cx), place("processes-stop-12", cx).top());
+            let mut stop = place("processes-stop-11", cx).center();
+            assert_eq!(place("processes-stop-12", cx).center().y - stop.y, ROW_STEP);
+            if clicked == 0 {
+                stop.y -= ROW_STEP;
+            }
+            let row = fail_to_stop(&section, stop, cx);
+            let top = stop.y - px(ROW_HEIGHT / 2.0);
+            assert!((row.top() - top).abs() < px(1.0), "{clicked}: {row:?}");
+            let extra = row.size.height - px(ROW_HEIGHT);
+            let pushed = place("processes-stop-12", cx).top() - next;
+            assert!((pushed - extra).abs() < px(1.0), "{clicked}: {pushed:?}");
+            let grown = height(cx) - before;
+            assert!((grown - f32::from(pushed)).abs() < 1.0, "{clicked}");
+            assert_eq!(section.read_with(cx, |section, _| section.flows.len()), 1);
+            click_at(place("processes-cancel", cx).center(), 1, cx);
+            assert_eq!(height(cx), before);
+            assert_eq!(place("processes-stop-12", cx).top(), next);
+        }
+    }
+
+    #[gpui::test]
+    fn a_stop_that_no_port_row_began_shows_once_and_its_room_is_counted_once(
+        cx: &mut TestAppContext,
+    ) {
+        let (section, _, _, cx) = drawn_with_ports(None, &[(3001, 11)], cx);
+        cx.simulate_resize(size(px(NARROWEST), px(600.0)));
+        cx.run_until_parked();
+        let height = |cx: &mut VisualTestContext| {
+            section.read_with(cx, |section, cx| section.wanted_height(cx))
+        };
+        let (before, next) = (height(cx), place("processes-stop-12", cx).top());
+        section.update(cx, |section, cx| {
+            let mut flow = StopFlow::ask(11, 1_011, "node");
+            flow.phase = Phase::StillRunning(Some(Reason::ForceNeeded));
+            section.flows.push(flow);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let row = place("processes-still-running", cx);
+        assert!(row.size.height > px(ROW_HEIGHT), "{row:?}");
+        let pushed = f32::from(place("processes-stop-12", cx).top() - next);
+        let grown = height(cx) - before;
+        assert!((grown - pushed).abs() < 1.0, "room {grown}, drawn {pushed}");
+        assert!(cx.debug_bounds("processes-stop-11").is_none(), "one stop");
+    }
+
+    #[gpui::test]
+    fn a_sentence_scrolls_to_the_clicked_row_of_its_process(cx: &mut TestAppContext) {
+        let between = (4000..4020).map(|port| (port, 12));
+        let more: Vec<_> = between.chain([(9229, 11)]).collect();
+        let (section, _, _, cx) = drawn_with_ports(Some(denied), &more, cx);
+        cx.simulate_resize(size(px(NARROWEST), px(260.0)));
+        section.update(cx, |section, cx| {
+            section.ports_rows.reveal(section.shown_ports.len() - 1);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let stop = place("processes-stop-11", cx).center();
+        let row = fail_to_stop(&section, stop, cx);
+        assert!(row.bottom() <= px(261.0), "{row:?}");
+        assert!(row.top() > place("processes-stop-12", cx).top(), "{row:?}");
+    }
+
+    #[gpui::test]
+    fn a_sentence_moves_to_a_port_that_is_left_when_the_clicked_one_closes(
+        cx: &mut TestAppContext,
+    ) {
+        let (section, source, _, cx) = drawn_with_ports(Some(denied), &[(9229, 11)], cx);
+        cx.simulate_resize(size(px(NARROWEST), px(600.0)));
+        cx.run_until_parked();
+        let height = |cx: &mut VisualTestContext| {
+            section.read_with(cx, |section, cx| section.wanted_height(cx))
+        };
+        let stop = place("processes-stop-11", cx).center();
+        let row = fail_to_stop(&section, stop, cx);
+        let between = place("processes-stop-12", cx);
+        assert!(row.top() > between.bottom());
+        let grown = height(cx);
+        source.sockets.lock().unwrap().retain(|s| s.port != 9229);
+        section.update(cx, |section, cx| {
+            section.model.update(cx, |model, cx| {
+                freeze(model.handle.shared());
+                cx.notify();
+            });
+        });
+        cx.run_until_parked();
+        let moved = place("processes-failed", cx);
+        assert!(moved.bottom() <= place("processes-stop-12", cx).top());
+        assert_eq!(moved.size.height, row.size.height);
+        assert_eq!(height(cx), grown - ROW_HEIGHT, "a port less, one sentence");
+    }
+
+    /// Asks to stop `pid` of the fake system, with the pointer off the list.
+    fn ask_to_stop(section: &Entity<ProcessesSection>, pid: i32, cx: &mut VisualTestContext) {
+        section.update(cx, |section, cx| {
+            assert!(!section.hovered);
+            let flow = StopFlow::ask(pid, 1_000 + i64::from(pid), "node");
+            section.flows.push(flow);
+            cx.notify();
+        });
+        cx.run_until_parked();
+    }
+
+    fn show(section: &Entity<ProcessesSection>, view: View, cx: &mut VisualTestContext) {
+        section.update(cx, |section, cx| section.choose(view, Sort::Cpu, cx));
+        cx.run_until_parked();
+    }
+
+    /// Takes a new snapshot of the fake system and draws it.
+    fn sample_again(section: &Entity<ProcessesSection>, cx: &mut VisualTestContext) {
+        section.update(cx, |section, cx| {
+            section.model.update(cx, |model, cx| {
+                freeze(model.handle.shared());
+                cx.notify();
+            });
+        });
+        cx.run_until_parked();
+    }
+
+    fn listen(source: &FakeSource, port: u16, pid: u32) {
+        source.sockets.lock().unwrap().push(ListeningPort {
+            port,
+            address: "127.0.0.1".into(),
+            pid: Pid(pid),
+        });
+    }
+
+    fn ports(section: &Entity<ProcessesSection>, cx: &VisualTestContext) -> Vec<(u16, bool)> {
+        section.read_with(cx, |section, _| {
+            let ports = section.shown_ports.iter();
+            ports.map(|(port, gone)| (port.port, *gone)).collect()
+        })
+    }
+
+    #[gpui::test]
+    fn a_question_in_the_processes_view_does_not_hold_the_ports(cx: &mut TestAppContext) {
+        let (section, source, _, cx) = drawn(None, cx);
+        show(&section, View::Processes, cx);
+        ask_to_stop(&section, 13, cx);
+        assert!(cx.debug_bounds("processes-confirm").is_some());
+        show(&section, View::Ports, cx);
+        assert!(cx.debug_bounds("processes-confirm").is_none());
+        assert_eq!(ports(&section, cx), [(3000, false), (8080, false)]);
+        source.sockets.lock().unwrap().retain(|s| s.port != 8080);
+        listen(&source, 5173, 12);
+        sample_again(&section, cx);
+        assert_eq!(ports(&section, cx), [(3000, false), (5173, false)]);
+        show(&section, View::Processes, cx);
+        assert!(
+            cx.debug_bounds("processes-confirm").is_some(),
+            "the question waits in its view"
+        );
+    }
+
+    #[gpui::test]
+    fn a_question_holds_the_ports_that_show_it(cx: &mut TestAppContext) {
+        let (section, source, _, cx) = drawn(None, cx);
+        ask_to_stop(&section, 11, cx);
+        source.sockets.lock().unwrap().retain(|s| s.port != 3000);
+        listen(&source, 2000, 12);
+        for _ in 0..2 {
+            sample_again(&section, cx);
+            assert_eq!(ports(&section, cx), [(3000, true), (8080, false)]);
+            assert!(cx.debug_bounds("processes-confirm").is_some());
+        }
+        section.update(cx, |section, cx| section.cancel(11, 1_011, cx));
+        cx.run_until_parked();
+        assert_eq!(ports(&section, cx), [(2000, false), (8080, false)]);
+    }
+
+    #[gpui::test]
+    fn a_question_holds_the_processes_that_show_it(cx: &mut TestAppContext) {
+        let (section, source, _, cx) = drawn(None, cx);
+        show(&section, View::Processes, cx);
+        ask_to_stop(&section, 13, cx);
+        let pids = |cx: &VisualTestContext| -> Vec<i32> {
+            section.read_with(cx, |section, _| {
+                section.shown_rows.iter().map(|(row, _)| row.pid).collect()
+            })
+        };
+        let before = pids(cx);
+        assert!(before.contains(&13));
+        let new = crate::service::tests::sample(14, 1, "vite", 0);
+        source.processes.lock().unwrap().insert(0, new);
+        for _ in 0..2 {
+            sample_again(&section, cx);
+            assert_eq!(pids(cx), before);
+        }
+        section.update(cx, |section, cx| section.cancel(13, 1_013, cx));
+        cx.run_until_parked();
+        assert!(pids(cx).contains(&14));
     }
 }

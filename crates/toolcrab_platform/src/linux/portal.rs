@@ -18,8 +18,9 @@ use ashpd::desktop::global_shortcuts::{
 };
 use ashpd::desktop::{CreateSessionOptions, Session};
 
+use super::awake::VersionUnread;
 use super::restart::Backoff;
-use super::shortcuts::{self, AfterSign, Failure, HotkeySetup, PortalSeen, PortalSign};
+use super::shortcuts::{self, AfterSign, Failure, HotkeySetup, PortalSign};
 use crate::{
     HotkeyEvent, HotkeyRequest, Hotkeys, HotkeysState, HotkeysStatus, Support, panic_text,
 };
@@ -33,7 +34,7 @@ pub(super) const SCREENSHOT: &str = "org.freedesktop.portal.Screenshot";
 /// The session's screensaver, which KDE and XFCE serve; also its interface.
 pub(super) const SCREENSAVER: &str = "org.freedesktop.ScreenSaver";
 
-/// The app id for the portal calls made without one (`register_app`), set once at start.
+/// The app id for the portal calls made without one ([`register_app`]), set once at start.
 static APP_ID: OnceLock<String> = OnceLock::new();
 
 pub(crate) fn remember_app_id(app_id: &str) {
@@ -65,15 +66,39 @@ pub(super) fn interface_on(
 ) -> super::awake::InterfaceSeen {
     use super::awake::InterfaceSeen as Seen;
     match portal_seen(connection) {
-        Ok(PortalSeen::Running { .. }) => {
-            Seen::Running(property(connection, interface, "version").ok())
+        Ok(PortalSeen::Running) => {
+            Seen::Running(zbus::block_on(version_of(connection.inner(), interface)))
         }
         Ok(PortalSeen::Startable) => Seen::Startable,
-        Ok(PortalSeen::Missing) | Err(_) => Seen::Missing,
+        Ok(PortalSeen::Missing) => Seen::Missing,
+        Err(_) => Seen::Unknown,
     }
 }
 
-/// Whether `name` has an owner on the bus now.
+/// The version of the portal's `interface`; a portal that is not running is started to ask.
+/// `ashpd` reports 1 for one it could not read.
+pub(super) async fn version_of(
+    connection: &zbus::Connection,
+    interface: &'static str,
+) -> Result<u32, VersionUnread> {
+    use zbus::DBusError;
+
+    let read = async || -> zbus::fdo::Result<zbus::zvariant::OwnedValue> {
+        let properties = zbus::fdo::PropertiesProxy::builder(connection)
+            .destination(DESKTOP)?
+            .path(DESKTOP_PATH)?
+            .build()
+            .await?;
+        let interface =
+            zbus::names::InterfaceName::from_static_str(interface).map_err(zbus::Error::from)?;
+        properties.get(interface, "version").await
+    };
+    let value = read().await.map_err(|error| {
+        VersionUnread::told(interface, Some(error.name().as_str()), error.to_string())
+    })?;
+    u32::try_from(value).map_err(|error| VersionUnread::told(interface, None, error.to_string()))
+}
+
 pub(super) fn has_owner(connection: &zbus::blocking::Connection, name: &'static str) -> bool {
     let owned = || -> zbus::Result<bool> {
         let bus = zbus::blocking::fdo::DBusProxy::new(connection)?;
@@ -82,13 +107,13 @@ pub(super) fn has_owner(connection: &zbus::blocking::Connection, name: &'static 
     owned().unwrap_or(false)
 }
 
-/// The pause before the one retry of a failed connection (`shortcuts::retries`).
+/// The pause before the one retry of a failed connection ([`shortcuts::retries`]).
 const RETRY_AFTER: Duration = Duration::from_secs(3);
 
 /// Whether the portal offers GlobalShortcuts, asked so that a portal not running yet is not
-/// started (every CLI run asks).
+/// started.
 pub(super) fn support_on(connection: &zbus::blocking::Connection) -> Support {
-    shortcuts::hotkeys_support(portal_seen(connection).unwrap_or(PortalSeen::Missing))
+    shortcuts::hotkeys_support(interface_on(connection, SHORTCUTS))
 }
 
 /// What the bus says of the portal's RemoteDesktop; a portal that is not running is not started
@@ -98,7 +123,7 @@ pub(super) fn remote_desktop_on(
 ) -> super::remote_desktop::PortalSeen {
     use super::remote_desktop::PortalSeen as Seen;
     match portal_seen(connection) {
-        Ok(PortalSeen::Running { .. }) => Seen::Running {
+        Ok(PortalSeen::Running) => Seen::Running {
             version: property(connection, REMOTE_DESKTOP, "version").ok(),
             device_types: property(connection, REMOTE_DESKTOP, "AvailableDeviceTypes").ok(),
         },
@@ -107,13 +132,19 @@ pub(super) fn remote_desktop_on(
     }
 }
 
+enum PortalSeen {
+    Running,
+    /// Not running, but the bus starts it on the first call.
+    Startable,
+    Missing,
+}
+
+/// What the bus says of the portal, asked without starting it.
 fn portal_seen(connection: &zbus::blocking::Connection) -> zbus::Result<PortalSeen> {
     let bus = zbus::blocking::fdo::DBusProxy::new(connection)?;
     let name = zbus::names::BusName::from_static_str(DESKTOP)?;
     if bus.name_has_owner(name)? {
-        return Ok(PortalSeen::Running {
-            shortcuts_version: property(connection, SHORTCUTS, "version").ok(),
-        });
+        return Ok(PortalSeen::Running);
     }
     let startable = bus
         .list_activatable_names()?
@@ -194,7 +225,8 @@ enum Ask {
 
 struct PortalHotkeys {
     shared: Arc<Shared>,
-    /// The id the desktop knows the app by, and its entry's name (`desktop_entry::install`).
+    /// The id the desktop knows the app by, and its entry's name
+    /// ([`super::desktop_entry::install`]).
     app_id: String,
     /// Dropping the handle ends the portal thread.
     ask: mpsc::Sender<Ask>,
@@ -253,13 +285,13 @@ impl Hotkeys for PortalHotkeys {
     }
 }
 
+/// Decision record: `docs/adr/0010-linux-dbus-and-portals.md`.
 pub(crate) fn register_hotkeys(
     app_id: &str,
     requests: Vec<HotkeyRequest>,
     on_event: Box<dyn Fn(HotkeyEvent) + Send>,
 ) -> Box<dyn Hotkeys> {
     let ids: Vec<&'static str> = requests.iter().map(|request| request.id).collect();
-    // Binding no ids would wipe the keys the desktop keeps for this app.
     let state = if ids.is_empty() {
         HotkeysState::Ready
     } else {
@@ -371,12 +403,14 @@ enum Ended {
     Stopped,
     /// The bound hotkeys stopped after working for `worked`.
     Lost { worked: Duration },
-    /// The connection is of no use any more, nothing bound on it (`shortcuts::AfterSign::Stale`).
+    /// The connection is of no use any more, nothing bound on it ([`AfterSign::Stale`]).
     Stale,
 }
 
 /// Binds on the `current` connection (its number and the portal it talks to) and answers the
 /// asks for that session until a sign or the handle's end stops it.
+///
+/// Decision record: `docs/adr/0010-linux-dbus-and-portals.md`.
 fn serve_session(
     portal: &GlobalShortcuts,
     requests: &[HotkeyRequest],
@@ -429,7 +463,6 @@ fn serve_session(
             Ok(Ask::Stop) | Err(_) => break Ended::Stopped,
         }
     };
-    // Otherwise the session is closed already or unknown to the portal that is there now.
     if let (Ended::Stopped, Some(session)) = (&ended, session) {
         let _ = zbus::block_on(session.close());
     }
@@ -437,10 +470,10 @@ fn serve_session(
 }
 
 /// A connection to the portal, the status saying each failure. After one, the next
-/// `Ask::Bind` connects anew: the registration under `app_id` is a new connection's first call,
-/// so only a new one repeats it (after `desktop_entry::install`, with one more try a moment
-/// later while the desktop notices the new entry). `after_loss`: the hotkeys worked until the
-/// portal went away, so a failure that `shortcuts::retries` is tried again by itself, the
+/// [`Ask::Bind`] connects anew: the registration under `app_id` is a new connection's first call,
+/// so only a new one repeats it (after [`super::desktop_entry::install`], with one more try a
+/// moment later while the desktop notices the new entry). `after_loss`: the hotkeys worked until
+/// the portal went away, so a failure that [`shortcuts::retries`] is tried again by itself, the
 /// pause growing. `None` once the handle is gone.
 fn connected(
     app_id: &str,
@@ -483,7 +516,7 @@ fn connected(
     }
 }
 
-/// Waits for the next `Ask::Bind`, skipping the rest; `false` once the handle is gone.
+/// Waits for the next [`Ask::Bind`], skipping the rest; `false` once the handle is gone.
 fn asked_to_bind(asked: &mpsc::Receiver<Ask>) -> bool {
     loop {
         match asked.recv() {
@@ -494,7 +527,7 @@ fn asked_to_bind(asked: &mpsc::Receiver<Ask>) -> bool {
     }
 }
 
-/// Waits `pause`, cut short by an `Ask::Bind`; `false` once the handle is gone.
+/// Waits `pause`, cut short by an [`Ask::Bind`]; `false` once the handle is gone.
 fn rest(asked: &mpsc::Receiver<Ask>, pause: Duration) -> bool {
     let until = Instant::now() + pause;
     loop {
@@ -514,7 +547,7 @@ async fn portal_owner(connection: &zbus::Connection) -> Option<String> {
     Some(owner.to_string())
 }
 
-/// `shortcuts::hotkey_setup` in this session, for a portal of GlobalShortcuts `version`.
+/// [`shortcuts::hotkey_setup`] in this session, for a portal of GlobalShortcuts `version`.
 fn setup_for(version: u32, app_id: &str) -> Option<HotkeySetup> {
     let session = super::session::current()?;
     shortcuts::hotkey_setup(version, &session.desktop, app_id, |program| {
@@ -523,6 +556,8 @@ fn setup_for(version: u32, app_id: &str) -> Option<HotkeySetup> {
 }
 
 /// A new connection registered under `app_id` with the GlobalShortcuts portal on it.
+///
+/// Decision record: `docs/adr/0010-linux-dbus-and-portals.md`.
 async fn connect(app_id: &str) -> Result<(zbus::Connection, GlobalShortcuts), HotkeysState> {
     let failed =
         |error: &dyn std::fmt::Display| shortcuts::state_after(Failure::Error(&error.to_string()));
@@ -530,8 +565,6 @@ async fn connect(app_id: &str) -> Result<(zbus::Connection, GlobalShortcuts), Ho
         .await
         .map_err(|error| failed(&error))?;
     let app_id = ashpd::AppID::try_from(app_id).map_err(|error| failed(&error))?;
-    // Must be the connection's first portal call: the registry refuses a connection that the
-    // portal already knows.
     ashpd::register_host_app_with_connection(connection.clone(), app_id)
         .await
         .map_err(|error| failed(&error))?;
@@ -603,6 +636,8 @@ fn failure_state(error: &ashpd::Error) -> HotkeysState {
 /// Reads the portal's signals and its bus name's owner changes on their own threads, which end
 /// with the connection and tell `signs` of everything that can stop the hotkeys, as signs of
 /// connection `generation`. Subscribed before the first bind, so no early signal is missed.
+///
+/// Decision record: `docs/adr/0010-linux-dbus-and-portals.md`.
 fn listen(
     connection: &zbus::Connection,
     ids: &[&'static str],
@@ -610,8 +645,6 @@ fn listen(
     signs: &mpsc::Sender<Ask>,
     generation: u64,
 ) -> zbus::Result<()> {
-    // The namespace also covers the session objects, whose `Closed` the portal sends. The bus
-    // matches the well-known sender against its owner at each signal, also after a restart.
     let portal = zbus::MatchRule::builder()
         .msg_type(zbus::message::Type::Signal)
         .sender(DESKTOP)?

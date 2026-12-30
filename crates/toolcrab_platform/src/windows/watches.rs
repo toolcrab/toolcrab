@@ -1,8 +1,8 @@
-//! The key watches (`watch_key_downs`, `watch_escape`) and the app watch (`watch_activations`),
-//! each calling back on the thread that made it, which must pump messages (the main thread).
-//! One low-level keyboard hook serves every key watch, on the `toolcrab-keys` thread while at
-//! least one is held, so a busy main thread never slows the keyboard: it passes each key on and
-//! posts each key-down (`watch_model::KeyState`) to a message-only window of that thread. A
+//! The key watches ([`watch_key_downs`], [`watch_escape`]) and the app watch
+//! ([`watch_activations`]), each calling back on the thread that made it, which must pump messages
+//! (the main thread). One low-level keyboard hook serves every key watch, on the `toolcrab-keys`
+//! thread while at least one is held, so a busy main thread never slows the keyboard: it passes
+//! each key on and posts each key-down ([`KeyState`]) to a message-only window of that thread. A
 //! foreground change comes from an out-of-context WinEvent hook, which Windows calls back on the
 //! thread that installed it.
 
@@ -228,9 +228,8 @@ impl Drop for Activations {
     }
 }
 
-/// Calls `on_activate` on this thread each time a window of another app comes to the front,
-/// the shell's passing switch windows aside (`watch_model::activation_counts`), until the
-/// result is dropped.
+/// Calls `on_activate` on this thread each time a window of another app comes to the front, the
+/// shell's passing switch windows aside ([`activation_counts`]), until the result is dropped.
 pub(crate) fn watch_activations(
     on_activate: Box<dyn Fn() + Send>,
 ) -> Result<Box<dyn ActivationWatch>> {

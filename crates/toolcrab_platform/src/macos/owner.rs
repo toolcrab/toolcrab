@@ -1,6 +1,6 @@
 //! Which app a process belongs to. A browser plays audio from a helper process; the user wants
 //! to see the browser. Steps: ask macOS which process is "responsible" for the helper, then
-//! walk up the parent processes (at most `MAX_DEPTH` steps) until one is a regular app.
+//! walk up the parent processes (at most [`MAX_DEPTH`] steps) until one is a regular app.
 
 use std::ffi::{CStr, c_char, c_int, c_void};
 use std::sync::OnceLock;
@@ -69,8 +69,7 @@ type ResponsibleFn = unsafe extern "C" fn(c_int) -> c_int;
 
 /// The "responsible" process macOS tracks for `pid` (for example the browser for its audio
 /// helper). This is a PRIVATE libSystem function, `responsibility_get_pid_responsible_for_pid`,
-/// looked up at run time; if a macOS version drops it, this returns `None` and the parent walk
-/// alone is used.
+/// looked up at run time; if a macOS version drops it, this returns `None`.
 fn responsible_pid(pid: i32) -> Option<i32> {
     static FUNCTION: OnceLock<Option<ResponsibleFn>> = OnceLock::new();
     let function = FUNCTION.get_or_init(|| {

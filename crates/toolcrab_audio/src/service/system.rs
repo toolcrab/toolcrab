@@ -33,11 +33,11 @@ pub fn known_after(before: Option<&SystemOutput>, now: &SystemOutput) -> SystemO
     }
 }
 
-/// The notice for the change from `before` (the last known state, `known_after`) to `now`;
-/// none for the first state seen, for a switch to another device, or when nothing the user
-/// hears changed. The mute and the volume count as changed only when both are known, so a
-/// reading that fails for a moment shows nothing. A device without a volume control shows the
-/// notice only for mute changes.
+/// The notice for the change from `before` (the last known state, [`known_after`]) to `now`; none
+/// for the first state seen, for a switch to another device, or when nothing the user hears
+/// changed. The mute and the volume count as changed only when both are known, so a reading that
+/// fails for a moment shows nothing. A device without a volume control shows the notice only for
+/// mute changes.
 pub fn volume_notice(before: Option<&SystemOutput>, now: &SystemOutput) -> Option<Notice> {
     let before = before?;
     if before.device != now.device || now.device.is_none() {

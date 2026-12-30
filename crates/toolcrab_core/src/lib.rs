@@ -1,17 +1,13 @@
-//! Core building blocks shared by all features: the `Feature` trait, the `Registry` that
-//! starts, stops and dispatches commands to features, the app `Settings` and the `setting`
-//! registry that describes them, a safe file write, a kept or moved-aside copy of a broken file, the config migrations (`migrate`),
-//! a feature's versioned JSON file (`VersionedFile`), the watcher `lease` of a sampler thread and
-//! the `notice` channel from features to the closed island and the `duck` hold that lowers
-//! other apps while one records, the shared watch and read of selections in other apps and the
-//! press of an app's own Copy (`selection`), a stored choice of items from a list (`choice`), days
-//! for lists grouped by day (`calendar`) and where a floating panel opens (`PanelPlace`).
-//! Knows nothing about UI, and reaches the OS only through `toolcrab_platform`.
+//! Core building blocks shared by all features: the [`Feature`] trait, the [`Registry`] that
+//! starts, stops and dispatches commands to features, the app [`Settings`] and the [`setting`]
+//! registry that describes them. Knows nothing about UI, and reaches the OS only through
+//! [`toolcrab_platform`].
 
 pub mod calendar;
 pub mod choice;
 mod commands;
 pub mod duck;
+pub mod fault;
 mod files;
 pub mod lease;
 mod migrate;
@@ -26,7 +22,7 @@ mod versioned;
 
 pub use commands::{
     AgentLabel, Caller, CallerId, Command, CommandError, CommandSpec, Effect, ErrorCode, Gate,
-    LogArgs, Rules, When, acting_agent, as_agent, validate_args,
+    LogArgs, Logged, Rules, When, acting_agent, as_agent, validate_args,
 };
 pub use files::{
     has_broken_copy, keep_bytes_as, keep_copy, keep_copy_as, kept_copies, move_aside,
@@ -41,7 +37,7 @@ use anyhow::Result;
 use serde_json::Value;
 use toolcrab_platform::Capability;
 
-/// A `Feature::prepare` job.
+/// A [`Feature::prepare`] job.
 pub type Prepare = Box<dyn FnOnce() + Send>;
 
 /// Name of the built-in command that lists all available commands.
@@ -73,14 +69,14 @@ pub trait Feature {
         None
     }
 
-    /// Whether this session offers `capability` to the feature (its `needs`, a command's
-    /// `Rules::needs`).
+    /// Whether this session offers `capability` to the feature (its [`Feature::needs`], a command's
+    /// [`Rules::needs`]).
     fn offers(&self, capability: Option<Capability>) -> bool {
         toolcrab_platform::capabilities().offers(capability)
     }
 
-    /// Whether this session offers what the feature `needs`. An unavailable feature never
-    /// starts and offers no command.
+    /// Whether this session offers what the feature needs ([`Feature::needs`]). An unavailable
+    /// feature never starts and offers no command.
     fn available(&self) -> bool {
         self.offers(self.needs())
     }
@@ -100,7 +96,7 @@ pub trait Feature {
     /// Starts the feature. On error the feature counts as stopped.
     fn start(&mut self) -> Result<()>;
 
-    /// Stops the feature and releases what `start` acquired.
+    /// Stops the feature and releases what [`Feature::start`] acquired.
     fn stop(&mut self);
 
     /// Commands this feature offers while running. Names start with `<id>.`.
@@ -108,34 +104,34 @@ pub trait Feature {
         Vec::new()
     }
 
-    /// A slow reading `handle(command)` would otherwise do on the main thread, for the caller
-    /// to run on a worker right before dispatching it; `None`: nothing to prepare. Must only
-    /// read: the command may still be refused.
+    /// A slow reading [`Feature::handle`] would otherwise do on the main thread, for the caller to
+    /// run on a worker right before dispatching it; `None`: nothing to prepare. Must only read: the
+    /// command may still be refused.
     fn prepare(&self, _command: &Command) -> Option<Prepare> {
         None
     }
 
-    /// Runs one of `commands()`. The registry has already checked the name and validated the
-    /// arguments against the spec.
+    /// Runs one of [`Feature::commands`]. The registry has already checked the name and validated
+    /// the arguments against the spec. An error whose detail the feature has logged is
+    /// [`Logged::mark`]ed.
     fn handle(&mut self, command: Command) -> Result<Value> {
         anyhow::bail!("unknown command `{}`", command.name)
     }
 }
 
-/// What the settings window shows about one feature.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FeatureInfo {
     pub id: &'static str,
     pub name: &'static str,
     pub description: &'static str,
     pub running: bool,
-    /// `Feature::private_switch`.
+    /// [`Feature::private_switch`].
     pub private_switch: bool,
-    /// `Feature::needs`.
+    /// [`Feature::needs`].
     pub needs: Option<Capability>,
-    /// `Feature::available`.
+    /// [`Feature::available`].
     pub available: bool,
-    /// `Feature::limit`.
+    /// [`Feature::limit`].
     pub limit: Option<&'static str>,
 }
 
@@ -154,7 +150,6 @@ impl FeatureInfo {
     }
 }
 
-/// Holds all registered features and whether each one is running.
 #[derive(Default)]
 pub struct Registry {
     entries: Vec<Entry>,
@@ -166,7 +161,7 @@ struct Entry {
 }
 
 impl Registry {
-    /// Adds a feature in the stopped state. Call `sync` to start it.
+    /// Adds a feature in the stopped state. Call [`Registry::sync`] to start it.
     pub fn register(&mut self, feature: Box<dyn Feature>) {
         self.entries.push(Entry {
             feature,
@@ -234,7 +229,7 @@ impl Registry {
         specs
     }
 
-    /// The warm-up the running feature that owns `command` asks for (`Feature::prepare`).
+    /// The warm-up the running feature that owns `command` asks for ([`Feature::prepare`]).
     pub fn prepare(&self, command: &Command) -> Option<Prepare> {
         let (feature_id, _) = command.name.split_once('.')?;
         self.entries
@@ -295,21 +290,10 @@ impl Registry {
         entry
             .feature
             .handle(command)
-            .map_err(|error| CommandError::new(error_code(&error), format!("{error:#}")))
+            .map_err(|error| CommandError::of_feature(&error))
     }
 }
 
-/// `Internal` for a feature error caused by an IO error (a file or system call failed), else
-/// `Failed`.
-fn error_code(error: &anyhow::Error) -> ErrorCode {
-    if error.chain().any(|cause| cause.is::<std::io::Error>()) {
-        ErrorCode::Internal
-    } else {
-        ErrorCode::Failed
-    }
-}
-
-/// Says what is off and how it gets turned on.
 fn not_running_message(id: &str) -> String {
     format!(
         "feature `{id}` is not running: it is turned off or did not start. Turn it on with \
@@ -328,7 +312,6 @@ fn commands_spec() -> CommandSpec {
 #[cfg(test)]
 pub(crate) use testing::TempDir;
 
-/// A test directory guard; see `testing::TempDir`.
 #[cfg(test)]
 pub(crate) fn test_dir(name: &str) -> TempDir {
     TempDir::new(name)
@@ -569,7 +552,6 @@ mod tests {
         for absent in Capability::ALL {
             let without = Capabilities::ALL.with(absent, Support::Absent);
             let session = Rc::new(Cell::new(without));
-            // What requires the absent one is not offered either.
             let lacks = |id: &str| {
                 Capability::ALL
                     .into_iter()
@@ -680,11 +662,7 @@ mod tests {
         assert_eq!(
             *log.borrow(),
             [
-                "a:start", // a on
-                "a:stop", "b:start", // a off, b on
-                "a:start", // both on
-                "a:stop",  // only b
-                "b:stop",  // none
+                "a:start", "a:stop", "b:start", "a:start", "a:stop", "b:stop",
             ]
         );
     }
@@ -705,13 +683,11 @@ mod tests {
     fn enabling_one_feature_reports_only_the_retried_failing_one_under_its_own_id() {
         let (mut registry, _, flags) = registry(&["audio", "timer", "color"]);
         flags[0].set(true);
-        // Launch: audio fails and stays enabled but stopped; timer is off.
         let errors = registry.sync(&|id| id != "timer");
         assert_eq!(
             errors.iter().map(|(id, _)| *id).collect::<Vec<_>>(),
             ["audio"]
         );
-        // The user turns timer on: audio is retried and fails again, timer runs.
         let errors = registry.sync(&|_| true);
         assert_eq!(
             errors.iter().map(|(id, _)| *id).collect::<Vec<_>>(),
@@ -721,7 +697,6 @@ mod tests {
         assert!(registry.is_running("timer"));
         assert!(registry.is_running("color"));
         assert!(!registry.is_running("audio"));
-        // Turning timer off again also reports audio only, and stops timer.
         let errors = registry.sync(&|id| id != "timer");
         assert_eq!(
             errors.iter().map(|(id, _)| *id).collect::<Vec<_>>(),
@@ -758,7 +733,6 @@ mod tests {
         assert_eq!(registry.sync(&|_| true).len(), 1);
         flags[0].set(false);
         assert!(registry.sync(&|_| true).is_empty());
-        // Now running: another sync must not start it a third time.
         registry.sync(&|_| true);
         assert_eq!(*log.borrow(), ["flaky:start", "flaky:start"]);
     }
@@ -939,7 +913,6 @@ mod tests {
             .iter()
             .map(|f| (f.id, f.name, f.description, f.running))
             .collect();
-        // The fakes keep the default name (the id) and an empty description.
         assert_eq!(
             summary,
             [

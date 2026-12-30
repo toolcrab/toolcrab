@@ -16,7 +16,6 @@ use crate::service::files::service::FolderStatus;
 
 const LINE: f32 = 15.0;
 
-/// The height of `lines` lines of the text.
 pub(super) fn height(lines: usize) -> f32 {
     lines as f32 * LINE
 }
@@ -99,13 +98,14 @@ impl LauncherSection {
 
     /// Counts the lines of the text at the width of the list as soon as the field asks for files, so
     /// that the section has its height when the text shows.
+    ///
+    /// Decision record: `docs/adr/0049-launcher-render-follows-state.md`.
     pub(super) fn measure_searched(&mut self, window: &mut Window, cx: &App) {
         let may_show = self.file_state == FileState::Ready && self.asked.asks_files();
         let text = may_show.then(|| self.searched_text(cx)).flatten();
         let lines = text.map_or(0, |text| {
             let size = px(tokens::TEXT_SMALL);
             match toolcrab_ui::wrapped_lines(&text, size, self.list_width(), window) {
-                // It cannot be shaped: nothing of it shows then.
                 usize::MAX => 1,
                 lines => lines,
             }
@@ -113,7 +113,6 @@ impl LauncherSection {
         if lines != self.searched_lines {
             self.searched_lines = lines;
             self.lay_out();
-            // For the island, which read this section's height before.
             window.request_animation_frame();
         }
     }

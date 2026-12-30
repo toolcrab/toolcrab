@@ -1,17 +1,20 @@
 //! The engine interface speech runs on: the unit to speak, load options, limits and errors.
+//! The limits mirror the helper's "Limits" (its crate docs): a unit outside them fails here
+//! without a round trip.
+//!
+//! Decision record: `docs/adr/0102-tts-helper-process.md`.
 
 use std::fmt;
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 
 /// Sample rate of the PCM an engine delivers, in Hz (s16, mono).
 pub const SAMPLE_RATE: u32 = 24_000;
 
-// Mirrors the helper's "Limits" (its crate docs); fails here without a round trip.
-
 /// Most characters (Unicode scalar values) in a unit's text.
 pub const MAX_TEXT_CHARS: usize = 500;
-/// Longest unit `duration`, in seconds.
+/// Longest [`Unit::duration`], in seconds.
 pub const MAX_DURATION_SECS: f64 = 30.0;
 /// Fewest sampling steps.
 pub const MIN_STEPS: u32 = 1;
@@ -23,7 +26,7 @@ pub const MAX_T_SHIFT: f32 = 1.0;
 pub const DEFAULT_STEPS: u32 = 32;
 /// The engine's default seed.
 pub const DEFAULT_SEED: u64 = 42;
-/// Codec frames per second: a given `duration` is rounded down to whole 40 ms frames.
+/// Codec frames per second: a given [`Unit::duration`] is rounded down to whole 40 ms frames.
 pub const FRAME_RATE: u32 = 25;
 
 /// A reference voice: a pre-encoded `.rvq` file and the transcript of its audio.
@@ -59,7 +62,7 @@ impl Unit {
         }
     }
 
-    /// `Error::BadRequest` unless the unit is within the limits.
+    /// [`Error::BadRequest`] unless the unit is within the limits.
     pub fn check(&self) -> Result<()> {
         if self.text.trim().is_empty() {
             return Err(Error::BadRequest("empty text".into()));
@@ -122,10 +125,11 @@ pub enum Error {
     /// The unit was refused or failed (limits, missing voice file, failed synthesis); the engine
     /// stays usable.
     BadRequest(String),
-    /// The cancel flag was set; the engine is stopped, load again.
+    /// The cancel flag was set; a loaded model stays loaded.
     Cancelled,
-    /// Starting or talking to the engine failed for another reason.
-    Io(String),
+    /// The engine did not start: the system refused the helper or a thread. `kind` is the system's
+    /// own, `reason` its text with what was tried.
+    Io { kind: io::ErrorKind, reason: String },
     /// The shared memory budget refused the load: other models in use take the room.
     NoRoom(toolcrab_engine_kit::NoRoom),
 }
@@ -141,7 +145,7 @@ impl fmt::Display for Error {
             }
             Self::BadRequest(why) => write!(f, "cannot speak this text: {why}"),
             Self::Cancelled => f.write_str("cancelled"),
-            Self::Io(why) => write!(f, "speech engine I/O: {why}"),
+            Self::Io { reason, .. } => write!(f, "speech engine I/O: {reason}"),
             Self::NoRoom(why) => write!(f, "cannot load the speech model: {why}"),
         }
     }
@@ -160,10 +164,11 @@ pub trait Engine: Send + Sync {
     fn load(&self, model: &Path, codec: &Path, options: &LoadOptions) -> Result<Self::Loaded>;
 
     /// Speaks `unit`. Calls `on_audio` with each piece of PCM ([`SAMPLE_RATE`], mono) as it
-    /// arrives; returns the total samples. Returns `Error::Cancelled` soon after `cancel` is set,
-    /// with no `on_audio` call after the cancel is seen; the model stays loaded and no sound of
-    /// the cancelled unit reaches a later one. After `HelperDied`, `GivenUpDied` or `NotLoaded`
-    /// the model is gone: [`Engine::is_alive`] is false and the caller loads again.
+    /// arrives; returns the total samples. Returns [`Error::Cancelled`] soon after `cancel` is
+    /// set, with no `on_audio` call after the cancel is seen; the model stays loaded and no sound
+    /// of the cancelled unit reaches a later one. After [`Error::HelperDied`],
+    /// [`Error::GivenUpDied`] or [`Error::NotLoaded`] the model is gone: [`Engine::is_alive`] is
+    /// false and the caller loads again.
     fn speak(
         &self,
         model: &Self::Loaded,
@@ -172,8 +177,8 @@ pub trait Engine: Send + Sync {
         cancel: &AtomicBool,
     ) -> Result<usize>;
 
-    /// `speak`, calling `on_start` once when the engine begins this unit: after the rest of a
-    /// given-up one, before its sound.
+    /// [`Engine::speak`], calling `on_start` once when the engine begins this unit: after the
+    /// rest of a given-up one, before its sound.
     fn speak_with_start(
         &self,
         model: &Self::Loaded,
@@ -186,8 +191,8 @@ pub trait Engine: Send + Sync {
         self.speak(model, unit, on_audio, cancel)
     }
 
-    /// False once the loaded model is gone; the next `speak` fails (`HelperDied` or `NotLoaded`)
-    /// and the caller loads again.
+    /// False once the loaded model is gone; the next [`Engine::speak`] fails
+    /// ([`Error::HelperDied`] or [`Error::NotLoaded`]) and the caller loads again.
     fn is_alive(&self, model: &Self::Loaded) -> bool;
 }
 

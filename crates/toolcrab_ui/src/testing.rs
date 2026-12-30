@@ -1,4 +1,4 @@
-//! A quiet `Host`, a registry of fake selection actions, a shared fake pasteboard and a fake
+//! A quiet [`Host`], a registry of fake selection actions, a shared fake pasteboard and a fake
 //! phrase source for UI tests (feature `test-support`; not part of the app).
 
 use std::cell::{Cell, RefCell};
@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use gpui::{App, Global, Subscription};
-use toolcrab_core::{CommandSpec, Effect, Settings, validate_args};
+use toolcrab_core::{CommandError, CommandSpec, Effect, ErrorCode, Settings, validate_args};
 use toolcrab_platform::keeper::{Board, Earlier};
 use toolcrab_platform::{
     HotkeyBinding, Hotkeys, HotkeysState, HotkeysStatus, Pasteboard, PasteboardContent,
@@ -19,12 +19,48 @@ use crate::feature::{Action, FeatureUi, OnChange, Run, SelectionAction, UiRegist
 use crate::host::Host;
 use crate::phrase::{Hearing, Offer, PhraseSource, Phrases};
 
+/// The click number `click_count` of a row of clicks, at `position`.
+#[cfg(test)]
+pub(crate) fn click_at(
+    position: gpui::Point<gpui::Pixels>,
+    click_count: usize,
+    window: &mut gpui::VisualTestContext,
+) {
+    let button = gpui::MouseButton::Left;
+    window.simulate_event(gpui::MouseDownEvent {
+        button,
+        position,
+        click_count,
+        ..Default::default()
+    });
+    window.simulate_event(gpui::MouseUpEvent {
+        button,
+        position,
+        click_count,
+        ..Default::default()
+    });
+    window.run_until_parked();
+}
+
+/// The key `name`, down and up.
+#[cfg(test)]
+pub(crate) fn press_key(name: &'static str, window: &mut gpui::VisualTestContext) {
+    let keystroke = gpui::Keystroke::parse(name).unwrap();
+    window.simulate_event(gpui::KeyDownEvent {
+        keystroke: keystroke.clone(),
+        is_held: false,
+        prefer_character_input: false,
+    });
+    window.simulate_event(gpui::KeyUpEvent { keystroke });
+    window.run_until_parked();
+}
+
 /// The settings the quiet host gives; set it as a global next to the host.
 pub struct TestSettings(pub Settings);
 
 impl Global for TestSettings {}
 
-/// A host that reads `TestSettings` and otherwise does nothing: commands fail, nothing leaves
+/// A host that reads [`TestSettings`] and otherwise does nothing: commands fail, nothing leaves
 /// the panels, every feature runs and the settings loaded at start. Override a field with
 /// struct update (`Host { dispatch: …, ..quiet_host() }`).
 pub fn quiet_host() -> Host {
@@ -34,6 +70,12 @@ pub fn quiet_host() -> Host {
         update: |_, _| {},
         store: |_, _, _| {},
         dispatch: |_, _| false,
+        ask: |_, _| {
+            Err(CommandError::new(
+                ErrorCode::FeatureNotRunning,
+                "a quiet host",
+            ))
+        },
         leaves_panels: |_| false,
         is_running: |_, _| true,
         show_tool: |_, _| {},
@@ -106,7 +148,7 @@ pub fn check_actions(actions: &[Action], commands: &[CommandSpec]) {
     }
 }
 
-/// A fake pasteboard (`keeper::Board`) that every board `open` gives shares.
+/// A fake pasteboard ([`Board`]) that every board [`SharedBoard::open`] gives shares.
 #[derive(Clone)]
 pub struct SharedBoard(pub Arc<Board>);
 

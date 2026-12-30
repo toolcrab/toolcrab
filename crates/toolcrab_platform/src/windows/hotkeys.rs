@@ -1,8 +1,8 @@
-//! System-wide hotkeys through `RegisterHotKey` on the `toolcrab-hotkeys` thread: registered
-//! for the thread (no window), so `WM_HOTKEY` arrives in its message queue and `on_event` runs
-//! there. A double tap (`Key::Twice`) is watched by a low-level keyboard hook on the same
-//! thread, installed only while one is asked for. Dropping the handle quits the thread, which
-//! unregisters every key and removes the hook.
+//! System-wide hotkeys through `RegisterHotKey` on the `toolcrab-hotkeys` thread: registered for
+//! the thread (no window), so `WM_HOTKEY` arrives in its message queue and the event handler runs
+//! there. A double tap ([`Key::Twice`]) is watched by a low-level keyboard hook on the same thread,
+//! installed only while one is asked for. Dropping the handle quits the thread, which unregisters
+//! every key and removes the hook.
 
 use std::sync::mpsc;
 use std::thread::JoinHandle;
@@ -28,8 +28,8 @@ use super::paste::is_down;
 use crate::hotkey::bind_each;
 use crate::{DoubleTap, HotkeyEvent, HotkeyRequest, Hotkeys, HotkeysState, HotkeysStatus, Key};
 
-/// A key event the hook passes on to the thread's loop: `wParam` is the virtual key with
-/// `UP_BIT` for a release, `lParam` the event's time in milliseconds.
+/// A key event the hook passes on to the thread's loop: `wParam` is the virtual key with [`UP_BIT`]
+/// for a release, `lParam` the event's time in milliseconds.
 const WM_TAP_KEY: u32 = WM_APP + 1;
 const UP_BIT: usize = 1 << 16;
 
@@ -217,7 +217,6 @@ fn run(
         if let Key::Twice(key, side) = hotkey.key {
             if hook.is_none() {
                 hurry_hook_thread();
-                // This thread pumps messages and removes the hook below before it ends.
                 let installed = low_level_hook(WH_KEYBOARD_LL, Some(on_key));
                 hook = Some(installed.context("cannot watch the keyboard for a double tap")?);
             }

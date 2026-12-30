@@ -34,7 +34,7 @@ pub const TILE_MIN_WIDTH: f32 = 76.0;
 pub const TILE_HEIGHT: f32 = 84.0;
 /// The most lines of text under a tile's icon: its title, and a toggle's state.
 pub const TILE_TEXT_LINES: usize = 2;
-/// The height of a tile that has a row of its own (`Layout::List`).
+/// The height of a tile that has a row of its own ([`Layout::List`]).
 pub const LINE_HEIGHT: f32 = 44.0;
 /// The height of a file, which has a row of its own in both layouts: its name over its folder,
 /// and the outline.
@@ -67,9 +67,9 @@ pub const PHRASE_BUTTON_HEIGHT: f32 = 28.0;
 pub const OPEN_GUARD: Duration = Duration::from_millis(600);
 /// How long the selection stays on a file before its picture is asked for.
 pub const PICTURE_REST: Duration = Duration::from_millis(150);
-/// The letters and digits a text needs before `Filter::All` asks for files.
+/// The letters and digits a text needs before [`Filter::All`] asks for files.
 pub const MIN_LETTERS_IN_ALL: usize = 2;
-/// The letters and digits a text needs before `Filter::Files` asks for files.
+/// The letters and digits a text needs before [`Filter::Files`] asks for files.
 pub const MIN_LETTERS_IN_FILES: usize = 1;
 
 /// How the tiles stand.
@@ -163,19 +163,19 @@ pub enum FileHeading {
 /// What a tile stands for.
 #[derive(Debug, Clone, PartialEq)]
 pub enum TileKind {
-    /// The only kind whose key `Launcher::open` may get.
+    /// The only kind whose key [`crate::service::launcher::Launcher::open`] may get.
     App,
     Action(Action),
-    /// Never an `Item`, and so never in `Snapshot::items`.
+    /// Never an [`Item`], and so never in [`Snapshot::items`].
     File(Arc<FileRow>),
 }
 
-/// One tile. An app of `MostUsed` has a second one in `All`, so a tile is told apart by its
-/// group and key, never by its title.
+/// One tile. An app of [`Group::MostUsed`] has a second one in [`Group::All`], so a tile is told
+/// apart by its group and key, never by its title.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Tile {
     pub group: Group,
-    /// `Item::key`; for a file its exact path in a form of its own, not to be read back.
+    /// [`Item::key`]; for a file its exact path in a form of its own, not to be read back.
     pub key: String,
     pub title: String,
     pub kind: TileKind,
@@ -184,7 +184,7 @@ pub struct Tile {
 }
 
 impl Tile {
-    /// The tile of `row` in `Group::Files` under `heading` with `score`, that for the text it is
+    /// The tile of `row` in [`Group::Files`] under `heading` with `score`, that for the text it is
     /// shown for.
     fn of_file(row: &FileRow, score: Score, heading: Option<FileHeading>) -> Self {
         // `Debug` keeps apart the names that are not valid Unicode.
@@ -261,11 +261,11 @@ impl Tile {
 #[derive(Debug, Default)]
 pub struct Guard {
     every: Option<Instant>,
-    /// By `Tile::key`, so a tile and its second one under another heading are held together.
+    /// By [`Tile::key`], so a tile and its second one under another heading are held together.
     tiles: Vec<(String, Instant)>,
     /// Like `tiles`, until the user changes the list. A key held again is in it twice.
     replaced: Vec<(String, Instant)>,
-    /// The `Tile::key`s whose opening has not ended.
+    /// The [`Tile::key`]s whose opening has not ended.
     pending: Vec<String>,
 }
 
@@ -283,7 +283,7 @@ impl Guard {
         self.replaced.extend(held);
     }
 
-    /// Ends what `hold_replaced` began: the user made a new list. What ran stays held.
+    /// Ends what [`Guard::hold_replaced`] began: the user made a new list. What ran stays held.
     pub fn release_replaced(&mut self) {
         self.replaced.clear();
     }
@@ -427,7 +427,6 @@ pub fn file_state(
         matches!(status.state, FolderState::Waiting | FolderState::Reading)
             && !status.is_still_refused
     };
-    // One that cannot be read must not look as if it were being read for ever.
     if !is_read && (folders.is_empty() || folders.iter().any(is_coming)) {
         FileState::Reading
     } else {
@@ -439,9 +438,9 @@ pub fn file_state(
 /// gives no file.
 #[derive(Debug, Clone, Default)]
 pub struct FileAnswer {
-    /// `FileSearch::results`.
+    /// [`crate::service::files::search::FileSearch::results`].
     pub results: Arc<FileResults>,
-    /// What `FileSearch::ask_phrase` returned last.
+    /// What [`crate::service::files::search::FileSearch::ask_phrase`] returned last.
     pub newest: u64,
     /// The periods the files are wanted by now.
     pub times: Times,
@@ -475,7 +474,8 @@ pub struct Asked {
     /// The field's text exactly as it is, to match apps and actions with.
     pub text: String,
     /// The text to match the names of files with: `text`, but the words left over when some were
-    /// left out (`Understood::leaves_out`). Those may be none. All of `text` when `is_whole`.
+    /// left out ([`super::understand::Understood::leaves_out`]). Those may be none. All of `text`
+    /// when `is_whole`.
     pub name: String,
     /// The range is one of `text`, as that of `time`.
     pub kind: Option<Found<FileKind>>,
@@ -711,7 +711,6 @@ fn file_tiles(answer: &FileAnswer, asked: &Asked) -> Vec<Tile> {
     if one_heading.is_none()
         && let Some(others) = files.get_mut(best..)
     {
-        // For a name without a word this moves only files of an answer for another name.
         others.sort_by_key(|(row, _)| row.span);
     }
     let heading = |place: usize, row: &FileRow| match one_heading {
@@ -734,10 +733,11 @@ fn file_tiles(answer: &FileAnswer, asked: &Asked) -> Vec<Tile> {
     files.map(tile).collect()
 }
 
-/// The tiles for `asked` by `usage` at `now` (`Launcher::unix_now`), group after group: the good
-/// matches of the whole text in rank order, the files of `answer`, the weak matches, but the files
-/// last when none of them matches well; for a blank field the most used and then every app, or
-/// every action in the order of `actions`, or the files of `answer` to go on with.
+/// The tiles for `asked` by `usage` at `now` ([`crate::service::launcher::Launcher::unix_now`]),
+/// group after group: the good matches of the whole text in rank order, the files of `answer`, the
+/// weak matches, but the files last when none of them matches well; for a blank field the most used
+/// and then every app, or every action in the order of `actions`, or the files of `answer` to go on
+/// with.
 pub fn tiles(
     snapshot: &Snapshot,
     actions: &[Action],
@@ -901,7 +901,6 @@ pub fn state_line(
         return match files {
             _ if is_reading => Some(StateLine::ReadingFolders),
             _ if !tiles.is_empty() => None,
-            // The card of `shows_card` stands there.
             FileState::NotSetUp | FileState::NoFolders => None,
             FileState::Off => Some(StateLine::FilesOff),
             _ if !asked.asks_files() => Some(StateLine::TypeForFiles),
@@ -1177,9 +1176,9 @@ pub fn section_height(
     has_strip: bool,
     phrase: PhraseSize,
 ) -> f32 {
-    let phrase = match phrase.lines {
-        0 => 0.0,
-        _ => phrase_height(phrase) + tokens::GAP,
+    let phrase = match phrase == PhraseSize::default() {
+        true => 0.0,
+        false => phrase_height(phrase) + tokens::GAP,
     };
     let chips = chip_rows as f32 * (CHIP_HEIGHT + tokens::GAP);
     let understood = match has_understood {
@@ -1195,32 +1194,35 @@ pub fn section_height(
 }
 
 /// What gives the line of the microphone under the search field its height.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct PhraseSize {
-    /// The lines of its text; 0 while it does not show.
-    pub lines: usize,
+    /// The height of its text; 0 while it does not show.
+    pub text: f32,
     pub has_button: bool,
 }
 
 impl PhraseSize {
     /// That of a text which `wrapped` lines hold (`usize::MAX`: it cannot be shaped). Beside a
-    /// button none of it is cut: it says what the button is for.
+    /// button none of it is cut: it says what the button is for. A failure is not measured here:
+    /// [`toolcrab_ui::failure_line::failure_height`].
     pub fn new(wrapped: usize, has_button: bool) -> Self {
         let lines = match (wrapped, has_button) {
             (usize::MAX, true) => 1,
             (lines, true) => lines.max(1),
             (lines, false) => lines.clamp(1, PHRASE_LINES),
         };
-        Self { lines, has_button }
+        Self {
+            text: lines as f32 * PHRASE_LINE_HEIGHT,
+            has_button,
+        }
     }
 }
 
 /// The height of the line of the microphone, without the gap under it.
 pub fn phrase_height(size: PhraseSize) -> f32 {
-    let text = size.lines as f32 * PHRASE_LINE_HEIGHT;
     match size.has_button {
-        true => text.max(PHRASE_BUTTON_HEIGHT),
-        false => text,
+        true => size.text.max(PHRASE_BUTTON_HEIGHT),
+        false => size.text,
     }
 }
 
@@ -1319,7 +1321,6 @@ pub fn row_icon(tile: &Tile, file: &FileRow) -> Lucide {
     }
 }
 
-/// The icon of `file`, by what its name and its entry tell.
 fn file_icon(file: &FileRow) -> Lucide {
     match file.kind {
         _ if file.is_folder => Lucide::Folder,
@@ -1328,7 +1329,6 @@ fn file_icon(file: &FileRow) -> Lucide {
     }
 }
 
-/// The icon of the files of `kind`.
 pub fn kind_icon(kind: FileKind) -> Lucide {
     match kind {
         FileKind::Folder => Lucide::Folder,
@@ -1391,7 +1391,6 @@ pub fn phrase_line(mic: Mic, reason: Option<&str>) -> Option<Line> {
         text,
         widest: None,
         spoken: None,
-        detail: None,
         is_failure,
         button: None,
     })
@@ -1464,10 +1463,10 @@ pub fn selection_replaced(old: &[Tile], selected: usize, new: &[Tile]) -> bool {
         .is_some_and(|(before, now)| !now.is(before))
 }
 
-/// The `Tile::key`s to hold ([`Guard::hold_replaced`]) when the tiles `old` in `old_rows`,
-/// with the one at `selected` selected, become `new` in `new_rows` ([`rows`]) without the user's doing: of the tiles the
-/// user has not seen at their places, or saw there as a mass of files that is a plain file now or
-/// the other way round, as a click does another thing then, and of the one a
+/// The [`Tile::key`]s to hold ([`Guard::hold_replaced`]) when the tiles `old` in `old_rows`, with
+/// the one at `selected` selected, become `new` in `new_rows` ([`rows`]) without the user's doing:
+/// of the tiles the user has not seen at their places, or saw there as a mass of files that is a
+/// plain file now or the other way round, as a click does another thing then, and of the one a
 /// [`selection_replaced`] lands on. Not to be asked for a list the user made by typing or by a
 /// filter.
 pub fn keys_to_hold<'a>(
@@ -1479,7 +1478,6 @@ pub fn keys_to_hold<'a>(
 ) -> Vec<&'a str> {
     let pairs = old_rows.iter().zip(new_rows);
     let same_rows = pairs.take_while(|(old, new)| old == new).count();
-    // Under the same rows, the same place in the list is the same place on the screen.
     let stays = |place: usize| {
         let row = row_of(old_rows, place);
         row == row_of(new_rows, place) && row.is_some_and(|row| row <= same_rows)
@@ -1525,8 +1523,6 @@ mod tests {
     use crate::service::fold::fold;
     use crate::service::score::score_file;
     use crate::service::tests::item;
-
-    // Those of the module for a plain text.
 
     fn tiles(
         snapshot: &Snapshot,
@@ -1776,7 +1772,6 @@ mod tests {
     #[test]
     fn each_filter_lists_its_own_for_a_blank_and_a_typed_query() {
         let mut snapshot = scanned(&[item("zed", "Zed", &[]), item("timer", "Timer", &[])]);
-        // Declared in no order of title or usage.
         let actions = [
             action("z", "Zoom", None),
             action("t", "Timer", Some(false)),
@@ -1892,7 +1887,6 @@ mod tests {
         let old = made(&snapshot, &actions);
         assert_eq!(keys(&old), ["action:all", "mute", "action:mic"]);
         snapshot.usage.record("action:mic", 100);
-        // The new title no longer matches the query.
         actions[1] = action("mic", "Hear me", Some(true));
         let anew = made(&snapshot, &actions);
         assert_eq!(keys(&anew), ["action:all", "mute"]);
@@ -1923,7 +1917,6 @@ mod tests {
         let joined = in_place(&old, fresh.clone(), &snapshot, &[]);
         assert_eq!(keys(&joined), ["0", "c", "z", "a", "b", "b2"]);
 
-        // A group that comes goes before a later one, and never splits one.
         let mut both = group(Group::MostUsed, &["b"]);
         both.extend(fresh);
         let joined = in_place(&old, both, &snapshot, &[]);
@@ -2170,14 +2163,7 @@ mod tests {
     #[test]
     fn left_and_right_go_through_both_groups_and_stop_at_the_ends() {
         let rows = rows(&home(), 3, None);
-        for (from, left, right) in [
-            (0, 0, 1),
-            (2, 1, 3),
-            // The last of the most used and the first of all apps.
-            (3, 2, 4),
-            (4, 3, 5),
-            (11, 10, 11),
-        ] {
+        for (from, left, right) in [(0, 0, 1), (2, 1, 3), (3, 2, 4), (4, 3, 5), (11, 10, 11)] {
             assert_eq!(moved(&rows, from, 0, Step::Left), left, "left of {from}");
             assert_eq!(moved(&rows, from, 0, Step::Right), right, "right of {from}");
         }
@@ -2546,7 +2532,8 @@ mod tests {
                 (2, true, 2.0 * PHRASE_LINE_HEIGHT),
                 (5, true, 5.0 * PHRASE_LINE_HEIGHT),
             ] {
-                let size = PhraseSize { lines, has_button };
+                let text = lines as f32 * PHRASE_LINE_HEIGHT;
+                let size = PhraseSize { text, has_button };
                 let more = height(size) - height(PhraseSize::default());
                 assert_eq!(more, expected + tokens::GAP, "{size:?}");
             }
@@ -2562,12 +2549,10 @@ mod tests {
             (3, 2, 3),
             (usize::MAX, 2, 1),
         ] {
-            assert_eq!(PhraseSize::new(wrapped, false).lines, alone, "{wrapped}");
-            assert_eq!(
-                PhraseSize::new(wrapped, true).lines,
-                beside_button,
-                "{wrapped}"
-            );
+            for (has_button, lines) in [(false, alone), (true, beside_button)] {
+                let text = PhraseSize::new(wrapped, has_button).text;
+                assert_eq!(text, lines as f32 * PHRASE_LINE_HEIGHT, "{wrapped}");
+            }
         }
     }
 
@@ -2636,7 +2621,7 @@ mod tests {
         "report", "report 1", "report 2", "report 3", "report 4", "report 5", "report 6",
     ];
 
-    /// Two good matches of "report", two files and four weak matches.
+    /// Three good matches of "report", two files and four weak matches.
     fn mixed() -> Vec<Tile> {
         let mut tiles = group(Group::Matches, &["a", "b", "c"]);
         tiles.extend(["x", "y"].map(|name| file_tile(&file(name, name))));
@@ -2696,7 +2681,6 @@ mod tests {
         ];
         assert_eq!(rows_under(&all, &weak, Filter::All)[..5], expected);
 
-        // The good ones of the next answer go before the weak app, and each file is still itself.
         let good = list(&answer("report", &["report", "repotr.txt"]));
         let joined = with_files_of(&all, good.clone());
         assert_eq!(joined, good);
@@ -2958,7 +2942,6 @@ mod tests {
         }
     }
 
-    /// The titles of the files among `tiles`.
     fn file_titles(tiles: &[Tile]) -> Vec<&str> {
         let files = tiles.iter().filter(|tile| tile.is_file());
         files.map(|tile| tile.title.as_str()).collect()
@@ -2973,7 +2956,6 @@ mod tests {
             "repo z", "my repo", "report 3", "xrepo", "report 1", "report 2",
         ];
         let old = answer("rep", &names);
-        // The next text may be typed before or after it is asked for.
         for late in [old.clone(), outdated(old.clone())] {
             let files = shown(&[], &late, Filter::Files, "repo");
             assert_eq!(file_titles(&files), kept, "in the old order");
@@ -3017,7 +2999,6 @@ mod tests {
         assert_eq!(files(Filter::All, "repotr"), "report");
         assert_eq!(files(Filter::All, "report"), "report");
 
-        // The other way round: weak for the old text, good for the new one.
         let weak = outdated(answer("repotr", &["report"]));
         assert_eq!(
             file_titles(&shown(&[], &weak, Filter::All, "report")),
@@ -3036,7 +3017,6 @@ mod tests {
         for other in [&cut, &chosen] {
             assert!(made.is_for("rep") && !other.is_for("rep"));
             for late in [other.clone(), outdated(other.clone())] {
-                // The old files match this text too.
                 assert!(file_rows(&late, Filter::Files, "repo").is_empty());
             }
         }
@@ -3075,7 +3055,6 @@ mod tests {
             let what = format!("made for {made:?}, wanted {wanted:?}");
             assert_eq!(answer.is_for("report"), is_same, "{what}");
             assert_eq!(answer.is_of_wanted(), is_same, "{what}");
-            // Another text, and the same one asked again.
             for query in ["repor", "report"] {
                 let late = outdated(answer.clone());
                 let rows = file_rows(&late, Filter::Files, query);
@@ -3109,7 +3088,6 @@ mod tests {
             answer.between = wanted;
             let what = format!("made for {made:?}, wanted {wanted:?}");
             assert_eq!(answer.is_for("report"), is_same, "{what}");
-            // Another text, and the same one asked again.
             for query in ["repor", "report"] {
                 let late = outdated(answer.clone());
                 let rows = file_rows(&late, Filter::Files, query);
@@ -3401,7 +3379,6 @@ mod tests {
         let mut found = answer("report", &names);
         let rows = &mut Arc::make_mut(&mut found.results).rows;
         rows[3].size = Some(99);
-        // Another file of the same name.
         rows[0].name = "report 2".into();
         let new = shown(&[], &found, Filter::Files, "report");
         assert_eq!(kept_selection(&old, 2, &new), 3);
@@ -3439,7 +3416,6 @@ mod tests {
             without
         );
 
-        // A scan that finds another app moves no file.
         items.push(item("b", "B report", &[]));
         let (fresh, snapshot) = made(&items, &["report 2", "report 1"]);
         let kept = in_place(&with, fresh, &snapshot, &actions);
@@ -3447,7 +3423,6 @@ mod tests {
         expected.insert(2, "B report");
         assert_eq!(titles(&kept), expected);
 
-        // An app whose new title matches less well is still the same tile.
         items[0].title = "A repotr".into();
         let (fresh, snapshot) = made(&items, &["report 1", "report 2"]);
         let kept = in_place(&with, fresh, &snapshot, &actions);
@@ -3473,7 +3448,6 @@ mod tests {
     fn each_state_of_the_file_search_has_its_line_while_only_files_are_listed() {
         use FileState::*;
         let no_match = StateLine::NoMatch(Filter::Files);
-        // The apps do not matter here.
         for snapshot in [&scanned(&[]), &Snapshot::default()] {
             for (files, blank, typed) in [
                 (Off, StateLine::FilesOff, StateLine::FilesOff),
@@ -3571,7 +3545,6 @@ mod tests {
     fn the_state_of_the_file_search_comes_from_the_settings_and_the_folders() {
         use FolderState::{NotConnected, Reading, Ready, Stopped, Waiting};
         let paths = |count| Some((0..count).map(|n| format!("/{n}").into()).collect());
-        // The states of the folders, each with whether it was read before.
         let state = |files, chosen: Option<usize>, folders: &[(FolderState, bool)]| {
             let settings = LauncherSettings {
                 files,
@@ -3822,7 +3795,6 @@ mod tests {
 
     #[test]
     fn why_a_file_is_one_to_go_on_with_reads_in_every_language() {
-        // The text without its time.
         let word = |locale: &str, reason, seconds: i64| {
             let note = recent_text(("notes", reason, seconds), locale).note;
             let text = note.expect("a reason");
@@ -4171,7 +4143,6 @@ mod tests {
         let expected = [under(Period::PastWeek), Row::File(0), Row::File(1)];
         assert_eq!(rows(&for_phrase(&week, "all pdf"), 3, None), expected);
 
-        // The files of a name that was taken away since, the best first.
         let mut named = dated(&DATED);
         named.kind = Some(FileKind::Pdf);
         Arc::make_mut(&mut named.results).kind = named.kind;
@@ -4623,7 +4594,6 @@ mod tests {
             let (tile, text, icon) = only_row(&late, Filter::Files, "en");
             assert_eq!((text.name.as_str(), text.note), ("report 5", None));
             assert_eq!(icon.path(), Lucide::File.path());
-            // The other mass is of the same folder.
             assert_eq!(rows(&[tile], 3, None), [MASS, Row::File(0)]);
             let tiles = shown(&[], &late, Filter::Files, "report");
             assert_eq!(titles(&tiles), ["report 5"], "{what}");

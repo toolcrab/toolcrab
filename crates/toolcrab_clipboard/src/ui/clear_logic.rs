@@ -28,7 +28,7 @@ pub struct ClearArm {
 }
 
 impl ClearArm {
-    /// True while a second click at `now` would clear: armed less than `CONFIRM_WINDOW` ago.
+    /// True while a second click at `now` would clear: armed less than [`CONFIRM_WINDOW`] ago.
     pub fn armed(&self, now: Instant) -> bool {
         self.armed_at
             .is_some_and(|at| now.saturating_duration_since(at) < CONFIRM_WINDOW)

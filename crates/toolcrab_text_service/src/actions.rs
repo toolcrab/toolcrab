@@ -1,7 +1,7 @@
 //! Text actions: an instruction the text model follows to rewrite a text (a dictation's, for
-//! one). Four are built in (`CLEAN_UP`, `AS_PROMPT`, `SUMMARIZE`, `TRANSLATE`), the user adds
-//! their own and may change a built-in one's instruction. Pure: names and instructions are
-//! checked here, dictation's controller writes `actions.json`.
+//! one). Four are built in ([`CLEAN_UP`], [`AS_PROMPT`], [`SUMMARIZE`], [`TRANSLATE`]), the user
+//! adds their own and may change a built-in one's instruction. Pure: names and instructions are
+//! checked here, nothing is written to disk.
 
 use serde::{Deserialize, Serialize};
 use toolcrab_llm::{ModelKind, Options};
@@ -11,7 +11,7 @@ pub const AS_PROMPT: &str = "as_prompt";
 pub const SUMMARIZE: &str = "summarize";
 pub const TRANSLATE: &str = "translate";
 
-/// The longest name, in characters after `clean_name`.
+/// The longest name, in characters after [`clean_name`].
 pub const MAX_NAME_CHARS: usize = 40;
 /// The longest instruction, in characters after trimming.
 pub const MAX_INSTRUCTION_CHARS: usize = 4_000;
@@ -58,15 +58,16 @@ const BUILTINS: [Builtin; 4] = [
 /// An action as offered.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Action {
-    /// A built-in id (`CLEAN_UP`, …) or the id of one of the user's (`new_id`); never changes.
+    /// A built-in id ([`CLEAN_UP`], …) or the id of one of the user's ([`new_id`]); never changes.
     pub id: String,
     /// The user's name; for a built-in one its English name, which the UI shows translated by
     /// `id`.
     pub name: String,
-    /// What the model is told; may hold `prompt::LANG`.
+    /// What the model is told; may hold [`crate::prompt::LANG`].
     pub instruction: String,
     pub builtin: bool,
-    /// A built-in action whose instruction the user changed; `reset` gives the shipped one back.
+    /// A built-in action whose instruction the user changed; [`reset`] gives the shipped one
+    /// back.
     pub edited: bool,
 }
 
@@ -101,14 +102,14 @@ pub struct SavedActions {
 pub enum ActionError {
     /// The name is nothing but whitespace.
     EmptyName,
-    /// Longer than `MAX_NAME_CHARS`.
+    /// Longer than [`MAX_NAME_CHARS`].
     NameTooLong,
     /// Another action, built in or own, has this name ignoring case; its spelling.
     NameTaken(String),
     EmptyInstruction,
-    /// Longer than `MAX_INSTRUCTION_CHARS`.
+    /// Longer than [`MAX_INSTRUCTION_CHARS`].
     InstructionTooLong,
-    /// `MAX_OWN` actions of the user's exist.
+    /// [`MAX_OWN`] actions of the user's exist.
     TooMany,
     /// A rename or delete of a built-in action.
     Builtin,
@@ -116,7 +117,7 @@ pub enum ActionError {
     NotBuiltin,
     /// No action has this id.
     Unknown(String),
-    /// The chosen text model cannot do this action well (`runs_on`); the action's id.
+    /// The chosen text model cannot do this action well ([`runs_on`]); the action's id.
     TooSmallModel(String),
 }
 
@@ -154,13 +155,12 @@ fn builtin(id: &str) -> Option<&'static Builtin> {
     BUILTINS.iter().find(|b| b.id == id)
 }
 
-/// Whether `id` is a built-in action's.
 pub fn is_builtin(id: &str) -> bool {
     builtin(id).is_some()
 }
 
 /// The engine options of a run of action `id`: Clean up and Translate restate the whole text
-/// (`Options::restates`).
+/// ([`Options::restates`]).
 pub fn options(id: &str) -> Options {
     Options {
         restates: matches!(id, CLEAN_UP | TRANSLATE),
@@ -173,7 +173,7 @@ pub fn shipped(id: &str) -> Option<&'static str> {
     builtin(id).map(|b| b.instruction.trim())
 }
 
-/// The shipped Summarize for a long text (`prompt::is_long`): its main points.
+/// The shipped Summarize for a long text ([`crate::prompt::is_long`]): its main points.
 const SUMMARIZE_LONG: &str = concat!(
     include_str!("summarize/head.txt"),
     include_str!("summarize/long.txt"),
@@ -183,8 +183,8 @@ const SUMMARIZE_LONG: &str = concat!(
 );
 
 /// The instruction a run of action `id` on `text` uses: for the shipped Summarize on a long text
-/// (`prompt::is_long`) its long form, else `instruction` as it is. An edited instruction wins
-/// for every length.
+/// ([`crate::prompt::is_long`]) its long form, else `instruction` as it is. An edited instruction
+/// wins for every length.
 pub fn for_text<'a>(id: &str, instruction: &'a str, text: &str) -> &'a str {
     if id == SUMMARIZE && shipped(id) == Some(instruction) && crate::prompt::is_long(text) {
         SUMMARIZE_LONG.trim()
@@ -231,13 +231,13 @@ pub fn list(saved: &SavedActions) -> Vec<Action> {
     builtins.chain(own).collect()
 }
 
-/// Whether text model `kind` is offered action `id`: `AS_PROMPT` asks too much of
-/// `ModelKind::Gemma4E2b`; every other action runs on every model.
+/// Whether text model `kind` is offered action `id`: [`AS_PROMPT`] asks too much of
+/// [`ModelKind::Gemma4E2b`]; every other action runs on every model.
 pub fn runs_on(id: &str, kind: ModelKind) -> bool {
     !(id == AS_PROMPT && kind == ModelKind::Gemma4E2b)
 }
 
-/// `list` without the actions `kind` is not offered (`runs_on`).
+/// [`list`] without the actions `kind` is not offered ([`runs_on`]).
 pub fn offered(saved: &SavedActions, kind: ModelKind) -> Vec<Action> {
     list(saved)
         .into_iter()
@@ -245,7 +245,6 @@ pub fn offered(saved: &SavedActions, kind: ModelKind) -> Vec<Action> {
         .collect()
 }
 
-/// The action `id`.
 pub fn find(saved: &SavedActions, id: &str) -> Result<Action, ActionError> {
     list(saved)
         .into_iter()
@@ -253,7 +252,7 @@ pub fn find(saved: &SavedActions, id: &str) -> Result<Action, ActionError> {
         .ok_or_else(|| ActionError::Unknown(id.into()))
 }
 
-/// Adds an action of the user's with id `id` (free, from `new_id`) at the end; the action.
+/// Adds an action of the user's with id `id` (free, from [`new_id`]) at the end; the action.
 pub fn add(
     saved: &mut SavedActions,
     id: String,
@@ -336,8 +335,8 @@ pub fn remove(saved: &mut SavedActions, id: &str) -> Result<Action, ActionError>
     Ok(action)
 }
 
-/// What a file edited by hand may keep: the own actions `add` takes (ids once) and the
-/// overrides of known built-in actions with an instruction `update` takes, in order; an own
+/// What a file edited by hand may keep: the own actions [`add`] takes (ids once) and the
+/// overrides of known built-in actions with an instruction [`update`] takes, in order; an own
 /// action whose name is taken stays under the first free `"{name} 2"`, `"{name} 3"`, ….
 pub fn checked(file: SavedActions) -> SavedActions {
     let mut saved = SavedActions::default();

@@ -5,8 +5,12 @@
 //! glyph widths; GPUI then draws each `\n` as a line break. [`apply_theme`] gives tooltips a
 //! surface of their own, so they stand out from the window under them.
 
-use gpui::{App, Hsla, SharedString, px};
+use gpui::{
+    App, Div, Hsla, InteractiveElement as _, ParentElement as _, SharedString, Stateful,
+    StatefulInteractiveElement as _, div, px,
+};
 use gpui_component::ActiveTheme;
+use gpui_component::tooltip::Tooltip;
 
 /// The widest a tooltip gets, in points, padding and border included.
 pub const MAX_WIDTH: f32 = 300.0;
@@ -61,10 +65,25 @@ pub fn margin(cx: &App) -> f64 {
     0.75 * rem(cx)
 }
 
+/// `holder` with GPUI's own tooltip `tip` as written ([`text`] breaks it), for a window with room
+/// for it; one only as large as what it shows takes [`PopupTips`](crate::popup_tip::PopupTips).
+/// The text is drawn as `tooltip: <text>` (`debug_selector`).
+pub fn tipped(holder: Stateful<Div>, tip: impl AsRef<str>) -> Stateful<Div> {
+    let tip = text(tip);
+    holder.tooltip(move |window, cx| {
+        let tip = tip.clone();
+        Tooltip::element(move |_, _| {
+            let selector = tip.clone();
+            div()
+                .debug_selector(move || format!("tooltip: {selector}"))
+                .child(tip.clone())
+        })
+        .build(window, cx)
+    })
+}
+
 /// The size in points of a window holding the tooltip `text` (as [`text`] broke it) as
-/// gpui-component draws it: its box, each line measured in the theme's font at the tooltip's
-/// `text_sm` and one GPUI line height (`phi`) tall, the lines' height rounded up, inside its
-/// [`margin`].
+/// gpui-component draws it: its box inside its [`margin`].
 pub fn window_size(text: &str, cx: &App) -> (f64, f64) {
     let rem = rem(cx);
     let font_size = px((0.875 * rem) as f32);
@@ -74,8 +93,6 @@ pub fn window_size(text: &str, cx: &App) -> (f64, f64) {
         .iter()
         .map(|line| crate::text_width(line, font_size, cx))
         .fold(0.0, f64::max);
-    // `px_2`, `py_0p5` and the 1 pt border on each side; a point more than measured, as a
-    // fraction short would break a line.
     let width = widest.ceil() + 1.0 + 2.0 * (0.5 * rem + 1.0);
     let height = (lines.len() as f64 * line_height).ceil() + 2.0 * (0.125 * rem + 1.0);
     let margin = 2.0 * margin(cx);
@@ -87,9 +104,10 @@ fn rem(cx: &App) -> f64 {
     f64::from(f32::from(cx.theme().font_size))
 }
 
-/// `tooltip` broken into lines that fit [`MAX_WIDTH`]: at spaces, and between Chinese or
-/// Japanese characters. A short trailing key hint such as `(⌘P)` is never split from the
-/// word before it; existing line breaks stay.
+/// `tooltip` broken into lines that fit [`MAX_WIDTH`]: at spaces, and between Chinese or Japanese
+/// characters. Korean breaks at spaces alone; a word wider than a line breaks inside. A short
+/// trailing key hint such as `(⌘P)` is never split from the word before it; existing line breaks
+/// stay.
 pub fn text(tooltip: impl AsRef<str>) -> SharedString {
     let limit = (MAX_WIDTH - CHROME) / FONT_SIZE;
     tooltip
@@ -135,7 +153,10 @@ fn lines(paragraph: &str, limit: f32) -> Vec<String> {
 }
 
 /// `atom` cut into pieces no wider than `limit` em: after the last `/`, `\\`, `-`, `_` or `.`
-/// that fits, else at the limit. An atom that fits stays whole.
+/// that fits, else at the limit; inside a key hint, or at punctuation [`may_break`] keeps, only
+/// when nothing else fits. An atom that fits stays whole.
+///
+/// Decision record: `docs/adr/0132-tooltip-line-breaks.md`.
 fn split_wide(atom: &str, limit: f32) -> Vec<String> {
     let mut pieces = Vec::new();
     let mut rest = atom;
@@ -143,17 +164,24 @@ fn split_wide(atom: &str, limit: f32) -> Vec<String> {
         let mut width = 0.0;
         let mut fit = 0;
         let mut after_separator = None;
+        let mut allowed = None;
+        let hint = rest.find(GLUE).unwrap_or(rest.len());
         for (at, c) in rest.char_indices() {
             width += em(c);
             if width > limit {
                 break;
             }
             fit = at + c.len_utf8();
-            if "/\\-_.".contains(c) {
-                after_separator = Some(fit);
+            let next = rest[fit..].chars().next();
+            if fit <= hint && next.is_some_and(|next| may_break(c, next)) {
+                allowed = Some(fit);
+                if "/\\-_.".contains(c) {
+                    after_separator = allowed;
+                }
             }
         }
         let cut = after_separator
+            .or(allowed)
             .unwrap_or(fit)
             .max(rest.chars().next().map_or(1, char::len_utf8));
         pieces.push(rest[..cut].to_string());
@@ -164,8 +192,10 @@ fn split_wide(atom: &str, limit: f32) -> Vec<String> {
 }
 
 /// The pieces a line may break between, each with whether a space comes before it. Words are
-/// split at spaces; a short `(…)` word joins the word before it; Chinese and Japanese text
-/// breaks between characters, except before closing and after opening punctuation.
+/// split at spaces; a short `(…)` word joins the word before it; Chinese and Japanese text breaks
+/// between characters, except beside Hangul and where [`may_break`] forbids it.
+///
+/// Decision record: `docs/adr/0132-tooltip-line-breaks.md`.
 fn atoms(paragraph: &str) -> Vec<(String, bool)> {
     let mut words: Vec<String> = Vec::new();
     for word in paragraph.split(' ').filter(|word| !word.is_empty()) {
@@ -186,10 +216,9 @@ fn atoms(paragraph: &str) -> Vec<(String, bool)> {
         for c in word.chars() {
             if let Some(before) = previous
                 && (wide(before) || wide(c))
-                && !NO_LINE_START.contains(c)
-                && !NO_LINE_END.contains(before)
-                && c != GLUE
-                && before != GLUE
+                && !hangul(before)
+                && !hangul(c)
+                && may_break(before, c)
             {
                 let first = atoms
                     .last()
@@ -212,7 +241,24 @@ const NO_LINE_START: &str =
     "、。，．・：；！？）」』〕】ーぁぃぅぇぉっゃゅょァィゥェォッャュョ…%,.:;!?)（(";
 const NO_LINE_END: &str = "（「『〔【(";
 
-/// Whether `c` is a Chinese or Japanese character (or full-width punctuation), one em wide.
+/// Whether a line may end with `before` and the next start with `after`: not before closing or
+/// after opening punctuation, nor beside [`GLUE`].
+fn may_break(before: char, after: char) -> bool {
+    !NO_LINE_START.contains(after)
+        && !NO_LINE_END.contains(before)
+        && before != GLUE
+        && after != GLUE
+}
+
+/// Whether `c` is a Korean letter or syllable.
+fn hangul(c: char) -> bool {
+    matches!(c as u32,
+        0x1100..=0x11FF | 0x3130..=0x318F | 0xA960..=0xA97F | 0xAC00..=0xD7FF
+        | 0xFFA0..=0xFFDC)
+}
+
+/// Whether `c` is a Chinese, Japanese or Korean character (or full-width punctuation), one em
+/// wide.
 fn wide(c: char) -> bool {
     matches!(c as u32,
         0x1100..=0x115F | 0x2E80..=0x303E | 0x3041..=0x33FF | 0x3400..=0x4DBF
@@ -220,9 +266,8 @@ fn wide(c: char) -> bool {
         | 0xFE30..=0xFE4F | 0xFF00..=0xFF60 | 0xFFE0..=0xFFE6)
 }
 
-/// The estimated advance of `c` in em: wide characters 1, capitals, digits and key symbols
-/// 0.68, narrow letters and punctuation 0.3, everything else (Latin, Cyrillic, Greek lower
-/// case) 0.56. Slightly wide on purpose, so a line never runs past the limit.
+/// The estimated advance of `c` in em. Slightly wide on purpose, so a line never runs past the
+/// limit.
 fn em(c: char) -> f32 {
     if wide(c) {
         1.0
@@ -315,6 +360,66 @@ mod tests {
             "{wrapped}"
         );
         assert!(wrapped.ends_with("（⌘P）"));
+    }
+
+    #[test]
+    fn chinese_and_japanese_fill_each_line_to_the_character() {
+        let per_line = limit() as usize;
+        for c in ["漢", "の", "カ"] {
+            let wrapped = text(format!("a {}", c.repeat(2 * per_line)));
+            let first = wrapped.lines().next().unwrap();
+            assert!(first.starts_with("a ") && first.contains(c), "{wrapped}");
+            assert!(fits(&wrapped), "{wrapped}");
+        }
+    }
+
+    #[test]
+    fn korean_breaks_at_spaces_only() {
+        for long in [
+            "클립보드 기록에 저장된 모든 항목을 삭제합니다. 고정한 항목은 그대로 남습니다.",
+            "Toolcrab이 실행되는 동안 Bluetooth로 연결된 AirPods의 음량을 자동으로 조절합니다.",
+        ] {
+            let wrapped = text(long);
+            assert!(wrapped.contains('\n'), "{wrapped}");
+            assert!(fits(&wrapped), "{wrapped}");
+            assert_eq!(wrapped.replace('\n', " "), long, "no word cut");
+        }
+    }
+
+    #[test]
+    fn a_korean_word_moves_whole_until_it_is_wider_than_a_line() {
+        let per_line = limit() as usize;
+        let exact = "한".repeat(per_line);
+        assert_eq!(text(&exact), exact, "alone");
+        assert_eq!(text(format!("a {exact}")), format!("a\n{exact}"));
+        let over = "한".repeat(per_line + 1);
+        assert_eq!(text(&over), format!("{exact}\n한"));
+        assert_eq!(text(format!("a {over} b")), format!("a\n{exact}\n한 b"));
+        let long = "한".repeat(3 * per_line - 1);
+        let wrapped = text(&long);
+        assert!(fits(&wrapped), "{wrapped}");
+        assert_eq!(wrapped.lines().count(), 3);
+        assert_eq!(wrapped.replace('\n', ""), long, "nothing lost");
+    }
+
+    #[test]
+    fn a_word_cut_inside_keeps_its_hint_and_closing_punctuation() {
+        let per_line = limit() as usize;
+        for letters in per_line - 5..=2 * per_line + 1 {
+            for (word, end) in [
+                ("한".repeat(letters), " (⌘P)"),
+                ("한".repeat(letters), " (Ctrl-P)"),
+                ("한".repeat(letters), "."),
+                ("x".repeat(2 * letters), " (⌘P)"),
+            ] {
+                let whole = format!("{word}{end}");
+                let wrapped = text(&whole);
+                let last = wrapped.lines().last().unwrap();
+                assert!(last.ends_with(end) && last != end, "{wrapped:?}");
+                assert!(fits(&wrapped), "{wrapped:?}");
+                assert_eq!(wrapped.replace('\n', ""), whole, "nothing lost");
+            }
+        }
     }
 
     #[test]

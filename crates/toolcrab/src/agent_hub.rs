@@ -1,6 +1,6 @@
 //! The Agents tab: connects Toolcrab's MCP server to the AI agents on this computer with one
 //! button, and shows what each connected agent did in Toolcrab. It draws what the Agents page's
-//! model (`AgentsModel`) knows and runs its Connect and Update; the settings stay on that page.
+//! model ([`AgentsModel`]) knows and runs its Connect and Update; the settings stay on that page.
 //! Its id is not `agents`, which the page, the `[agents]` settings and the commands use.
 
 pub(crate) mod claude;
@@ -46,7 +46,6 @@ pub(crate) fn try_open(cx: &App) -> bool {
         .unwrap_or(true)
 }
 
-/// Opens or closes the "Try asking" block of every card.
 pub(crate) fn set_try_open(open: bool, cx: &mut App) {
     settings::update(cx, |settings| settings.set_key(ID, TRY_ASKING, open));
     cx.refresh_windows();
@@ -142,7 +141,7 @@ impl FeatureUi for AgentHubUi {
         vec![usage_setting(), try_asking_setting()]
     }
 
-    /// The usage choice is read where it is used: at a Connect and when the tab is drawn.
+    /// The usage choice is read where it is used.
     fn live(&self, key: &str) -> Option<fn(&mut App)> {
         matches!(key, USAGE | TRY_ASKING).then_some(|_| {})
     }
@@ -191,7 +190,7 @@ impl FeatureUi for AgentHubUi {
     }
 }
 
-/// Takes a report of `toolcrab claude-status-line` or `toolcrab claude-hook` (`claude::REPORT`).
+/// Takes a report of `toolcrab claude-status-line` or `toolcrab claude-hook` ([`claude::REPORT`]).
 pub(crate) fn receive(args: Value, cx: &mut App) -> Result<Value, CommandError> {
     let event = serde_json::from_value(args)
         .map_err(|_| CommandError::new(ErrorCode::InvalidArgs, "not a Claude Code report"))?;
@@ -206,7 +205,7 @@ pub(crate) fn recheck_bridge(cx: &mut App) {
     }
 }
 
-/// Whether Connect for Claude Code installs the usage bridge too (`usage::with_connect`).
+/// Whether Connect for Claude Code installs the usage bridge too ([`usage::with_connect`]).
 pub(crate) fn bridge_with_connect(cx: &App) -> bool {
     usage::with_connect(usage_choice(cx))
 }
@@ -250,8 +249,8 @@ fn usage(cx: &App) -> Option<usage::Usage> {
     })
 }
 
-/// Whether an agent is connected to Toolcrab, as the agents' last check and this run's calls
-/// tell (`page::connected`); `None` while not known, as before the first check.
+/// Whether an agent is connected to Toolcrab, as the agents' last check and this run's calls tell
+/// ([`page::connected`]); `None` while not known, as before the first check.
 pub(crate) fn agents_connected(cx: &App) -> Option<bool> {
     AgentsModel::existing(cx).and_then(|model| page::connected(model.read(cx).agents()))
 }

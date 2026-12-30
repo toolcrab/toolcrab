@@ -55,6 +55,30 @@ impl Drop for TempDir {
     }
 }
 
+const FAKE_TAIL: &str = "Fake0Fake1Fake2Fake3Fake4Fake5Fake6Fake7Fake8Fake9";
+
+/// A made-up provider token: the parts of its `prefix` joined, then `len` ASCII letters and digits.
+/// Pass the prefix in parts (`&["gh", "p_"]`), so that no source line holds it whole.
+///
+/// Decision record: `docs/adr/0069-secret-scanner-safe-fixtures.md`.
+pub fn fake_token(prefix: &[&str], len: usize) -> String {
+    let tail = FAKE_TAIL.chars().cycle().take(len);
+    prefix
+        .iter()
+        .copied()
+        .flat_map(str::chars)
+        .chain(tail)
+        .collect()
+}
+
+/// A made-up PEM private key block, header to footer, without a newline at the end.
+///
+/// Decision record: `docs/adr/0069-secret-scanner-safe-fixtures.md`.
+pub fn fake_private_key() -> String {
+    let label = "PRIVATE KEY";
+    format!("-----BEGIN {label}-----\n{FAKE_TAIL}\n-----END {label}-----")
+}
+
 /// The field names a derived `Deserialize` of the struct `T` reads (its config keys),
 /// whether or not they are ever written. Panics when `T` does not deserialize as a struct.
 pub fn field_names<T: serde::de::DeserializeOwned>() -> &'static [&'static str] {
@@ -123,7 +147,7 @@ fn check_mode(path: &Path, meta: std::io::Result<std::fs::Metadata>, mode: u32) 
     );
 }
 
-/// Sets the permission bits of `path` to `mode`. Unix only: elsewhere a no-op.
+/// Unix only: elsewhere a no-op.
 #[track_caller]
 pub fn set_mode(path: &Path, mode: u32) {
     #[cfg(unix)]
@@ -135,7 +159,6 @@ pub fn set_mode(path: &Path, mode: u32) {
     let _ = (path, mode);
 }
 
-/// Creates the symbolic link `link` pointing at `target`.
 #[cfg(unix)]
 #[track_caller]
 pub fn symlink(target: impl AsRef<Path>, link: impl AsRef<Path>) {
@@ -201,7 +224,10 @@ mod tests {
     use super::*;
 
     #[derive(serde::Deserialize)]
-    #[allow(dead_code)]
+    #[expect(
+        dead_code,
+        reason = "only the names of the fields are read, through `Deserialize`"
+    )]
     struct Probed {
         one: bool,
         #[serde(rename = "renamed")]
@@ -211,6 +237,15 @@ mod tests {
     #[test]
     fn field_names_are_the_config_keys_of_a_struct() {
         assert_eq!(field_names::<Probed>(), ["one", "renamed"]);
+    }
+
+    #[test]
+    fn a_fake_token_is_its_prefix_and_a_tail_of_the_asked_length() {
+        assert_eq!(fake_token(&["ab", "c_"], 0), "abc_");
+        assert_eq!(fake_token(&["ab", "c_"], 7), "abc_Fake0Fa");
+        assert_eq!(fake_token(&[], 5), "Fake0");
+        let long = fake_token(&["x"], FAKE_TAIL.len() + 5);
+        assert_eq!(long, format!("x{FAKE_TAIL}Fake0"), "the tail repeats");
     }
 
     #[test]

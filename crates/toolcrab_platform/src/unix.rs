@@ -13,7 +13,6 @@ pub(crate) fn current_uid() -> u32 {
     unsafe { libc::getuid() }
 }
 
-/// The signal `mode` sends.
 fn signal_of(mode: StopMode) -> c_int {
     match mode {
         StopMode::AskToClose => libc::SIGTERM,
@@ -21,8 +20,8 @@ fn signal_of(mode: StopMode) -> c_int {
     }
 }
 
-/// Sends `signal_of(mode)`. Refuses pid 0 and 1, and a pid that `pid_t` cannot hold (it would
-/// turn negative: a process group).
+/// Sends the signal of `mode`. Refuses pid 0 and 1, and a pid that `pid_t` cannot hold (it would
+/// turn negative: a process group). A refusal of the system comes back as its [`std::io::Error`].
 pub(crate) fn stop(pid: Pid, mode: StopMode) -> Result<()> {
     let raw = i32::try_from(pid).ok().filter(|&raw| raw > 1);
     let Some(raw) = raw else {
@@ -30,7 +29,7 @@ pub(crate) fn stop(pid: Pid, mode: StopMode) -> Result<()> {
     };
     // SAFETY: a plain system call with a checked pid.
     if unsafe { libc::kill(raw, signal_of(mode)) } != 0 {
-        bail!("{}", std::io::Error::last_os_error());
+        return Err(std::io::Error::last_os_error().into());
     }
     Ok(())
 }
@@ -38,7 +37,6 @@ pub(crate) fn stop(pid: Pid, mode: StopMode) -> Result<()> {
 /// Seconds east of UTC of local time at `unix_secs`, from the system's time zone rules; 0 when
 /// the system cannot tell.
 pub(crate) fn utc_offset(unix_secs: i64) -> i32 {
-    // `time_t` is 64 bits on every system this builds for.
     let time = unix_secs as libc::time_t;
     // SAFETY: `tm` is plain data that `localtime_r` fills; both pointers live for the call.
     let mut tm: libc::tm = unsafe { std::mem::zeroed() };
@@ -82,6 +80,16 @@ mod tests {
                 let error = stop(Pid(pid), mode).unwrap_err();
                 assert_eq!(error.to_string(), format!("refusing to signal pid {pid}"));
             }
+        }
+    }
+
+    #[test]
+    fn a_pid_that_nobody_has_gives_the_errno_of_the_system() {
+        let above_every_pid = Pid(i32::MAX as u32);
+        for mode in [StopMode::AskToClose, StopMode::Force] {
+            let error = stop(above_every_pid, mode).unwrap_err();
+            let of_the_system = error.downcast_ref::<std::io::Error>().unwrap();
+            assert_eq!(of_the_system.raw_os_error(), Some(libc::ESRCH));
         }
     }
 

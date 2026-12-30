@@ -87,7 +87,6 @@ impl Rgb {
         let a = 1.977_998_495_1 * l - 2.428_592_205 * m + 0.450_593_709_9 * s;
         let bb = 0.025_904_037_1 * l + 0.782_771_766_2 * m - 0.808_675_766 * s;
         let chroma = (a * a + bb * bb).sqrt();
-        // Greys have chroma within rounding of 0 and no meaningful hue.
         let h = if chroma < 1e-4 {
             0.0
         } else {
@@ -286,7 +285,6 @@ mod tests {
         let grey = Rgb::new(118, 118, 118);
         assert!((contrast(grey, grey) - 1.0).abs() < 1e-12);
         assert_eq!(contrast(grey, Rgb::WHITE), contrast(Rgb::WHITE, grey));
-        // #767676 on white is the classic "just passes AA".
         let ratio = contrast(grey, Rgb::WHITE);
         assert!((4.5..4.6).contains(&ratio), "{ratio}");
         for (ratio, aa, aa_large, aaa) in [

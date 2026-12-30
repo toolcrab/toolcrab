@@ -1,9 +1,9 @@
-//! The app's log: a `log::Log` sink that writes `<state>/log/toolcrab.log` and mirrors every
-//! line to stderr. Past `CAP` bytes the file becomes `toolcrab.log.1` (the older one goes) and a
-//! new one starts. Each line is `2026-11-30T12:34:56Z LEVEL [thread] target: message (file.rs:12)`
-//! (the thread when it is named and not `main`, the call site on warnings and errors), every
-//! message line through `crash::scrub_uncapped`, cargo registry paths shortened, cut at
-//! `LINE_CAP` characters; continuation lines of a message are indented.
+//! The app's log: a `log::Log` sink that writes `<state>/log/toolcrab.log` and mirrors every line
+//! to stderr. Past [`CAP`] bytes the file becomes `toolcrab.log.1` (the older one goes) and a new
+//! one starts. Each line is `2026-11-30T12:34:56Z LEVEL [thread] target: message (file.rs:12)` (the
+//! thread when it is named and not `main`, the call site on warnings and errors), every message
+//! line through [`crash::scrub_uncapped`], cargo registry paths shortened, cut at [`LINE_CAP`]
+//! characters; continuation lines of a message are indented.
 //!
 //! Levels: Toolcrab's own targets from `Info`, others (GPUI, libraries) from `Warn`.
 //! `TOOLCRAB_LOG=debug|trace` lowers Toolcrab's threshold; a `TOOLCRAB_DEBUG_*=1` switch lowers it
@@ -31,9 +31,9 @@ pub const CAP: u64 = 1024 * 1024;
 pub const ENV: &str = "TOOLCRAB_LOG";
 /// The most characters of one message line in the file.
 pub const LINE_CAP: usize = 2000;
-/// How much of the end of the log `tail` reads, in bytes.
+/// How much of the end of the log [`tail`] reads, in bytes.
 pub const TAIL_BYTES: usize = 16 * 1024;
-/// The most lines `tail` gives.
+/// The most lines [`tail`] gives.
 pub const TAIL_LINES: usize = 100;
 
 /// `<state>/log`; `None` without a home folder.
@@ -43,13 +43,11 @@ pub fn folder() -> Option<PathBuf> {
         .map(|dirs| dirs.state.join(FOLDER))
 }
 
-/// The log file's path.
 pub fn path() -> Option<PathBuf> {
     folder().map(|folder| folder.join(FILE))
 }
 
-/// Installs the sink with the file, for the app and `toolcrab mcp`; stderr only when there is no
-/// state folder.
+/// Installs the sink with the file; stderr only when there is no state folder.
 pub fn init_file() {
     install(folder());
 }
@@ -73,7 +71,8 @@ pub fn start_line(mcp: bool, version: &str, os: &str, install: &str) -> String {
     format!("Toolcrab {version} {what} ({os}, {install})")
 }
 
-/// Logs what the app started with: running features, tray, language, screens and permissions.
+/// Logs what the app started with: running features, tray, language, screens, permissions and what
+/// the session lacks.
 pub fn log_session(cx: &gpui::App) {
     let features: Vec<&str> = cx
         .global::<crate::features::Features>()
@@ -167,7 +166,7 @@ pub fn permissions_line(permissions: &[(&str, toolcrab_platform::Permission)]) -
     }
 }
 
-/// Installs the sink without the file, for one-shot commands.
+/// Installs the sink without the file.
 pub fn init_stderr() {
     install(None);
 }
@@ -190,7 +189,7 @@ fn install(folder: Option<PathBuf>) {
     }
 }
 
-/// The home folder ("" when unknown) and the user's names (`identity_words`) the log hides.
+/// The home folder ("" when unknown) and the user's names ([`identity_words`]) the log hides.
 pub fn user_identity() -> (String, Vec<String>) {
     let home = std::env::home_dir()
         .and_then(|home| home.to_str().map(str::to_string))
@@ -208,7 +207,7 @@ struct Sink {
     /// `None`: stderr only.
     folder: Option<PathBuf>,
     home: String,
-    /// The user's names (`identity_words`), never written.
+    /// The user's names ([`identity_words`]), never written.
     identity: Vec<String>,
     /// One writer at a time, so a rotation never splits a line.
     file: Mutex<()>,
@@ -310,9 +309,9 @@ fn stderr_line(target: &str, message: &str) -> String {
 /// Where a record comes from.
 pub struct Origin<'a> {
     pub target: &'a str,
-    /// The thread's name, `None` for `main` and an unnamed thread (`thread_label`).
+    /// The thread's name, `None` for `main` and an unnamed thread ([`thread_label`]).
     pub thread: Option<&'a str>,
-    /// The call site's file name and line (`call_site`).
+    /// The call site's file name and line ([`call_site`]).
     pub site: Option<(&'a str, u32)>,
 }
 
@@ -342,11 +341,11 @@ fn file_name(path: &str) -> &str {
     path.rsplit(['/', '\\']).next().unwrap_or(path)
 }
 
-/// The shortest name `scrub_identity` replaces; a shorter one is often part of plain words.
+/// The shortest name [`scrub_identity`] replaces; a shorter one is often part of plain words.
 pub const NAME_MIN: usize = 3;
 
-/// The words that name the user: the home folder's last part, the login name and each word of
-/// the full name, those of at least `NAME_MIN` characters, each once (any case).
+/// The words that name the user: the home folder's last part, the login name and each word of the
+/// full name, those of at least [`NAME_MIN`] characters, each once (any case).
 pub fn identity_words(home: &str, login: Option<&str>, full: Option<&str>) -> Vec<String> {
     let last = home
         .trim_end_matches(['/', '\\'])
@@ -463,8 +462,8 @@ pub fn shorten_registry_paths(text: &str) -> String {
 }
 
 /// The file's text of one record at `time` (Unix seconds), `\n` ended: each line of `message`
-/// through `crash::scrub_uncapped` with `home` and `scrub_identity` with `identity`, registry
-/// paths shortened, cut at `LINE_CAP`, empty lines dropped, the lines after the first indented;
+/// through [`crash::scrub_uncapped`] with `home` and [`scrub_identity`] with `identity`, registry
+/// paths shortened, cut at [`LINE_CAP`], empty lines dropped, the lines after the first indented;
 /// the call site ends the first line.
 pub fn line(
     time: u64,
@@ -509,14 +508,15 @@ pub fn rotates(size: u64, len: u64, cap: u64) -> bool {
     size > 0 && size.saturating_add(len) > cap
 }
 
-/// Appends `text` to `folder/FILE` in one write, renaming the file to `OLD` first when
-/// `rotates` says so.
+/// Appends `text` to [`FILE`] in `folder` in one write, renaming the file to [`OLD`] first when
+/// [`rotates`] says so.
+///
+/// Decision record: `docs/adr/0071-settings-and-log-writes.md`.
 fn write_line(folder: &Path, text: &str, cap: u64) -> std::io::Result<()> {
     std::fs::create_dir_all(folder)?;
     let path = folder.join(FILE);
     let size = std::fs::metadata(&path).map_or(0, |metadata| metadata.len());
     if rotates(size, text.len() as u64, cap) {
-        // Another process holding the file may refuse it; the line then goes on the old file.
         let _ = std::fs::rename(&path, folder.join(OLD));
     }
     let mut file = OpenOptions::new().create(true).append(true).open(&path)?;
@@ -524,7 +524,7 @@ fn write_line(folder: &Path, text: &str, cap: u64) -> std::io::Result<()> {
     file.flush()
 }
 
-/// The last `TAIL_LINES` whole lines of the log, at most `TAIL_BYTES`; empty without a log.
+/// The last [`TAIL_LINES`] whole lines of the log, at most [`TAIL_BYTES`]; empty without a log.
 pub fn tail() -> String {
     folder().map_or_else(String::new, |folder| {
         tail_in(&folder, TAIL_BYTES, TAIL_LINES)
@@ -542,7 +542,7 @@ fn has_lines_in(folder: &Path) -> bool {
         .any(|name| std::fs::metadata(folder.join(name)).is_ok_and(|metadata| metadata.len() > 0))
 }
 
-/// The last whole lines in at most `max` bytes of `folder/OLD` then `folder/FILE`, at most
+/// The last whole lines in at most `max` bytes of [`OLD`] then [`FILE`] in `folder`, at most
 /// `lines` of them, invalid UTF-8 replaced, without the final line break.
 pub fn tail_in(folder: &Path, max: usize, lines: usize) -> String {
     let (mut bytes, mut whole) = read_end(&folder.join(FILE), max);

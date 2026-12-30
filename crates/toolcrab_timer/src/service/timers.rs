@@ -183,8 +183,8 @@ impl Timers {
         ended
     }
 
-    /// Pauses a running timer. The caller ends due timers first (`refresh`), so their ends
-    /// are announced and not taken here.
+    /// Pauses a running timer. The caller ends due timers first ([`Self::refresh`]), so their
+    /// ends are announced and not taken here.
     pub fn pause(&mut self, id: u32, now: SystemTime) -> Result<(), String> {
         let timer = self.find(id)?;
         match timer.state {
@@ -216,7 +216,7 @@ impl Timers {
 
     /// Adds `delta` milliseconds (negative: less) to a running or paused timer; it never
     /// drops below 1 s left. The total grows with it, so the progress stays right. Like
-    /// `pause`, it leaves ending due timers to the caller.
+    /// [`Self::pause`], it leaves ending due timers to the caller.
     pub fn add(&mut self, id: u32, delta_ms: i64, now: SystemTime) -> Result<(), String> {
         let timer = self.find(id)?;
         let floor = MIN_DURATION.as_millis() as i64;
@@ -281,7 +281,8 @@ impl Timers {
         before - self.timers.len()
     }
 
-    /// Removes the done timers that ended `keep` or longer before `now`; their ids. An end
+    /// Removes the done timers whose keep period is over at `now`: `keep` after their end or after
+    /// [`Timer::kept_from`], whichever is later; never a pinned one. Returns their ids. An end
     /// after `now` (the clock went back) is never old.
     pub fn sweep(&mut self, keep: KeepDone, now: SystemTime) -> Vec<u32> {
         let now = millis(now);
@@ -324,8 +325,8 @@ impl Timers {
             .map(|(_, _, timer)| timer)
     }
 
-    /// The timer the tray mark follows: the nearest running one, else the paused one with the
-    /// least time left (the lowest id on a tie).
+    /// The nearest running timer, else the paused one with the least time left (the lowest id on
+    /// a tie).
     pub fn next_up(&self) -> Option<&Timer> {
         self.nearest().or_else(|| {
             self.timers
@@ -683,7 +684,6 @@ pub(crate) mod tests {
 
     #[test]
     fn huge_times_from_a_damaged_file_neither_panic_nor_remove_a_timer() {
-        // Past year 30828 on Windows, still representable on Unix: either way no panic.
         let far = at(3000 * 365 * 86_400);
         for ms in [u64::MAX, u64::MAX - 1, u64::MAX / 2] {
             let mut timers = Timers::default();

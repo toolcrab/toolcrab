@@ -12,9 +12,9 @@ pub enum Phase {
     Closed,
     /// Slightly grown under the pointer: "you can open me".
     Peek,
-    /// Open. A click outside or on the top strip, or Esc, closes it; with `close_on_leave`, so
-    /// does the pointer staying away for the close delay. `by_hover`: opened by hovering, so
-    /// without focus.
+    /// Open. A click outside or on the top strip, or Esc, closes it; with
+    /// [`Machine::set_close_on_leave`] on, so does the pointer staying away for the close delay.
+    /// `by_hover`: opened by hovering, so without focus.
     Expanded {
         by_hover: bool,
     },
@@ -32,7 +32,7 @@ pub enum Event {
     Hotkey,
     /// The user switched to another window (a click elsewhere where no global pointer tells).
     WindowSwitch,
-    /// Time passed (the caller ticks at `next_deadline`).
+    /// Time passed (the caller ticks at [`Machine::next_deadline`]).
     Tick,
 }
 
@@ -98,8 +98,7 @@ pub struct Machine {
     /// Whether hovering may open the island (`[island] open_on_hover`), and after how long.
     open_on_hover: bool,
     open_delay: Duration,
-    /// Hovering does nothing (the tray popover is open; only one of them shows at a time).
-    /// Clicks and the hotkey still open the island.
+    /// Hovering does nothing. Clicks and the hotkey still open the island.
     hover_blocked: bool,
 }
 
@@ -169,7 +168,7 @@ impl Machine {
         !self.hover_blocked && !self.held_from_outside
     }
 
-    /// When the caller must send the next `Tick`, if a delay is running.
+    /// When the caller must send the next [`Event::Tick`], if a delay is running.
     pub fn next_deadline(&self) -> Option<Instant> {
         match self.phase {
             Phase::Closed if self.inside && self.armed && self.hover_may_open() => self
@@ -186,6 +185,8 @@ impl Machine {
     }
 
     /// Applies `event` at `now`.
+    ///
+    /// Decision record: `docs/adr/0060-island-pointer-events.md`.
     pub fn step(&mut self, event: Event, now: Instant) -> Effect {
         match event {
             Event::Pointer(inside) => self.pointer(inside, now),
@@ -206,7 +207,6 @@ impl Machine {
             }
             Event::Release => {
                 self.button_down = false;
-                // A drag dropped on the island does not open it; the pointer leaves first.
                 if self.held_from_outside && self.inside {
                     self.armed = false;
                 }
@@ -220,8 +220,6 @@ impl Machine {
             Event::Hotkey => match self.phase {
                 Phase::Expanded { .. } => self.close_now(),
                 _ => {
-                    // The hold may be stale (a release no watch saw); an island the user asked
-                    // for takes clicks either way.
                     self.held_from_outside = false;
                     self.open(false, now);
                     Effect::Focus
@@ -438,10 +436,9 @@ mod tests {
     fn a_held_button_keeps_a_hover_open_island_open_until_release() {
         let (mut machine, open) = expanded_by_hover();
         machine.step(Event::Press(Place::Content), open);
-        // Clicking inside turns it into a click-opened island (the user engaged).
         assert_eq!(machine.phase(), Phase::Expanded { by_hover: false });
         let (mut machine, open) = expanded_by_hover();
-        machine.button_down = true; // a drag that started on a slider inside
+        machine.button_down = true;
         machine.step(Event::Pointer(false), open);
         machine.step(Event::Tick, open + Duration::from_secs(3));
         assert_eq!(
@@ -512,7 +509,6 @@ mod tests {
             machine.step(Event::Tick, start + MS + rest);
             assert_eq!(machine.phase(), Phase::Closed, "held for {rest:?}");
         }
-        // Leaving and coming back during the drag re-arms hover, still without an opening.
         let back = start + Duration::from_secs(61);
         machine.step(Event::Pointer(false), back);
         machine.step(Event::Pointer(true), back);
@@ -574,12 +570,10 @@ mod tests {
             "a click on the closed island opens it"
         );
         assert!(!machine.held_from_outside());
-        // Dragging a card out of the open island keeps it open until the release.
         machine.step(Event::Pointer(false), start + MS);
         machine.step(Event::Tick, start + Duration::from_secs(10));
         assert_eq!(machine.phase(), Phase::Expanded { by_hover: false });
         assert!(!machine.held_from_outside());
-        // A press off the island and then one on it (a second button): the last one counts.
         let mut machine = Machine::new(true);
         press_off_island(&mut machine, start);
         machine.step(Event::Pointer(true), start + MS);
@@ -600,8 +594,6 @@ mod tests {
 
     #[test]
     fn a_stale_hold_ends_with_the_release_the_watch_reports_late() {
-        // A press off the island whose release a tracking loop kept (the tray icon); the watch
-        // reports it with the next move made with no button down, off the island.
         let mut machine = Machine::new(true);
         let start = Instant::now();
         press_off_island(&mut machine, start);
@@ -628,14 +620,12 @@ mod tests {
         let later = start + Duration::from_secs(30);
         assert_eq!(machine.step(Event::Hotkey, later), Effect::Focus);
         assert!(!machine.held_from_outside(), "not click-through");
-        // The pointer comes to a card: a press there is a press on the open island.
         machine.step(Event::Pointer(true), later + MS);
         assert_eq!(
             machine.step(Event::Press(Place::Content), later + MS),
             Effect::None
         );
         assert_eq!(machine.phase(), Phase::Expanded { by_hover: false });
-        // Its release closes nothing and blocks nothing.
         machine.step(Event::Release, later + 2 * MS);
         assert_eq!(machine.phase(), Phase::Expanded { by_hover: false });
         assert!(!machine.held_from_outside());
@@ -730,7 +720,7 @@ mod tests {
         machine.set_close_on_leave(true, delay);
         let now = Instant::now();
         machine.step(Event::Pointer(true), now);
-        machine.step(Event::Press(Place::Content), now); // a drag starts inside and leaves the island
+        machine.step(Event::Press(Place::Content), now);
         machine.step(Event::Pointer(false), now);
         machine.step(Event::Tick, now + delay * 5);
         assert_eq!(
@@ -773,7 +763,6 @@ mod tests {
         machine.set_close_on_leave(true, delay);
         let now = Instant::now();
         machine.step(Event::Hotkey, now);
-        // A leave of the window reported while the pointer was never on the island.
         machine.step(Event::Pointer(false), now + MS);
         assert_eq!(machine.next_deadline(), None, "no close timer runs");
         machine.step(Event::Tick, now + Duration::from_secs(60));
@@ -888,8 +877,6 @@ mod tests {
 
     #[test]
     fn closing_from_outside_after_a_click_inside_stays_closed_under_the_pointer() {
-        // The main window opened from a button in the hover-opened island: the press comes
-        // first, the close while the button is still down, the release last.
         let (mut machine, open) = expanded_by_hover();
         machine.step(Event::Press(Place::Content), open);
         assert_eq!(machine.close(), Effect::Unfocus, "the click took focus");
@@ -1261,7 +1248,6 @@ mod tests {
         machine.step(Event::Press(Place::Top), closed);
         machine.step(Event::Release, closed);
         assert_eq!(machine.phase(), Phase::Closed);
-        // The pointer rests on the notch: moves inside it, the hover key goes down, time passes.
         assert_eq!(machine.next_deadline(), None);
         machine.step(Event::Pointer(true), closed + MS);
         machine.set_hover_blocked(true, closed + 2 * MS);
@@ -1285,7 +1271,6 @@ mod tests {
         let closed = open + TOP_CLOSE_GRACE;
         machine.step(Event::Press(Place::Top), closed);
         machine.step(Event::Release, closed);
-        // While the collapse still runs, the phase is already closed: a press reopens.
         assert_eq!(
             machine.step(Event::Press(Place::Top), closed + MS),
             Effect::Focus
@@ -1341,13 +1326,11 @@ mod tests {
         let (mut machine, open) = expanded_by_hover();
         assert_eq!(machine.step(Event::WindowSwitch, open), Effect::None);
         assert_eq!(machine.phase(), Phase::Expanded { by_hover: true });
-        // A click on a button that opens one of the app's own windows: pointer still inside.
         machine.step(Event::Press(Place::Content), open);
         machine.step(Event::WindowSwitch, open + MS);
         machine.step(Event::Release, open + MS);
         machine.step(Event::WindowSwitch, open + 2 * MS);
         assert_eq!(machine.phase(), Phase::Expanded { by_hover: false });
-        // Back inside after leaving: the timer stopped, so it stays too.
         let (mut machine, open) = expanded_by_hover();
         machine.step(Event::Pointer(false), open);
         machine.step(Event::Pointer(true), open + MS);

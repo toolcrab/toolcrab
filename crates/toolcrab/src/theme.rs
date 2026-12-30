@@ -1,4 +1,4 @@
-//! Maps the `ThemeMode` setting onto gpui-component's light / dark theme, and the
+//! Maps the [`ThemeMode`] setting onto gpui-component's light / dark theme, and the
 //! `[general] theme_light` / `theme_dark` names onto the theme each mode shows: one of the
 //! bundled theme sets (`themes/`) or of the user's themes folder, watched while the app runs.
 //! A user theme named like a bundled one replaces it. An empty, unknown or other-mode name
@@ -62,7 +62,7 @@ thread_local! {
     static LOGGED: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
 }
 
-/// The top-level `theme` for the settings registry; `settings::update` applies a change.
+/// The top-level `theme` for the settings registry; [`settings::update`] applies a change.
 pub fn setting() -> SettingSpec {
     SettingSpec::new(
         "",
@@ -223,7 +223,7 @@ fn json_files(dir: &Path) -> Vec<PathBuf> {
 }
 
 /// Adds the themes of `dir`'s files to `registry`, as the watch's first read will; a file that
-/// is no theme set is skipped (`problems` names it).
+/// is no theme set is skipped ([`problems`] names it).
 fn add_folder(registry: &mut ThemeRegistry, dir: &Path) {
     for path in json_files(dir) {
         if let Ok(text) = std::fs::read_to_string(&path) {
@@ -249,12 +249,12 @@ fn lacks_bundled(registry: &ThemeRegistry) -> bool {
 
 /// Adds the themes of the user's themes folder (made when missing) and the bundled ones, and
 /// shows the saved theme. Run once, after the settings are stored.
+///
+/// Decision record: `docs/adr/0072-start-and-quit-order.md`.
 pub fn init(cx: &mut App) {
     let dir = themes_dir(cx);
     if let Some(dir) = &dir {
         make_dir(dir);
-        // `watch` reads the folder only after the first window may have drawn; a saved user
-        // theme shows from the start instead of the default flashing first.
         add_folder(ThemeRegistry::global_mut(cx), dir);
     }
     add_bundled(ThemeRegistry::global_mut(cx));
@@ -264,7 +264,7 @@ pub fn init(cx: &mut App) {
     apply(cx);
 }
 
-/// Reads the user's themes folder again whenever a file in it changes. Run once, after `init`.
+/// Reads the user's themes folder again whenever a file in it changes. Run once, after [`init`].
 pub fn watch(cx: &mut App) {
     if let Some(dir) = themes_dir(cx)
         && let Err(error) = ThemeRegistry::watch_dir(dir, cx, |_| {})
@@ -318,10 +318,11 @@ fn relist(cx: &App) {
     });
 }
 
-/// Applies the saved theme settings to every open window. For `System`, uses the current
-/// system appearance.
+/// Applies the saved theme settings to every open window. For [`ThemeMode::System`], uses the
+/// current system appearance.
+///
+/// Decision record: `docs/adr/0074-theme-and-translucent-windows.md`.
 pub fn apply(cx: &mut App) {
-    // The app-wide appearance also colours the native title bar, so it matches the theme.
     let forced = match settings::get(cx).theme {
         ThemeMode::System => None,
         ThemeMode::Light => Some(WindowAppearance::Light),
@@ -351,10 +352,11 @@ fn show(system: WindowAppearance, cx: &mut App) {
     toolcrab_ui::tooltip::apply_theme(cx);
 }
 
-/// Keeps the theme in step with system light / dark changes while the setting is `System`.
-/// Every window calls this once when it opens and keeps the subscription.
+/// Keeps the theme in step with system light / dark changes while the setting is
+/// [`ThemeMode::System`]. Every window calls this once when it opens and keeps the subscription.
+///
+/// Decision record: `docs/adr/0074-theme-and-translucent-windows.md`.
 pub fn follow_system(window: &mut Window, cx: &mut App) -> Subscription {
-    // The system may have switched while no window was open to observe it.
     if settings::get(cx).theme == ThemeMode::System {
         show(window.appearance(), cx);
     }

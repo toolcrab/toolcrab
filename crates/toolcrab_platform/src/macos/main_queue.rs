@@ -1,6 +1,6 @@
 //! Running a short piece of work on the main thread from any thread, for the APIs that assert
 //! the main queue (Text Input Sources); it also defers AppKit calls past the current run-loop
-//! turn (`defer`).
+//! turn ([`defer`]).
 
 use std::ffi::c_void;
 use std::sync::mpsc;
@@ -69,7 +69,6 @@ mod tests {
 
     #[test]
     fn a_main_queue_nobody_serves_times_out_instead_of_hanging() {
-        // The test harness never serves the main queue, so only the timeout path can run here.
         let started = std::time::Instant::now();
         let ran = std::thread::spawn(|| on_main(Duration::from_millis(50), || 7))
             .join()

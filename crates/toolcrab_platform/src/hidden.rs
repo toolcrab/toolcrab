@@ -19,13 +19,13 @@ pub fn is_marked_hidden(metadata: &Metadata) -> bool {
     }
 }
 
-/// `is_marked_hidden` for the `st_flags` of a macOS `stat`.
+/// [`is_marked_hidden`] for the `st_flags` of a macOS `stat`.
 pub fn macos_marked_hidden(st_flags: u32) -> bool {
     const UF_HIDDEN: u32 = 0x8000;
     st_flags & UF_HIDDEN != 0
 }
 
-/// `is_marked_hidden` for Windows file attributes.
+/// [`is_marked_hidden`] for Windows file attributes.
 pub fn windows_marked_hidden(attributes: u32) -> bool {
     const HIDDEN: u32 = 0x2;
     attributes & HIDDEN != 0

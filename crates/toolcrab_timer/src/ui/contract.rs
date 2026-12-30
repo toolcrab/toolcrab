@@ -1,4 +1,4 @@
-//! The timer's `FeatureUi`: its `[timer]` settings, its section, its quick item, its widget
+//! The timer's [`FeatureUi`]: its `[timer]` settings, its section, its quick item, its widget
 //! and its settings page.
 
 use std::rc::Rc;
@@ -19,19 +19,19 @@ use super::{QUICK_ID, TimerModel};
 use crate::service::retention::KeepDone;
 use crate::{ID, START, TimerFeature, TimerHandle, TimerSettings};
 
-/// The timers as a GPUI entity, for the section and the quick strip.
+/// The timers as a GPUI entity.
 pub struct TimerUi(pub Entity<TimerModel>);
 
 impl Global for TimerUi {}
 
 /// The `[timer]` section, or its defaults when it is broken (see
-/// `TimerSettings::keep_unless_chosen`).
+/// [`TimerSettings::keep_unless_chosen`]).
 pub fn timer_settings(cx: &App) -> TimerSettings {
     host::section::<TimerSettings>(cx, ID)
         .keep_unless_chosen(host::loaded_at_start(cx), host::settings(cx))
 }
 
-/// Gives the feature and the model the saved settings (at start and after every change).
+/// Gives the feature and the model the saved settings.
 pub fn apply(cx: &mut App) {
     let settings = timer_settings(cx);
     if let Some(ui) = cx.try_global::<TimerUi>() {
@@ -58,7 +58,7 @@ pub fn parse_presets(text: &str) -> Vec<i64> {
 }
 
 /// `[timer] presets` for the settings field's `text`: the presets the timer uses for it
-/// (`TimerSettings::presets`), so a word out of range, a repeat or an empty field never
+/// ([`TimerSettings::presets()`]), so a word out of range, a repeat or an empty field never
 /// makes the field refuse.
 pub fn presets_value(text: &str) -> Vec<u64> {
     TimerSettings {
@@ -141,7 +141,7 @@ impl FeatureUi for TimerFeatureUi {
         apply(cx);
     }
 
-    /// "Timer done" goes to a system notification while no island is connected.
+    /// "Timer done" goes to a system notification while no island is connected, never on Windows.
     fn posts_notifications(&self, cx: &App) -> Option<bool> {
         super::notifications_need(
             std::env::consts::OS,
@@ -312,7 +312,6 @@ fn keep_label(keep: KeepDone) -> String {
     }
 }
 
-/// The end sound, the quick button's default, the presets and how long finished timers stay.
 fn page_groups() -> Vec<Group> {
     let (min, max) = default_minutes_range();
     let default_field = Control::Number {

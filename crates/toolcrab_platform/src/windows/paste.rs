@@ -43,7 +43,7 @@ pub(crate) fn press_enter() -> anyhow::Result<()> {
     send_strokes(&keys::enter_strokes(is_down), "Enter")
 }
 
-/// `PasteIntoElevated` when Windows would drop our keys for the foreground app.
+/// [`PasteIntoElevated`] when Windows would drop our keys for the foreground app.
 fn refuse_elevated_target() -> anyhow::Result<()> {
     anyhow::ensure!(
         !foreground_pid().is_some_and(out_of_reach),
@@ -68,7 +68,8 @@ pub(super) fn out_of_reach(pid: u32) -> bool {
     keys::keys_dropped(ours, target)
 }
 
-/// The elevation `process`'s token tells; `None` when it cannot be read for another reason.
+/// The elevation `process`'s token tells, [`Token::Closed`] when Windows denies access to it;
+/// `None` when it cannot be read for another reason.
 fn token(process: HANDLE) -> Option<Token> {
     let mut token = HANDLE::default();
     // SAFETY: the token pointer is to a live local.
@@ -93,8 +94,8 @@ fn token(process: HANDLE) -> Option<Token> {
     Some(Token::Elevated(elevation.TokenIsElevated != 0))
 }
 
-/// Sends `strokes` as one `SendInput`, marked as Toolcrab's own (`watch_model::OWN_INPUT`);
-/// `what` names them in the error.
+/// Sends `strokes` as one `SendInput`, marked as Toolcrab's own
+/// ([`super::watch_model::OWN_INPUT`]); `what` names them in the error.
 pub(crate) fn send_strokes(strokes: &[KeyStroke], what: &str) -> anyhow::Result<()> {
     let inputs: Vec<INPUT> = strokes.iter().copied().map(input).collect();
     // SAFETY: `inputs` is a live slice of keyboard INPUTs, each of the size passed.
@@ -107,7 +108,6 @@ pub(crate) fn send_strokes(strokes: &[KeyStroke], what: &str) -> anyhow::Result<
     Ok(())
 }
 
-/// Whether `key` is down now (the state's top bit).
 pub(super) fn is_down(key: u16) -> bool {
     // SAFETY: reads one key's state; any virtual-key code is valid.
     let state = unsafe { GetAsyncKeyState(i32::from(key)) };

@@ -50,6 +50,13 @@ ui:
     with_drag_hint: "%{tooltip} (drag to reorder)"
   tabs:
     tooltip: "%{title} (%{ctrl}⇥ next; drag to reorder, or %{alt}%{shift}← / %{alt}%{shift}→)"
+  failure:
+    no_permission: "Toolcrab is not allowed to do this. Check the permissions, then try again."
+    disk_full: "the disk is full. Free some space, then try again."
+    file_gone: "a file or folder was not found. Check that it is still there, then try again."
+    busy: "a file is in use by another program. Close that program, then try again."
+    timed_out: "it took too long. Try again."
+    unexpected: "something unexpected went wrong. Try again; the log says why."
 
 # Looked up by feature id on the Modules page; the English must equal the feature's own name
 # and description, which the commands print.
@@ -338,6 +345,8 @@ settings:
         label: "Italiano"
       voice_pt:
         label: "Português"
+      portuguese_numbers:
+        label: "Portuguese numbers"
       voice_ru:
         label: "Русский"
       voice_uk:
@@ -491,7 +500,10 @@ settings:
       off_in_startup_apps: "Turned off in Task Manager → Startup apps. Turn Toolcrab on there to start it at login again."
       off_in_desktop_tool: "Turned off in the desktop's startup apps settings. Turn Toolcrab on there to start it at login again."
       off_in_login_items: "Turned off in System Settings → General → Login Items. Turn Toolcrab on there to start it at login again."
-      failed: "Starts Toolcrab in the background when you log in. The change did not work: %{error}"
+      failed: "Starts Toolcrab in the background when you log in. The change did not work: %{reason}"
+      not_working: "Starts Toolcrab in the background when you log in. This does not work now: %{reason}"
+      moved: "Toolcrab was moved or replaced while it was running. Quit it and open it again."
+      temporary_copy: "Toolcrab runs from a temporary copy. Move it to the Applications folder, then open it from there."
     language:
       description: "The language of Toolcrab's windows. System takes the first language in the %{os} list that Toolcrab has."
       system: System
@@ -629,13 +641,12 @@ settings:
     progress: "%{done} of %{total}"
     ready: "Downloaded"
     failed: "Download failed: %{reason}"
+    delete_failed: "Could not delete the files: %{reason}"
     failure:
-      network: "no internet connection, or it broke"
-      server: "the server answered with error %{status}"
-      disk_full: "the disk is full"
-      disk: "the models folder cannot be read or written"
-      corrupt: "the downloaded file was damaged and was removed"
-      unexpected: "something unexpected went wrong"
+      network: "no internet connection, or it broke. Check the connection, then try again."
+      server: "the server answered with error %{status}. Try again later."
+      disk: "the models folder cannot be read or written. Check its permissions, then try again."
+      corrupt: "the downloaded file was damaged and was removed. Try again."
     download: "Download"
     cancel: "Cancel"
     retry: "Try again"
@@ -649,7 +660,6 @@ settings:
     model_checking: "Checking…"
     licence: "Non-commercial use only (CC BY-NC 4.0)"
     model_delete: "Delete the files to free disk space. They can be downloaded again"
-    delete_failed: "Could not delete the files"
     helper: "Speech helper"
     helper_missing: "Not found: install the app again"
     helper_failed: "Could not start: open the app again"
@@ -659,6 +669,10 @@ settings:
     default_language_description: "For text whose language cannot be told."
     voices_group: "Voices"
     voice_auto: "Automatic (%{voice})"
+    portuguese_auto: "Automatic (%{country})"
+    portuguese_brazil: "Brazil"
+    portuguese_portugal: "Portugal"
+    portuguese_numbers_description: "16 is “dezesseis” in Brazil and “dezasseis” in Portugal. Automatic follows the first Portuguese in your system’s languages, else Brazil."
     voice_female: "Female %{number}"
     voice_male: "Male %{number}"
     voice_child: "Child"
@@ -695,7 +709,7 @@ settings:
     voice_phrase_nothing: "Nothing heard. Say the phrase again, a little closer to the microphone."
     voice_phrase_busy: "Not while a dictation records or is being transcribed."
     voice_phrase_no_model: "The speech model is not downloaded yet."
-    voice_phrase_failed: "The phrase could not be recognized: %{reason}"
+    voice_phrase_failed: "The phrase could not be recognized. Say it again."
     voice_phrase_mic_asked: "Allow microphone access for Toolcrab, then say the phrase again."
     voice_phrase_mic_blocked:
       macos: "Microphone access is off. Allow it in System Settings → Privacy & Security."
@@ -902,6 +916,9 @@ settings:
       start_failed: The new version could not be started.
       unverified: "The new version is not Toolcrab's signed and notarised app, so it was removed and nothing changed."
       not_replaced: "Toolcrab could not swap in the new version, so the installed one was left as it is."
+      stranded: "Toolcrab could not put the new version in place, nor the installed one back. The installed one is still in its folder, under the hidden name %{name}. Update again, or rename it to Toolcrab.app in Finder (Cmd+Shift+. shows hidden files)."
+    stranded_elsewhere: "The Toolcrab app in %{folder} could be neither replaced nor put back. It is still there, under the hidden name %{name}. Rename the hidden app to Toolcrab.app in Finder (Cmd+Shift+. shows hidden files)."
+    stranded_move: "Or move this copy of Toolcrab there."
     page:
       manual: This kind of install is updated from the download page.
       no_asset: This release has no download for this computer; get it from the download page.
@@ -959,7 +976,8 @@ settings:
       not_installed: "Not installed"
       not_connected: "Not connected"
       connected: "Connected"
-      stale: "Needs update: registered with another path"
+      stale: "Needs update: registered with another command"
+      turned_off: "Turned off in %{name}"
       unknown: "Unknown"
       connecting: "Connecting…"
       disconnecting: "Disconnecting…"
@@ -971,31 +989,50 @@ settings:
       entry_in: "Toolcrab adds this entry to %{path}."
       command_writes: "The command writes to %{path}."
       removes_then_command: "Toolcrab first removes its old entry from %{path}; then the command writes the new one there."
+      turns_on: "Toolcrab turns its entry in %{path} back on; the rest of the entry stays as it is."
       error:
-        not_installed: "The agent's program was not found."
+        not_installed: "%{name}'s program was not found."
         cli_unknown: "Connecting needs the installed app."
-        not_confirmed: "The agent did not confirm the connection; try again or connect by hand."
-        not_run: "%{program} did not run: %{reason}."
+        blocked: "%{name} itself keeps Toolcrab turned off."
+        said: "%{program} said: “%{said}”"
+        not_confirmed: "%{name} did not confirm the connection; try again or connect by hand."
+        still_off: "Toolcrab is registered, but %{name} still keeps it turned off. Another config file of %{name}, such as an administrator's, may do this."
+        not_removed: "%{name} still lists Toolcrab after the removal; try again or remove it by hand."
+        entry_left: "%{name}'s program was not found, and the server toolcrab in %{path} does not say which program it starts, so Toolcrab left it there. Delete the table [mcp_servers.toolcrab] and every table whose name starts with mcp_servers.toolcrab there by hand."
+        may_be_left: "%{name}'s program was not found, and Toolcrab cannot read the format of %{path}, which names Toolcrab. If the server toolcrab is still under mcp_servers there, delete it by hand."
+        not_run: "%{program} did not run: %{reason}"
+        no_home: "the home folder is unknown. Sign out of the computer and in again, then try again."
+        program_gone: "the program, or something it needs, was not found. Install %{program} again, then try again."
+        program_busy: "the program is in use or being updated right now. Wait a moment, then try again."
+        timed_out: "%{program} did not answer in time. Try again."
         not_understood: "The answer of %{program} was not understood; it may be a newer version."
+        too_old: "This %{program} is too old; update it to version %{version} or newer."
         failed: "%{program} failed with exit code %{code}."
         signal: "%{program} was ended by a signal."
       file:
         no_path: "The config file cannot be found: the home folder is unknown."
-        no_folder: "%{path} does not exist; start the agent once, then try again."
-        unreadable: "Cannot read %{path}: %{reason}. Check its permissions."
-        unwritable: "Cannot write %{path}: %{reason}. Check its permissions."
-        not_utf8: "%{path} is not UTF-8 text; fix it or connect by hand."
-        syntax: "%{path} has a syntax error at line %{line}, column %{column}; fix it or connect by hand."
-        top_not_object: "The top level of %{path} is not an object; fix it or connect by hand."
-        not_object: "In %{path}, %{key} is not an object; fix it or connect by hand."
-        duplicate: "In %{path}, %{key} appears more than once; remove the extra one or connect by hand."
-        not_array: "In %{path}, %{key} is not a list; fix it or connect by hand."
-        unsafe: "Toolcrab could not plan a safe edit of %{path}; nothing was changed. Connect by hand."
+        no_folder: "%{path} does not exist; start %{name} once, then try again."
+        unreadable: "Cannot read %{path}: %{reason}"
+        unwritable: "Cannot write %{path}: %{reason}"
+        read_only: "the file is read-only. Allow changes to it, then try again."
+        not_utf8: "%{path} is not UTF-8 text."
+        syntax: "%{path} has a syntax error at line %{line}, column %{column}."
+        top_not_object: "The top level of %{path} is not an object."
+        not_object: "In %{path}, %{key} is not an object."
+        duplicate: "In %{path}, %{key} appears more than once."
+        not_array: "In %{path}, %{key} is not a list."
+        unsafe: "Toolcrab could not plan a safe edit of %{path}; nothing was changed."
         changed: "%{path} changed while Toolcrab was editing it; nothing was written, try again."
+        connect_by_hand: "Fix this or connect by hand."
+        remove_by_hand: "Fix this and try again, or delete the server toolcrab from %{name}'s config file by hand."
+        bridge_by_hand: "Fix this and try again, or delete Toolcrab's status line and hooks from Claude Code's settings.json by hand."
+        or_remove_by_hand: "Or delete the server toolcrab from %{name}'s config file by hand."
+        or_bridge_by_hand: "Or delete Toolcrab's status line and hooks from Claude Code's settings.json by hand."
     # Claude Code's status line and hooks bridge, with Remove.
     bridge:
       title: "Claude Code usage and sessions"
       description: "Claude Code's status line and session hooks report to the Agents tab. Remove takes them out and puts your own status line back."
+      left: "Disconnected, but Toolcrab could not check or remove its status line and hooks in Claude Code's settings. %{reason}"
     permission:
       unnamed: "Unnamed agents"
       unnamed_description: "Agents connected without a name Toolcrab knows (set up by hand, or by an older Toolcrab) share this permission."
@@ -1148,6 +1185,7 @@ main_window:
   error:
     ok: OK
     feature_start: Could not start the feature
+    feature_stays_off: "It stays off: %{reason}"
 
 move_app:
   title: "Move Toolcrab to Applications?"
@@ -1161,7 +1199,76 @@ move_app:
   hidden: "macOS runs this copy from a hidden place, so Toolcrab cannot move it. Drag Toolcrab.app to Applications in Finder, then open it from there."
   unverified: "The copy is not Toolcrab's signed app, so it was removed. This copy keeps running."
   copy_failed: "Toolcrab could not be copied to %{folder}. This copy keeps running."
+  stranded: "The copy could not be put in %{folder}, nor the app that was there back. That app is still in %{folder}, under the hidden name %{name}. This copy keeps running. Retry in Settings → About, or rename the hidden app to Toolcrab.app in Finder (Cmd+Shift+. shows hidden files)."
   start_failed: "Toolcrab was copied to %{folder} but could not start there. Open it from there."
+# The window that asks after Toolcrab was deleted by hand.
+removal_question:
+  title: "Remove what Toolcrab left behind?"
+  in_trash: "Toolcrab is in the Trash."
+  gone: "Toolcrab was removed from this computer."
+  left: "Some of its setup may still be here: the MCP server entries in your AI agents, the status line and hooks in Claude Code, and the start at login."
+  choices: "“%{remove}” removes all of these. “%{keep}” changes nothing, and this question does not come back."
+  # Only when there are downloaded files; `size` is like 6.5 GB.
+  downloads: "“%{remove}” also deletes the models and updates that Toolcrab downloaded. Your settings, history and recordings stay."
+  downloads_sized: "“%{remove}” also deletes the models and updates that Toolcrab downloaded (%{size}). Your settings, history and recordings stay."
+  remove: "Remove them"
+  keep: "Keep everything"
+  # Shown after a click on `remove`, instead of the clean-up.
+  not_confirmed: "Nothing was changed, because Toolcrab could not confirm that it was removed from this computer. If it was, this question will come back."
+
+# The same window during and after the clean-up. Nothing here may say "try again": it does not come back.
+removal_result:
+  in_progress: "Removing what Toolcrab left behind. This can take a few minutes. This window stays open until it is done."
+  done: "The clean-up is done."
+  some_left: "Some things are still there. The list says what you can do by hand. This window does not come back."
+  nothing_tried: "Nothing was removed, because Toolcrab did not find its own folders. By hand you can delete the server toolcrab from the config files of your agents, Toolcrab's status line and hooks from Claude Code's settings.json, and the file %{path}, which starts Toolcrab at login."
+  close: "Close"
+  bridge_removed: "The status line and hooks are removed from %{agent}."
+  entry_removed: "The MCP server is removed from %{agent}."
+  login_removed: "The start at login is removed."
+  bridge_nothing: "There was no status line or hook of Toolcrab in %{agent}."
+  entry_nothing: "There was no MCP server of Toolcrab in %{agent}."
+  login_nothing: "There was no start at login."
+  bridge_kept: "The status line and hooks in %{agent} stay, because they belong to another copy of Toolcrab."
+  entry_kept: "The MCP server in %{agent} stays, because it belongs to another copy of Toolcrab."
+  login_other_program: "The start at login stays, because it starts another program: %{path}"
+  login_not_understood: "The start at login stays, because Toolcrab cannot tell which program it starts. If it is Toolcrab's, delete the file %{path} by hand."
+  line_back: "Your own status line is back."
+  line_lost: "Your own status line is not back."
+  line_lost_by_hand: "What was kept of it is in %{kept}. You can set it by hand in %{settings}."
+  other_copy_stays: "What another copy of Toolcrab added stays."
+  bridge_failed: "Could not remove the status line and hooks from %{agent}."
+  entry_failed: "Could not remove the MCP server from %{agent}."
+  login_failed: "Could not remove the start at login."
+  bridge_by_hand: "Delete Toolcrab's status line and hooks from the settings.json of %{agent} by hand."
+  entry_by_hand: "Delete the server toolcrab from the config file of %{agent} by hand."
+  bridge_by_hand_in: "Delete Toolcrab's status line and hooks from %{path} by hand."
+  entry_by_hand_in: "Delete the server toolcrab from %{path} by hand."
+  login_by_hand: "Delete the file %{path} by hand."
+  models_removed: "The downloaded models are deleted."
+  updates_removed: "The downloaded updates are deleted."
+  downloads_nothing: "There were no downloaded models or updates."
+  downloads_link: "The downloaded files in %{path} stay, because that folder is behind a link to another place. You can delete them there by hand."
+  downloads_failed: "Could not delete the downloaded files."
+  downloads_by_hand_in: "Delete the folder %{path} by hand."
+  downloads_by_hand: "Delete the folders models and updates from Toolcrab's own folders by hand."
+  not_run: "%{program} did not run."
+  too_slow: "%{program} did not finish in time."
+  too_old: "This %{program} is too old for Toolcrab."
+  still_listed: "%{agent} still lists Toolcrab after the removal."
+  unreadable: "Cannot read %{path}."
+  unwritable: "Cannot write %{path}."
+  read_only: "The file is read-only."
+  no_folder: "%{path} does not exist."
+  changed: "%{path} changed while Toolcrab was editing it; nothing was written."
+  no_permission: "Toolcrab is not allowed to do this."
+  disk_full: "The disk is full."
+  file_gone: "A file or folder was not found."
+  busy: "A file is in use by another program."
+  timed_out: "It took too long."
+  unexpected: "Something unexpected went wrong."
+  unexpected_in_log: "Something unexpected went wrong. The reason is in the log %{path}."
+
 home:
   title: Home
   version: Toolcrab %{version}
@@ -1223,10 +1330,10 @@ attention:
     likely_passwords:
       one: "%{count} copy looks like a password"
       other: "%{count} copies look like passwords"
-    history_reset: "The clipboard history could not be read and was reset; the old file is kept at %{file}"
+    history_reset: "The clipboard history could not be read and was reset; the old file is kept at %{file}. It may still hold text you deleted; “Clear all” deletes it"
     history_damaged:
-      one: "%{count} clipboard entry could not be read and was left out; it is kept at %{file}"
-      other: "%{count} clipboard entries could not be read and were left out; they are kept at %{file}"
+      one: "%{count} clipboard entry could not be read and was left out; it is kept at %{file}. This file may still hold text you deleted; “Clear all” deletes it"
+      other: "%{count} clipboard entries could not be read and were left out; they are kept at %{file}. This file may still hold text you deleted; “Clear all” deletes it"
     agent_delete:
       one: "An agent deleted %{count} clipboard entry — you can bring it back"
       other: "An agent deleted %{count} clipboard entries — you can bring them back"
@@ -1253,6 +1360,9 @@ attention:
     copy_failed:
       one: "%{count} dictation could not be copied or pasted"
       other: "%{count} dictations could not be copied or pasted"
+  awake:
+    failed: "Keep awake did not switch on"
+    ended: "Keep awake switched off by itself"
   launcher:
     open_failed: "%{file} could not be opened"
     file_failed: "A file could not be opened"
@@ -1443,6 +1553,8 @@ audio:
     widget_tooltip: "Output: %{name} — open the mixer to switch"
     widget_none_tooltip: "Output: No output — open the mixer to switch"
     plain_tooltip: "Output: %{name}"
+    unread: "Output unknown"
+    unread_tooltip: "Toolcrab could not read the sound output: the system gave an error. Choose an output device in the system's sound settings; if that does not help, restart Toolcrab. The log says why."
   device_controls:
     show: "Show device controls"
     hide: "Hide device controls"
@@ -1462,6 +1574,8 @@ audio:
     none: "No input"
     tooltip: "Input: %{name} — click to switch"
     none_tooltip: "Input: No input — click to switch"
+    unread: "Input unknown"
+    unread_tooltip: "Toolcrab could not read the sound input: the system gave an error. Choose an input device in the system's sound settings; if that does not help, restart Toolcrab. The log says why."
   reason:
     no_bundle: It has no bundle id, so its volume could not be remembered.
     toolcrab: It is Toolcrab itself.
@@ -1479,11 +1593,11 @@ audio:
       devices: "The equalizer cannot play for this app: it plays on several devices at once, and the equalizer needs one."
       toolcrab: "The equalizer cannot play for this app: Toolcrab was started from it, so Toolcrab's own sound would be captured too."
       capture: "The equalizer cannot play for this app for now: the system stopped the copy of its sound. Toolcrab tries again every few seconds."
-    failed: "The sound system failed a step (%{step}, error %{status})."
+    failed: "Toolcrab could not control this app's sound. Set its volume again; if that does not help, restart Toolcrab. The log says why."
     no_microphone_access: "Toolcrab is not allowed to use the microphone."
     refused:
-      macos: "macOS refused the audio tap (%{step}, error %{status}); the audio capture permission is probably missing: allow Toolcrab in System Settings → Privacy & Security → Screen & System Audio Recording."
-      others: "%{os} refused the audio capture (%{step}, error %{status}); the audio capture permission is probably missing: allow Toolcrab in %{settings_app}."
+      macos: "macOS refused the audio tap; the audio capture permission is probably missing: allow Toolcrab in System Settings → Privacy & Security → Screen & System Audio Recording."
+      others: "%{os} refused the audio capture; the audio capture permission is probably missing: allow Toolcrab in %{settings_app}."
   permission:
     text:
       macos: Toolcrab may not change app volumes. Allow it in System Settings → Privacy & Security → Screen & System Audio Recording.
@@ -1520,6 +1634,8 @@ audio:
     mic_mute_tooltip: Mute the microphone
     mic_unmute: Unmute the microphone
     no_mic_control: This input device has no mute control
+    unread_mute_control: Toolcrab could not read the mute control of this output device. The log says why.
+    unread_mic_control: Toolcrab could not read the mute control of this input device. The log says why.
 
 awake:
   quick:
@@ -1528,8 +1644,14 @@ awake:
       others: "Keep the %{computer} awake"
     "on": "Keep awake: on"
     "off": "Keep awake: off"
+  failure:
+    text: "Keep awake did not switch on: %{reason}"
+    no_way: "this system offers no way to do it. Change the sleep time in the system settings instead."
+    refused: "the system refused it or could not do it. Try again."
+    ended: "Keep awake switched off by itself: the system ended it. Switch it on again."
 
 clipboard:
+  saving_off: "a restart may undo this: saving is off"
   section:
     title: Clipboard history
     search: Search history
@@ -1539,6 +1661,9 @@ clipboard:
     clear_tooltip: Clear unpinned entries
     clear_confirm: Confirm
     clear_confirm_tooltip: Click again to clear unpinned entries
+    clear_damaged:
+      one: "%{count} damaged history file will be deleted too"
+      other: "%{count} damaged history files will be deleted too"
     previous: Previous cards
     next: Next cards
     privacy_on: "Privacy mode is on: point at an entry to read it"
@@ -1634,6 +1759,14 @@ clipboard:
     password: Password
     deleted: deleted
     not_saved: not saved
+    removed: "Deleted"
+    until_restart: "until restart"
+    not_restored: "Not restored"
+    not_all_deleted: "Not everything deleted"
+    files_left:
+      one: "%{count} file left"
+      other: "%{count} files left"
+    history_full: "history is full"
 
 color:
   hint:
@@ -1655,6 +1788,8 @@ color:
     pick: Pick colour
     pick_tooltip: Pick a colour anywhere on the screen (Esc cancels)
     pick_failed: "The colour was not picked: %{reason}"
+    pick_no_picker: "this desktop offers no colour picker. Type or paste the colour instead."
+    pick_refused: "the desktop refused it or could not do it. Try again."
     no_colour: No colour yet
     input_placeholder: "Type or paste a colour, e.g. #1e90ff"
   format:
@@ -1699,7 +1834,7 @@ dictation:
     hint_save_key: "Press the button or %{key}, speak, then press it again. The text is listed below."
     mic_silent: "The microphone hears nothing. Check the input device in the system's sound settings."
     mic_no_device: "No microphone. Connect one or choose an input device in the system's sound settings."
-    mic_failed: "The microphone failed: %{reason}"
+    mic_failed: "The microphone failed. Check the input device in the system's sound settings."
     mic_disk_full: "The disk is full; the recording stopped."
     setup: "Before the first dictation"
     step_model: "Speech model"
@@ -1756,6 +1891,7 @@ dictation:
     empty: "A tag needs a name."
     too_long: "A tag name has at most %{max} characters."
     taken: "A tag “%{name}” exists already."
+    unknown: "This tag does not exist any more."
   replacement:
     empty: "A replacement needs the heard words."
     heard_too_long: "The heard words have at most %{max} characters."
@@ -1773,6 +1909,7 @@ dictation:
     no_phrase: "A voice command needs at least one phrase."
     empty_text: "Type the text to insert."
     text_too_long: "The text to insert has at most %{max} characters."
+    unknown: "This voice command does not exist any more."
   action:
     empty_name: "An action needs a name."
     name_too_long: "An action name has at most %{max} characters."
@@ -1781,13 +1918,18 @@ dictation:
     instruction_too_long: "An instruction has at most %{max} characters."
     too_many: "You can have at most %{max} actions of your own."
     builtin: "A built-in action cannot be renamed or deleted."
+    not_builtin: "Only a built-in action has a shipped instruction."
+    unknown: "This action does not exist any more."
     no_model: "Text actions need the text model; download it first."
+    too_small_model: "The chosen text model is too small for this action. Choose a larger one in Settings → Text model."
     running: "A text action is running; wait for it or cancel it."
     nothing_to_undo: "There is nothing to undo."
     too_long: "The text is too long for the text model."
     empty_result: "The text model gave no text."
     cut: "The answer was too long and is cut: the text shows the part written. Undo brings back the text before."
-    failed: "The text action failed: %{reason}"
+    failed: "The text action failed. Try again; the log says why."
+    out_of_memory: "There is not enough memory for the text model. Close other apps, then try again."
+    dropped: "The answer was too long, so the text stayed as it was. Try a shorter text."
     no_room: "Not enough memory: the text model needs %{needs} MB, and other models in use take %{busy} MB. Try again once they are done."
   notice:
     copied: "Dictation copied"
@@ -1797,6 +1939,7 @@ dictation:
     copy_failed: "Could not copy the dictation"
     paste_failed: "Could not paste the dictation"
     save_failed: "Could not save the dictation"
+    delete_failed: "Could not delete the recording"
     not_pasted_access: "Not pasted: pasting is not allowed yet"
     not_pasted_app: "Not pasted: another app is in front"
     not_pasted_elevated: "Not pasted: the app in front runs as administrator"
@@ -1882,7 +2025,21 @@ dictation:
     play_recording: "A dictation is recording. Stop it, then play the recording."
     audio_gone: "The recording of this dictation was removed; its text stays."
     no_output: "No audio output. Connect speakers or headphones, or choose an output device in the sound settings."
-    output_failed: "The audio output failed: %{reason}"
+    output_failed: "The audio output failed. Check the output device in the system's sound settings."
+    gone: "This dictation does not exist any more."
+    text_locked: "The text of this dictation cannot be changed now."
+    failed: "That did not work. Try again; the log says why."
+    no_permission: "Toolcrab cannot open or change its files. Check the permissions of its data folder, then try again."
+    disk_full: "The disk is full. Free some space, then try again."
+    file_gone: "A file of the dictations is gone. It may have been moved or deleted."
+    no_text: "This dictation has no text yet."
+    no_language: "Choose the language to translate into first."
+    model_chosen: "This speech model is in use. Choose another one first."
+    model_downloading: "This model is downloading. Cancel the download first."
+  failure:
+    model: "The speech model did not load. Try again, or choose another model in Settings."
+    audio: "The recording is missing or cannot be read."
+    decoder: "The speech could not be transcribed. Try again."
 
 homebrew:
   section:
@@ -1959,18 +2116,17 @@ homebrew:
       macos: "%{name} is pinned. Unpin it in Terminal first."
       others: "%{name} is pinned. Unpin it in %{terminal} first."
   failure:
-    not_found: "brew was not found."
-    spawn: "Could not run brew: %{error}"
+    not_found: "Homebrew was not found. Install it from brew.sh, then try again."
+    spawn: "Could not run brew: %{reason}"
   check_error:
-    run: "Could not run brew: %{error}"
     timed_out:
       one: “brew %{command}” took longer than %{count} second.
       other: “brew %{command}” took longer than %{count} seconds.
     failed_exit: “brew %{command}” failed with exit code %{code}.
-    failed_exit_detail: "“brew %{command}” failed with exit code %{code}: %{detail}"
+    failed_exit_detail: "“brew %{command}” failed with exit code %{code}. Homebrew said: “%{detail}”"
     failed_signal: “brew %{command}” was stopped by a signal.
-    failed_signal_detail: "“brew %{command}” was stopped by a signal: %{detail}"
-    unreadable: "Could not read Homebrew's answer: %{detail}"
+    failed_signal_detail: "“brew %{command}” was stopped by a signal. Homebrew said: “%{detail}”"
+    unreadable: "Homebrew's answer could not be read. Update Homebrew, then try again; the log says why."
 
 island:
   panel:
@@ -2124,7 +2280,9 @@ processes:
     not_yours: That process belongs to another user.
     protected: "%{os} needs %{name}; it is never stopped from here."
     ended: This process has ended.
-    failed: "The process was not stopped: %{error}"
+    failed: "The process was not stopped: %{reason}"
+    no_permission: "Toolcrab is not allowed to stop this process. It belongs to another user or to the system, or it runs with higher rights."
+    parents_unknown: "Toolcrab could not check whether this process started it, so nothing was stopped. Try again in a moment."
     force_needed: "It cannot be asked to close; only a force stop ends it."
     survived_force: It is still running after a force stop.
 
@@ -2166,7 +2324,7 @@ read_aloud:
   read:
     starting: "Read aloud is starting; try again in a moment."
     helper_missing: "The speech helper is missing; install Toolcrab again."
-    engine_failed: "The speech engine did not start: %{reason}"
+    engine_failed: "The speech engine did not start. Quit Toolcrab and open it again; the log says why."
     no_model: "The voice model is not downloaded; download it in Settings → Read aloud."
     downloading: "The voice model is still downloading; try again once it is done."
     download_failed: "The voice model's download failed; download it again in Settings → Read aloud."
@@ -2177,6 +2335,18 @@ read_aloud:
     recording: "Nothing is read aloud while a dictation records."
     focus_stayed: "Toolcrab kept the focus, so the selection was not read. Click in the app with the text, then use Read selection."
     failed: "Reading aloud failed: %{reason}"
+    why:
+      not_running: "Read aloud is turned off. Turn it on in Settings → Modules, then try again."
+      clipboard: "the clipboard could not be read. Copy the text again, then try again."
+      selection: "the selected text could not be read. Copy it, then use Read clipboard."
+      needs_accessibility: "Toolcrab is not allowed to read the selected text. Allow it in System Settings → Privacy & Security → Accessibility, then try again."
+      no_output: "no audio output. Connect speakers or headphones, or choose an output device in the sound settings."
+      output: "the audio output failed. Check the output device in the system's sound settings."
+      helper_not_allowed: "the system did not let the speech helper run. Install Toolcrab again, then try again."
+      helper_not_started: "the speech helper did not start. Quit Toolcrab and open it again; the log says why."
+      model_not_loaded: "the voice model did not load. Try again. If it fails again, delete the model in Settings → Read aloud and download it again."
+      engine_stopped: "the speech engine stopped. Try again; the log says why."
+      text_refused: "the speech engine could not speak a part of the text. Try another part of it."
 
 text:
   selection:
@@ -2214,6 +2384,7 @@ timer:
     not_a_unit: “%{unit}” is not a unit. Use h, m or s.
     unit_order: "“%{text}”: write each unit once, hours before minutes."
     no_unit_at_end: “%{text}” ends without a unit.
+    list_full: "The limit is %{count} timers. Remove one first."
   row:
     untitled: Timer
     done: Done

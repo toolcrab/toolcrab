@@ -1,19 +1,20 @@
-//! Tooltips of a popup whose window is only as large as what it shows (`panel::PopupWindow`):
+//! Tooltips of a popup whose window is only as large as what it shows ([`PopupWindow`]):
 //! GPUI draws a tooltip inside its element's window, which would cut it, so each shows in a
 //! window of its own that the pointer passes through, that never takes the focus and that is in
 //! front of the popup, right against its element on the side its caller prefers, or on the
-//! other where the display has no room there (`frame`). It shows the usual delay after the
+//! other where the display has no room there ([`frame`]). It shows the usual delay after the
 //! pointer came over its element (`TooltipDefaults`), at once while the last one went less than
 //! the grace period ago, and goes when the pointer leaves the element, a button is pressed on it
-//! (`PopupTips::tipped`) or the popup goes.
+//! ([`PopupTips::tipped`]) or the popup goes.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Instant;
 
 use gpui::{
-    App, AppContext as _, Bounds, Div, InteractiveElement as _, IntoElement, ParentElement as _,
-    Pixels, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, div,
+    AnyElement, App, AppContext as _, Bounds, Div, InteractiveElement as _, IntoElement,
+    ParentElement as _, Pixels, SharedString, Stateful, StatefulInteractiveElement as _,
+    Styled as _, div,
 };
 use gpui_component::ElementExt as _;
 use gpui_component::tooltip::{Tooltip, TooltipDefaults};
@@ -26,7 +27,7 @@ use crate::panel::PopupWindow;
 pub struct Tip {
     /// Tells the element from the popup's others.
     pub id: SharedString,
-    /// The text, as `tooltip::text` broke it.
+    /// The text, as [`crate::tooltip::text`] broke it.
     pub text: SharedString,
     /// The element's left edge from the popup's left edge, and its width, in points.
     pub span: (f64, f64),
@@ -35,7 +36,7 @@ pub struct Tip {
     pub extent: Option<(f64, f64)>,
 }
 
-/// The frame of a tooltip window of `size` for the element at `span` and `extent` (as `Tip`'s)
+/// The frame of a tooltip window of `size` for the element at `span` and `extent` (as [`Tip`]'s)
 /// of the popup at `body` (global points), inside `visible`: centred on the element, right
 /// against its top or bottom edge, on the `prefer` side where it fits, else on the other where
 /// it fits, else on the side with more room, then pushed into `visible`.
@@ -118,13 +119,13 @@ impl PopupTips {
     }
 
     /// `child` in a holder `id`, drawn as `id` (`debug_selector`), with the tooltip `text` as
-    /// written (`tooltip::text` breaks it), placed against the holder's bounds as last drawn, the
-    /// popup's frame being its window's: the pointer coming over the holder or leaving it tells
-    /// `hover`, and any button pressed on it makes the tooltip go. Works for a child that takes
-    /// no hover itself, such as a disabled `Button`. The holder is a `div` the size of `child`
-    /// unless its parent stretches it (a column stretches its children across), which the
-    /// tooltip then centres on. Without a text the holder stays, so what it holds keeps its
-    /// state.
+    /// written ([`crate::tooltip::text`] breaks it), placed against the holder's bounds as last
+    /// drawn, the popup's frame being its window's: the pointer coming over the holder or leaving
+    /// it tells [`PopupTips::hover`], and any button pressed on it makes the tooltip go. Works for
+    /// a child that takes no hover itself, such as a disabled `Button`. The holder is a `div` the
+    /// size of `child` unless its parent stretches it (a column stretches its children across),
+    /// which the tooltip then centres on. Without a text the holder stays, so what it holds keeps
+    /// its state.
     pub fn tipped(
         &self,
         id: impl Into<SharedString>,
@@ -159,6 +160,19 @@ impl PopupTips {
                 hovered.hover(tip, *over, cx);
             })
             .capture_any_mouse_down(move |_, _, cx| pressed.hide(cx))
+    }
+
+    /// [`PopupTips::tipped`] for a line cut to its room: the holder shrinks with `child`.
+    pub fn tipped_line(
+        &self,
+        id: impl Into<SharedString>,
+        text: Option<SharedString>,
+        child: impl IntoElement,
+    ) -> AnyElement {
+        self.tipped(id, text, child)
+            .flex_initial()
+            .min_w_0()
+            .into_any_element()
     }
 
     /// The pointer came over (`over`) the element of `tip`, or left it.

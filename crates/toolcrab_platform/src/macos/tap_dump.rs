@@ -74,9 +74,9 @@ impl Ring {
         self.written.load(Ordering::Acquire)
     }
 
-    /// The kept samples up to the position `end` (a `written` read earlier), oldest first,
-    /// without those the writer may have overwritten while they were read: those it pushed
-    /// since (`written` read again after) and `margin` more for a push still running.
+    /// The kept samples up to the position `end` (a [`Ring::written()`] read earlier), oldest
+    /// first, without those the writer may have overwritten while they were read: those it pushed
+    /// since and `margin` more for a push still running.
     pub(super) fn snapshot(&self, end: u64, margin: u64) -> Vec<f32> {
         let len = self.slots.len() as u64;
         let start = end - end.min(len);
@@ -176,7 +176,7 @@ impl TapDump {
         self.cycles_written.store(written + 1, Ordering::Release);
     }
 
-    /// Starts the thread that writes a snapshot every `EVERY` while the capture lives.
+    /// Starts the thread that writes a snapshot every [`EVERY`] while the capture lives.
     pub(super) fn spawn_writer(dump: &Arc<Self>) {
         let weak: Weak<Self> = Arc::downgrade(dump);
         let spawned = std::thread::Builder::new()
@@ -205,9 +205,9 @@ impl TapDump {
         }
     }
 
-    /// Writes the four snapshot files stamped `seconds` and keeps the `KEEP` newest
-    /// snapshots. Both rings are read up to where they stood at one moment; the info file
-    /// gives those ends, where the `in` and `out` files end, to align them.
+    /// Writes the four snapshot files stamped `seconds` and keeps the [`KEEP`] newest snapshots.
+    /// Both rings are read up to where they stood at one moment; the info file gives those ends,
+    /// where the `in` and `out` files end, to align them.
     fn write(&self, seconds: u64) -> io::Result<()> {
         self.write_with_margin(seconds, MARGIN)
     }

@@ -132,8 +132,9 @@ impl Translit {
 
     /// Tells `found` where the folded `text` has a run of letters of the other script that starts
     /// with this word.
+    ///
+    /// Decision record: `docs/adr/0041-launcher-file-matching.md`.
     pub fn starts_in(&self, text: &str, mut found: impl FnMut(usize)) {
-        // By bytes and with one branch in the loop, which is much faster than by letters.
         let mut form = Form::new(self.spelling);
         let mut inside = false;
         match self.script {
@@ -179,6 +180,8 @@ impl Translit {
     }
 
     /// [`Translit::starts`] for one form of the word and one [`Spelling`] of the text.
+    ///
+    /// Decision record: `docs/adr/0041-launcher-file-matching.md`.
     fn starts_as(&self, word: &str, text: &str, at: usize, form: &mut Form) -> bool {
         let (before, text) = text.split_at(at);
         let is_apart = self.spelling == Spelling::Apart;
@@ -196,7 +199,6 @@ impl Translit {
         let mut next = None;
         for (at, c) in text.char_indices() {
             if is_apostrophe(c) {
-                // `ivan's` is also `ivan`.
                 if self.script == Script::Cyrillic && form.letters == word {
                     return true;
                 }
@@ -209,7 +211,6 @@ impl Translit {
                 break;
             }
             if may_have_number && c.is_ascii_digit() && form.letters == word {
-                // With more after the number it is likely a piece of a random name.
                 let rest = text[at..].trim_start_matches(|c: char| c.is_ascii_digit());
                 return rest.is_empty() || rest.starts_with(is_separator);
             }
@@ -466,7 +467,6 @@ mod tests {
 
     #[test]
     fn one_script_never_matches_itself() {
-        // Each pair has one form.
         for (query, text) in [
             ("yulia", "iulia"),
             ("kharkiv", "harkiv"),

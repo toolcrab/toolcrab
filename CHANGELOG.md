@@ -7,6 +7,222 @@ pre-release.
 
 ## [Unreleased]
 
+### Added
+
+- Read aloud: Settings → Read aloud → Portuguese numbers chooses whose number words Portuguese is
+  read with. With Portugal, 16 is “dezasseis” and a thousand million is “mil milhões”; with Brazil,
+  “dezesseis” and “um bilhão”, as before. Automatic, the default, follows the first Portuguese in
+  your system's languages: Portugal for European Portuguese and the regions Unicode CLDR groups with
+  it, such as Angola and Mozambique, else Brazil.
+- Uninstall: `toolcrab uninstall` removes Toolcrab from this computer, after a question. It takes
+  Toolcrab out of your agents, with its status line and hooks in Claude Code and its backups and
+  unfinished copies of their settings, quits the app, gives other apps their volumes back (Linux, Windows), and removes
+  the start at login, what updates left beside the app and, on Linux, the entry in the apps menu.
+  On macOS it resets Toolcrab's permissions, unless another copy of Toolcrab is found, and moves
+  the app to the Trash. An AppImage is deleted; for a `.deb` it names the command to run, and on
+  Windows the system's own uninstaller removes the program. It also deletes the models and updates
+  that Toolcrab downloaded, which can take gigabytes, and says so in the question. Your settings,
+  history and recordings stay, and it names the folders they are in, so that you can delete them by
+  hand. Entries of another copy of Toolcrab stay and are named. `--dry-run` only shows what would be
+  removed and what would stay, and `--integrations-only` leaves the app running and in place and
+  deletes no downloads. Run it without `sudo`: with it, the command refuses and changes nothing.
+- Removal (macOS, Linux): when you delete Toolcrab without `toolcrab uninstall`, a small helper asks
+  whether to take its entries out of your agents, its status line and hooks out of Claude Code, and
+  its start at login away, and to delete the models and updates it downloaded. Your settings, history
+  and recordings stay. Nothing is removed before you click “Remove them”. The installed app sets the
+  helper up when it starts, and only while there is something to clean up; downloaded models or
+  updates alone are enough. On Linux it needs systemd.
+- `toolcrab app quit` quits the app from a terminal. Agents cannot run it.
+
+### Changed
+
+- Agents: Disconnect leaves the entry of another copy of Toolcrab alone while the agent also has one
+  of this copy.
+- Clipboard: Clear all also deletes a damaged history that was put aside as a whole, and says so
+  before you confirm. An agent's clear still leaves it.
+- Languages (Windows): the app's language, Translate and Portuguese numbers also look at the
+  languages listed in the Windows settings under Time & language, after the display language.
+- Per-app audio: when the system cannot say which sound device is the default, Toolcrab asks again
+  by itself for about two minutes. `toolcrab audio outputs` tells when the default could not be read,
+  and why.
+
+### Fixed
+
+- Agents: removing Toolcrab from Claude Code no longer removes the entry of another copy of Toolcrab
+  in another scope: each entry is removed from the scope it is in. Without Claude Code's CLI, an
+  entry in the local scope of the home folder is removed too.
+- Agents: when an agent's own program is not found, `toolcrab disconnect-agents` removes the entry
+  left in its settings, also from Codex' `config.toml`, or says what to delete by hand. Before, such
+  an entry stayed without a word. In OpenCode, and in Claude Desktop on Windows, every settings file
+  that can hold the entry is cleaned.
+- Agents: Disconnect takes Toolcrab's hook out of a group it shares with your own hooks in Claude
+  Code, and Update no longer adds a second one there.
+- Agents: Connect works with OpenCode 1.17.0 and later 1.x versions; before, it failed on every 1.x.
+  An older OpenCode is said to be too old. With an old and a new OpenCode entry, the status follows
+  the one your version uses, and Update leaves another copy's entry in the other place alone.
+- Agents: an entry with wrong arguments, or made for another agent, now offers Update; before, it was
+  shown as connected.
+- Agents: settings of Claude Code or OpenCode that hold half of an emoji, as a cut text leaves it, can
+  be read again. Before, Connect, Update and Disconnect failed on them.
+- Uninstall (Windows): the uninstaller also deletes the backups Toolcrab made of your agents'
+  settings, and takes its status line and hooks out of Claude Code even when the saved copy of your
+  own status line cannot be read. It now deletes the models and updates that Toolcrab downloaded too.
+  Your settings, history and recordings stay.
+- Agents: connecting Hermes Agent now works; before, Connect always ended without a connection. It
+  needs Hermes 1.0 or newer, and Toolcrab says so for an older one. When Hermes refuses, its reason
+  is shown. An entry turned off in Hermes is shown as turned off, and Connect replaces it.
+- Agents: an entry turned off in Codex or OpenCode is shown as turned off; before, it was shown as
+  connected. Connect turns it on again. In OpenCode its other settings stay; in Codex the entry is
+  removed and added anew. When Codex gives a reason why it keeps the entry off, the row shows it and
+  Toolcrab leaves the entry as it is. When the entry holds an old path of Toolcrab, Update is
+  offered. When it stays off after Connect, the row says that another settings file of the agent may
+  be the cause.
+- Agents: an entry that asks for an update can also be disconnected from its row; before, the row
+  offered only Update. The Agents tab offers Disconnect for such an entry and for one that is turned
+  off.
+- Agents: the status that asks for an update now says “registered with another command” instead of
+  “another path”, as the arguments may differ too.
+- Claude Code: when the saved copy of your own status line cannot be read, Toolcrab's status line
+  and hooks are no longer removed without putting yours back. Nothing is changed, and the message
+  names the file to repair.
+- Update (macOS): when Toolcrab can neither put a new version in place nor put the installed one
+  back, About says so and under which hidden name the installed one is, until the app is back in
+  its place. An app left hidden in an Applications folder by a failed move to Applications is told in
+  the same way. `toolcrab update status` tells both in the new field `stranded`. When the hidden app
+  is in an Applications folder and this copy can take its place, About has the button Move to
+  Applications, also after you answered Not now to the question at the start.
+- Update (macOS): two Toolcrab apps in one folder no longer delete each other's hidden copy.
+- Update (macOS): Toolcrab started through a link is recognised as the installed app, so it gets
+  updates.
+- Update (Linux): an AppImage you changed by hand while Toolcrab runs is no longer overwritten when
+  its size and date stayed the same. A new date alone no longer stops the update.
+- Clipboard: deleting an entry or clearing the history always deletes the images and formatting too,
+  once Undo is no longer offered, also when the history cannot be saved.
+- Clipboard: a deleted text no longer comes back after a restart because the history could not be
+  saved at that moment, for example on a full disk: Toolcrab saves it as soon as it can. After a
+  damaged history file could not be put aside, it tries again with every change. Until the history is
+  saved, deleting and clearing say that a restart may undo them.
+- Clipboard: a history in a folder that could not be opened at the start is no longer replaced once
+  the folder opens.
+- Clipboard: Undo and Keep say when the entry could not come back because the history is full.
+- Clipboard: a deleted entry brought back with Undo, or a password kept with “Keep”, no longer lands
+  above copies you made after it.
+- Dictation: when a change to a text action, a voice command, a replacement, a tag or the text of a
+  dictation is refused, the form stays open with what you typed and says why, in the language of the
+  app. Before, it closed as if the change was saved. Until the answer is there, the form takes no
+  typing. The row of a dictation says why a text action was refused, too.
+- Dictation: when removing a phrase, a voice command or a replacement is refused, the reason shows
+  under that command or under the list of replacements.
+- Dictation: when “Always” is refused on the offer to always write a word in a certain way, the
+  reason shows and the offer is there again. Before, the offer was gone.
+- Dictation: removing two phrases of your own voice command quickly no longer brings the first one
+  back, and a phrase that is being added is no longer lost when you remove another.
+- Dictation: a double click on a remove button in the settings or in the row of a dictation removes
+  one entry. Before, the second click could remove the next one, or press Add after the last
+  replacement was gone.
+- Dictation and Text: a double click on a text action no longer cancels it at once, and one on its
+  Cancel no longer starts an action again or presses Undo.
+- Double clicks: the second click no longer lands on what took the place of the first button. One
+  timer, clipboard entry, app rule or attention item is removed, not the next one too, and buttons in
+  the rows of a list act once, on that row. A double click on Deny no longer allows the agent, one on
+  Update in About no longer cancels the update, one on Keep no longer copies the password, and one on
+  “Force stop” no longer answers its own question.
+- Settings: a double click on a switch or a check box changes it once, and its second click no longer
+  changes a switch that moved under the pointer.
+- Launcher: pressing the remove button of a searched folder never removes another folder that moved
+  there before you let go.
+- Dictation: with “Show the text before sending” on, a text that is changed from outside the
+  panel during the preview, by an agent, a text action or you, is no longer sent at once: the preview
+  waits.
+- Dictation: an edit you save in the list while the same dictation is open in the review panel is no
+  longer lost when you paste, copy or close there: the panel shows the new text, unless you typed in it.
+- Dictation: deleting a dictation, a speech model, a tag or all finished prompts says why when it
+  fails. Before, nothing was said. A discarded recording that could not be deleted is shown in the
+  list at once, with the reason; before, it came back only after a restart.
+- Failures: when a dictation, a text action, a model download, the deletion of a text model, a module
+  or the start at login fails, Toolcrab says what happened and what to do in the app's language. The
+  technical detail is in the log.
+- Start at login: when a change fails, the reason stays on the row until it is solved or you change
+  the setting.
+- Failures that appear below the visible part of a popover tab, a tool or the strips of the mixer are
+  scrolled into view.
+- Popover and tools: each tab and each tool opens at its top. Before, it opened as far down as the one
+  shown before it.
+- Dictation and Text: a sentence that is cut to fit shows in full in a tooltip.
+- Dictation: a dictation you start and finish in Toolcrab itself is copied without the wrong reason
+  “another app is in front” or “pasting is not allowed yet”.
+- Dictation: a corrected name with a letter such as “ł”, “ő” or “ў” is learned only when it sounds
+  like the words that were heard, as other names are. Before, an unrelated one was learned too.
+- Read aloud: an amount that names its currency twice, such as “5 € euros” or “R$ 5 reais”, is read
+  with the currency once.
+- Read aloud: French short forms before a currency are read in full: “5 M€” is “cinq millions
+  d'euros”, “3 Mds €” “trois milliards d'euros” and “200 k€” “deux cent mille euros”.
+- Read aloud: Italian ordinals are read after an article with no noun: “al 3º” is “al terzo”, and
+  “l'8º” is “l'ottavo”.
+- Read aloud: Italian and Portuguese temperatures such as “5º stasera” and “5º abaixo de zero” are
+  no longer read as “fifth”.
+- Read aloud: Italian articles are shortened before a number that starts with a vowel: “il 8 dicembre”
+  is “l'otto dicembre”.
+- Read aloud: an Italian number before “mila” is read as one word: “21 mila” is “ventunmila”.
+- Read aloud: the years of an Italian range such as “1990-1995” are read as years, not as two long
+  number words.
+- Read aloud: a phone number written without spaces is read as a phone number in Italian, Spanish,
+  French and Portuguese when a word before it tells that it is one, as in “Chiamami al 3456789012”.
+  Before, Italian read it as billions.
+- Read aloud: in the same languages, a word that always means a phone, such as “teléfono”, may stand
+  further before the number: “El teléfono de la casa de mi madre es el 612 345 678.”
+- Read aloud: French “M.” is read as “monsieur” also after a greeting and other common openers, as in
+  “Bonjour M. Dupont”.
+- Read aloud: German no longer reads half of an amount such as “US$ 5” (“USfünf Dollar”); it stays
+  as written.
+- Read aloud: English sentences such as “Turn left after 200 meters.” next to German text no longer
+  get German number words, and neither does a Russian “3 кг” or an English “Newer version needs
+  16 GB.”
+- Read aloud: numbers are read as words also in a sentence that quotes one word in another script, as
+  in “Das Wort «мир» hat 3 Buchstaben.”
+- Read aloud: a sentence whose language is not clear, such as a short one, is read with the voice of
+  the nearest sentence whose language is. Before, it got the voice of the default language.
+- Text: Kazakh text is no longer taken for Belarusian when it is translated or summarized, and a
+  Russian or Ukrainian text with a Kazakh name in it is recognised.
+- Homebrew: in the popover and the island, a failed operation has the Log button, and when Homebrew
+  could not be started, the reason. Before, only the failure was shown.
+- Processes: stopping a process that listens on several ports asks once, in the row you clicked.
+  Before, the question stood in each of its rows, and confirming it in the lower one did nothing.
+- Processes: a Stop question left open in one view no longer keeps the other view from showing new
+  servers or processes and removing ended ones.
+- Timer: when the list already holds 20 timers, starting another one says so. Before, nothing
+  happened.
+- Timer: a message under the time field that needs two lines no longer covers the first timer.
+- Per-app audio: without an output or input device, the quick mute buttons say “No output” or “No
+  input” instead of that the device has no mute control.
+- Per-app audio: the master slider no longer keeps the volume of the device before when the volume of
+  the new one is not known.
+- Per-app audio (Windows): a boosted app can no longer stay silent for up to 3 seconds because
+  another app closed just as Toolcrab started to control it.
+- Per-app audio (Windows): in a window of certain widths, the play button of an app no longer
+  makes its volume slider too short; the row takes two lines there.
+- Per-app audio: with “Playing apps first” on, an app that only follows the master equalizer is no
+  longer sorted as if you had changed it.
+- Per-app audio (Linux): an app you no longer send to another device goes back to the device that is
+  the default now. Before, it went back to the one that was the default when you sent it away.
+- Per-app audio (Linux): an app gets its own volume back also after a change of its volume failed.
+- The buttons at a selection and copy on select (macOS): after a drag that the app says selected
+  nothing new, for example of a tab in a browser's side list or of a 3D view, the buttons no longer
+  appear and copy on select no longer copies.
+- macOS: showing a file in Finder or opening a link no longer freezes Toolcrab for as long as the
+  system does not answer; it waits at most two seconds.
+- Linux: the library Toolcrab talks to the desktop with (zbus) is updated to fix RUSTSEC-2026-0724:
+  one message with an unknown header field could cut Toolcrab off from the desktop.
+- Linux: when Toolcrab cannot ask the file manager to show a file because the system gives it no new
+  thread, the file's folder opens at once. Before, nothing opened.
+- Linux: when showing a kept copy of the settings file opens its folder instead, as without a file
+  manager service, the notice goes away only once the folder opened. Before, it went away even when
+  nothing opened.
+- Linux: when files in several folders are shown and the program that opens one folder cannot start,
+  the other folders are still opened.
+- Tooltips: a word too long for one line is no longer cut inside the key hint after it, and Korean
+  text breaks only at spaces.
+
 ## [0.5.0] - 2026-12-27
 
 ### Added

@@ -1,9 +1,8 @@
-//! Pasting into the app the user works in: whether a
-//! choice pastes at all, the wait for the focus to leave Toolcrab after a surface closed
-//! (`focus_step`, `after_focus_left`) and the paste that follows it: of a copy just made
-//! (`paste_after_close`) or of the clipboard as it is into the app that was in front
-//! (`paste_into_app`), or of a given text that the clipboard holds only for the paste
-//! (`paste_text`).
+//! Pasting into the app the user works in: whether a choice pastes at all, the wait for the focus
+//! to leave Toolcrab after a surface closed ([`focus_step`], [`after_focus_left`]) and the paste
+//! that follows it: of a copy just made ([`paste_after_close`]) or of the clipboard as it is into
+//! the app that was in front ([`paste_into_app`]), or of a given text that the clipboard holds only
+//! for the paste ([`paste_text`]).
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -16,7 +15,7 @@ use toolcrab_platform::{Capabilities, Capability, Editability, PASTE_DELAY, Past
 use crate::copy::OpenBoard;
 
 /// Tells the platform whenever `window`, one of this app's that can take the keyboard, gains or
-/// loses the focus (`note_window_focus`). Once per window, as it opens.
+/// loses the focus ([`toolcrab_platform::note_window_focus`]). Once per window, as it opens.
 pub fn report_focus<T: 'static>(window: &mut Window, cx: &mut Context<T>) {
     let id = window.window_handle().window_id().as_u64();
     toolcrab_platform::note_window_focus(id, window.is_window_active());
@@ -26,15 +25,15 @@ pub fn report_focus<T: 'static>(window: &mut Window, cx: &mut Context<T>) {
     .detach();
 }
 
-/// Tells the platform that a closed window no longer holds the focus (`report_focus`). Once at
+/// Tells the platform that a closed window no longer holds the focus ([`report_focus`]). Once at
 /// start.
 pub fn report_closed_windows(cx: &App) {
     cx.on_window_closed(|_, window| toolcrab_platform::note_window_focus(window.as_u64(), false))
         .detach();
 }
 
-/// Whether a choice is to paste: the caller's setting `wanted` is on and the session offers
-/// sending the paste keys (`synthetic_paste`); else it only copies.
+/// Whether a choice is to paste: the caller's setting `wanted` is on and the session offers sending
+/// the paste keys ([`Capability::SyntheticPaste`]); else it only copies.
 pub fn wants_paste(wanted: bool, capabilities: &Capabilities) -> bool {
     wanted && capabilities.offers(Some(Capability::SyntheticPaste))
 }
@@ -44,24 +43,24 @@ pub fn effective_paste(wanted: bool, accessibility_granted: bool) -> bool {
     wanted && accessibility_granted
 }
 
-/// How often, after `PASTE_DELAY`, the focus is checked while Toolcrab still has it.
+/// How often, after [`PASTE_DELAY`], the focus is checked while Toolcrab still has it.
 pub const FOCUS_POLL: Duration = Duration::from_millis(20);
-/// How long after `PASTE_DELAY` the focus may take to leave Toolcrab (a compositor that hands
-/// it back late); still with Toolcrab then, the content is only copied.
+/// How long after [`PASTE_DELAY`] the focus may take to leave Toolcrab (a compositor that hands it
+/// back late); still with Toolcrab then, the content is only copied.
 pub const FOCUS_WAIT: Duration = Duration::from_millis(400);
 
-/// What to do after waiting `waited` beyond `PASTE_DELAY` for the focus to leave Toolcrab.
+/// What to do after waiting `waited` beyond [`PASTE_DELAY`] for the focus to leave Toolcrab.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FocusStep {
     Left,
-    /// Check again after `FOCUS_POLL`.
+    /// Check again after [`FOCUS_POLL`].
     Wait,
     Stayed,
 }
 
-/// The next step while Toolcrab is the active app (`toolcrab_active`) or not. Only a surface
-/// that `closed` hands the focus back, so only then is it waited for, up to `FOCUS_WAIT`; a
-/// surface that stays open is checked once, as the user may switch to another app meanwhile.
+/// The next step while Toolcrab is the active app (`toolcrab_active`) or not. Only a surface that
+/// `closed` hands the focus back, so only then is it waited for, up to [`FOCUS_WAIT`]; a surface
+/// that stays open is checked once, as the user may switch to another app meanwhile.
 pub fn focus_step(toolcrab_active: bool, closed: bool, waited: Duration) -> FocusStep {
     if !toolcrab_active {
         FocusStep::Left
@@ -72,9 +71,10 @@ pub fn focus_step(toolcrab_active: bool, closed: bool, waited: Duration) -> Focu
     }
 }
 
-/// Starts a task that, `PASTE_DELAY` after the caller's surface was closed (`closed`) or left
-/// open, waits as `focus_step` decides and then calls `then` with whether the focus left
-/// Toolcrab (`is_active`: whether Toolcrab is the active app, `this_app_is_active` outside tests).
+/// Starts a task that, [`PASTE_DELAY`] after the caller's surface was closed (`closed`) or left
+/// open, waits as [`focus_step`] decides and then calls `then` with whether the focus left Toolcrab
+/// (`is_active`: whether Toolcrab is the active app, [`toolcrab_platform::this_app_is_active`]
+/// outside tests).
 pub fn after_focus_left(
     closed: bool,
     is_active: fn() -> bool,
@@ -99,7 +99,7 @@ pub fn after_focus_left(
     .detach();
 }
 
-/// Sends the paste keys once the focus left Toolcrab (`after_focus_left`), and only when
+/// Sends the paste keys once the focus left Toolcrab ([`after_focus_left`]), and only when
 /// `pasteboard` changed since `count_before`, its change count before the copy (else the copy
 /// failed); `closes` whether the surface really closed. A failed paste is reported in one line;
 /// `failed` then gets its error, so the caller can tell the user.
@@ -139,9 +139,9 @@ fn paste_after_close_with(
 }
 
 /// Pastes the clipboard as it is into the app `shown_for`, the one in front when the caller's
-/// surface showed, once the focus left Toolcrab (`after_focus_left`) and only while that app
-/// is still in front (`front`, read then; `pastes_into`); else nothing but a debug line.
-/// `closes` and `failed` as for `paste_after_close`.
+/// surface showed, once the focus left Toolcrab ([`after_focus_left`]) and only while that app is
+/// still in front (`front`, read then; [`pastes_into`]); else nothing but a debug line. `closes`
+/// and `failed` as for [`paste_after_close`].
 pub fn paste_into_app(
     shown_for: Option<Pid>,
     front: impl FnOnce() -> Option<Pid> + 'static,
@@ -171,8 +171,9 @@ fn paste_into_app_with(
     paste_once_left(os, closes, still_in_front, failed, cx, |_, _| {});
 }
 
-/// Whether a paste meant for the app `shown_for` goes to the app in front now (`front`): the
-/// same app, both known. `Id` is how the caller names an app (a `Pid`, an `AppId`).
+/// Whether a paste meant for the app `shown_for` goes to the app in front now (`front`): the same
+/// app, both known. `Id` is how the caller names an app (a [`Pid`], an
+/// [`AppId`](toolcrab_platform::AppId)).
 pub fn pastes_into<Id: PartialEq>(shown_for: Option<Id>, front: Option<Id>) -> bool {
     shown_for.is_some() && shown_for == front
 }
@@ -183,8 +184,8 @@ pub fn pastes(editability: Editability, capabilities: &Capabilities, granted: bo
     editability.takes_text() && effective_paste(wants_paste(true, capabilities), granted)
 }
 
-/// `pastes` with this session's capabilities and permission; the system is asked only where
-/// the place takes text.
+/// [`pastes`] with this session's capabilities and permission; the system is asked only where the
+/// place takes text.
 pub fn system_pastes(editability: Editability) -> bool {
     editability.takes_text()
         && pastes(
@@ -206,7 +207,6 @@ pub struct PasteOs {
 }
 
 impl PasteOs {
-    /// The system's.
     pub fn system() -> Self {
         Self {
             board: Arc::new(toolcrab_platform::system_pasteboard),
@@ -217,15 +217,15 @@ impl PasteOs {
 }
 
 /// Pastes `text` into the app in front: copies it concealed, keeping what the clipboard held
-/// (`keeper::copy_keeping`, off the main thread), sends the paste keys once the focus left
-/// Toolcrab, and `RESTORE_DELAY` later puts that content back (`keeper::put_back`). Whether it
-/// started: not when `still_in_front` is false now, and then the clipboard is not touched.
-/// `still_in_front` is asked again right before the keys; when false then, when the focus did
-/// not leave or the keys fail, the text stays as a plain copy (`keeper::unconceal`) the user
-/// can paste by hand; `failed` gets a copy or keys error. The wait is that of a closed surface (as the
-/// pill's paste): the caller closes its surface on `true`, a surface that never had the focus,
-/// so the app in front keeps it or gets it back. A quit before the put-back puts back at once
-/// (`flush_pending`). The text is never logged, only its length.
+/// ([`keeper::copy_keeping`], off the main thread), sends the paste keys once the focus left
+/// Toolcrab, and [`keeper::RESTORE_DELAY`] later puts that content back ([`keeper::put_back`]).
+/// Whether it started: not when `still_in_front` is false now, and then the clipboard is not
+/// touched. `still_in_front` is asked again right before the keys; when false then, when the focus
+/// did not leave or the keys fail, the text stays as a plain copy ([`keeper::unconceal`]) the user
+/// can paste by hand; `failed` gets a copy or keys error. The wait is that of a closed surface: the
+/// caller closes its surface on `true`, a surface that never had the focus, so the app in front
+/// keeps it or gets it back. A quit before the put-back puts back at once ([`flush_pending`]). The
+/// text is never logged, only its length.
 pub fn paste_text(
     os: PasteOs,
     text: String,
@@ -285,7 +285,8 @@ pub fn paste_text(
     true
 }
 
-/// The keys of the copy `id` went out: `RESTORE_DELAY` later what the clipboard held goes back.
+/// The keys of the copy `id` went out: [`keeper::RESTORE_DELAY`] later what the clipboard held goes
+/// back.
 fn pasted(id: u64, cx: &mut App) {
     if let Some(copy) = cx.global_mut::<Pending>().copies.get_mut(&id) {
         copy.pasted = true;
@@ -329,8 +330,8 @@ fn in_background(copy: Copy, cx: &App) {
         .detach();
 }
 
-/// The copies of `paste_text` not yet done with. A copy leaves it before anything acts on it,
-/// so the restore timer and the quit never both act on one.
+/// The copies of [`paste_text`] not yet done with. A copy leaves it before anything acts on it, so
+/// the restore timer and the quit never both act on one.
 #[derive(Default)]
 struct Pending {
     copies: HashMap<u64, Copy>,
@@ -352,9 +353,9 @@ impl Pending {
     }
 }
 
-/// At quit: a put-back still to come is done at once, and a copy whose keys did not go out is
-/// left as a plain copy. On the main thread, as the app ends right after. Called by the app's
-/// one quit hook, before it releases the put-back for the next run (`release_put_back`).
+/// At quit: a put-back still to come is done at once, and a copy whose keys did not go out is left
+/// as a plain copy. On the main thread, as the app ends right after. Call it before the put-back is
+/// released for the next run ([`Pasteboard::release_put_back`]).
 pub fn flush_pending(cx: &mut App) {
     if !cx.has_global::<Pending>() {
         return;
@@ -365,9 +366,9 @@ pub fn flush_pending(cx: &mut App) {
     }
 }
 
-/// Once the focus left Toolcrab (`after_focus_left`) and `may_paste` allows it then, sends the
-/// paste keys; a failure is logged in one line and handed to `failed`. `sent` is told whether
-/// the keys went out.
+/// Once the focus left Toolcrab ([`after_focus_left`]) and `may_paste` allows it then, sends the
+/// paste keys; a failure is logged in one line and handed to `failed`. `sent` is told whether the
+/// keys went out.
 fn paste_once_left(
     os: PasteOs,
     closes: bool,

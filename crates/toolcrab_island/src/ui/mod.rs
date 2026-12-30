@@ -1,14 +1,13 @@
 //! The island window (gpui + gpui-component).
 //!
-//! Window strategy: one transparent, non-activating panel at the top of the screen, sized for
-//! the largest open shape, that stays open for the whole run; the black shape is drawn and
-//! animated inside it, so no window resize happens per frame. Clicks on the transparent part
-//! must reach the apps below, so the window takes the pointer only on the shape's zone
-//! (`set_input_zone`). Pointer position comes from system-wide mouse monitors where the system
-//! has them (`GlobalPointer`: they work while the app is inactive and need no permission), else
-//! from the window's own mouse events, which arrive only on the zone; both feed one path. Each
-//! event costs a rectangle test, and the window's zone changes only when the shape's zone does
-//! or, with a global watch, when the pointer crosses its edge.
+//! Window strategy: one transparent, non-activating panel at the top of the screen, sized for the
+//! largest open shape, that stays open for the whole run; the black shape is drawn and animated
+//! inside it, so no window resize happens per frame. Clicks on the transparent part must reach the
+//! apps below, so the window takes the pointer only on the shape's zone
+//! ([`toolcrab_platform::set_input_zone`]). Pointer position comes from system-wide mouse monitors
+//! where the system has them ([`toolcrab_platform::Capability::GlobalPointer`]: they work while the
+//! app is inactive and need no permission), else from the window's own mouse events, which arrive
+//! only on the zone.
 
 use std::rc::Rc;
 use std::sync::OnceLock;
@@ -31,6 +30,7 @@ use toolcrab_platform::{
     is_unsupported,
 };
 use toolcrab_ui::attention::{Choice, Item as AttentionItem, State};
+use toolcrab_ui::clicks::OnFirstClick as _;
 use toolcrab_ui::sortable::{Sortable, arrange};
 use toolcrab_ui::{
     CloseSection, DebugLog, Lucide, QuickItem, QuickShape, Section, ShowSection, glass, opener,
@@ -83,48 +83,49 @@ pub type OpenSettings = Rc<dyn Fn(&mut App)>;
 /// Opens the section with this feature id in the app's main window.
 pub type OpenInWindow = Rc<dyn Fn(&'static str, &mut App)>;
 
-/// Does what a click in an error row asks for that the island cannot do itself: an action
-/// other than showing one of its tabs (`row_click`), or Dismiss.
+/// Does what a click in an error row asks for that the island cannot do itself: an action other
+/// than showing one of its tabs ([`row_click`]), or Dismiss.
 pub type RunChoice = Rc<dyn Fn(AttentionItem, Choice, &mut App)>;
 
-/// The app's attention items now; asked again only after `Island::redraw` (or a new source).
+/// The app's attention items now; asked again only at an opening and after [`Island::redraw`] (or a
+/// new source).
 pub type AttentionSource = Rc<dyn Fn(&App) -> toolcrab_ui::attention::Attention>;
 
 /// Asked before hover may open the island (false while the tray popover is open).
 pub type HoverAllowed = Rc<dyn Fn(&App) -> bool>;
 
-/// Called when the island opens (the app closes its tray popover then).
+/// Called when the island opens.
 pub type OnOpen = Rc<dyn Fn(&mut App)>;
 
 /// Saves a new order of the shown tabs or quick items (ids in the new order).
 pub type SaveOrder = Rc<dyn Fn(Vec<gpui::SharedString>, &mut App)>;
 
-/// Builds the quick-strip items shown in the island, for one opening (or after `reload_quick`);
-/// the `ShowSection` opens one of the island's tabs.
+/// Builds the quick-strip items shown in the island, for one opening (or after [`Island::reload`]
+/// or [`Island::reload_quick`]); the [`ShowSection`] opens one of the island's tabs.
 pub type BuildQuick = Rc<dyn Fn(ShowSection, &mut App) -> Vec<QuickItem>>;
 
-/// The widget panel of one opening, drawn between the quick strip and the tabs: its view and
-/// its height with the divider and the gap below it (`toolcrab_ui::widget_panel_height`).
+/// The widget panel of one opening, drawn between the quick strip and the tabs: its view and its
+/// height with the divider and the gap below it ([`toolcrab_ui::widget_panel_height`]).
 pub struct Panel {
     pub view: gpui::AnyView,
     pub height: f32,
 }
 
-/// Builds the widget panel with the quick strip (`None`: no panel); the `ShowSection` opens
-/// one of the island's tabs.
+/// Builds the widget panel with the quick strip (`None`: no panel); the [`ShowSection`] opens one
+/// of the island's tabs.
 pub type BuildPanel = Rc<dyn Fn(ShowSection, &mut App) -> Option<Panel>>;
 
 /// Asked before each frame whether the window is hidden from screen capture, with the section
 /// the island draws now (`None` while it draws none: closed, peeking or the empty state).
 pub type CaptureHidden = Rc<dyn Fn(Option<&'static str>, &App) -> bool>;
 
-/// Asked for every notice before it may show (the app checks `[island] notify_*` there).
+/// Asked for every notice before it may show.
 pub type AllowNotice = Rc<dyn Fn(&Notice, &App) -> bool>;
 
 /// Height of the empty state (text and button).
 const EMPTY_HEIGHT: f32 = 72.0;
 
-/// The open island window. Dropping it does not close the window; call `close`.
+/// The open island window. Dropping it does not close the window; call [`Island::close`].
 #[derive(Clone)]
 pub struct Island {
     window: WindowHandle<Root>,
@@ -132,10 +133,13 @@ pub struct Island {
 }
 
 impl Island {
-    /// Opens the island window at the top of the primary screen.
-    /// `open_settings` opens the settings page where the user picks what the island shows;
-    /// `strip_thickness` is the saved `[island] strip_thickness` (see `clamp_strip_thickness`);
-    /// `capture_hidden` is asked from the first frame on.
+    /// Opens the island window at the top of the primary screen. `open_settings` opens the settings
+    /// page where the user picks what the island shows; `strip_thickness` is the saved
+    /// `[island] strip_thickness` (see [`clamp_strip_thickness`]); `capture_hidden` is asked from
+    /// the first frame on.
+    ///
+    /// Decision record: `docs/adr/0064-panel-and-island-placement.md`.
+    /// Decision record: `docs/adr/0074-theme-and-translucent-windows.md`.
     pub fn open(
         build_sections: BuildSections,
         open_settings: OpenSettings,
@@ -155,14 +159,11 @@ impl Island {
             titlebar: None,
             kind: WindowKind::PopUp,
             focus: false,
-            // macOS shows it when it is placed (`set_overlay_frame`), not at the first frame's spot.
             show: !cfg!(target_os = "macos"),
             is_movable: false,
             is_resizable: false,
             is_minimizable: false,
             window_background: glass::look(glass::Place::Island, cx).window,
-            // The non-activating panel never becomes active, and the default inactive limit (about 30 fps) would
-            // make the motion stutter.
             inactive_frame_interval: None,
             ..Default::default()
         };
@@ -181,8 +182,6 @@ impl Island {
             });
             created = Some(view.downgrade());
             glass::follow(glass::Place::Island, window, cx);
-            // gpui-component's root fills the window with the theme background (with rounded
-            // corners); the island's window must stay transparent outside the shape.
             cx.new(|cx| Root::new(view, window, cx).bg(gpui::transparent_black()))
         })?;
         let view = created.ok_or_else(|| anyhow::anyhow!("the island view was not created"))?;
@@ -242,7 +241,6 @@ impl Island {
             let _ = view.update(cx, |view, cx| {
                 view.machine.set_close_on_leave(on, delay);
                 view.schedule_deadline(cx);
-                // The new delay may already have passed.
                 view.handle(Event::Tick, window, cx);
             });
         });
@@ -254,7 +252,6 @@ impl Island {
         let _ = self.window.update(cx, |_, window, cx| {
             let _ = view.update(cx, |view, cx| {
                 view.machine.set_open_on_hover(on, delay);
-                // The new delay may already have passed.
                 view.handle(Event::Tick, window, cx);
             });
         });
@@ -273,7 +270,7 @@ impl Island {
     }
 
     /// Gives the island its quick strip (items above the tabs); built at every opening and by
-    /// `reload_quick`.
+    /// [`Island::reload`] and [`Island::reload_quick`].
     pub fn set_quick_builder(&self, build: BuildQuick, cx: &mut App) {
         let view = self.view.clone();
         let _ = self.window.update(cx, |_, _, cx| {
@@ -298,7 +295,7 @@ impl Island {
     }
 
     /// Gives the island the app's attention items: their mark on the closed island
-    /// (`attention::mark`) and, at an opening, the rows of the errors not seen yet.
+    /// ([`attention::mark`]) and, at an opening, the rows of the errors not seen yet.
     pub fn set_attention_source(&self, source: AttentionSource, cx: &mut App) {
         let view = self.view.clone();
         let _ = self.window.update(cx, |_, _, cx| {
@@ -376,7 +373,9 @@ impl Island {
         });
     }
 
-    /// Applies `[island] strip_thickness` (points, see `clamp_strip_thickness`) at once.
+    /// Applies `[island] strip_thickness` (points, see [`clamp_strip_thickness`]) at once.
+    ///
+    /// Decision record: `docs/adr/0064-panel-and-island-placement.md`.
     pub fn set_strip_thickness(&self, points: f32, cx: &mut App) {
         let view = self.view.clone();
         let _ = self.window.update(cx, |_, window, cx| {
@@ -385,14 +384,13 @@ impl Island {
                     return;
                 }
                 view.screen.strip_thickness = points;
-                // Only the zone follows: placing the window again moves it on Windows.
                 view.update_click_through(window, cx);
                 cx.notify();
             });
         });
     }
 
-    /// Closes the island at once (the tray popover is opening).
+    /// Closes the island at once.
     pub fn collapse(&self, cx: &mut App) {
         let view = self.view.clone();
         let _ = self.window.update(cx, |_, window, cx| {
@@ -431,12 +429,13 @@ impl Island {
     }
 
     /// Rebuilds the sections of an open island (what it shows changed in the settings).
+    ///
+    /// Decision record: `docs/adr/0070-sections-in-their-windows.md`.
     pub fn reload(&self, cx: &mut App) {
         let view = self.view.clone();
         let _ = self.window.update(cx, |_, window, cx| {
             let _ = view.update(cx, |view, cx| {
                 if view.built {
-                    // The user's change of the tabs opens none of them.
                     if opener::agent_acts(cx) {
                         opener::note_shown(window, cx);
                     }
@@ -515,6 +514,8 @@ fn counts_as_inside(in_zone: bool, drag_active: bool, pressed_inside: bool) -> b
 
 /// The machine events for `event` with the pointer `in_zone`, a drag running or not, and the
 /// last press `pressed_inside` the zone; `place` is where a press lands.
+///
+/// Decision record: `docs/adr/0060-island-pointer-events.md`.
 fn machine_events(
     event: PointerEvent,
     in_zone: bool,
@@ -522,13 +523,10 @@ fn machine_events(
     pressed_inside: bool,
     place: Place,
 ) -> Vec<Event> {
-    // A drag that leaves the shape must neither close the island nor lose its release.
     let inside = counts_as_inside(in_zone, drag_active, pressed_inside);
     match event {
         PointerEvent::Moved(..) => vec![Event::Pointer(inside)],
-        // The press may come without a move before it (a click right after a keyboard open).
         PointerEvent::Down { .. } => vec![Event::Pointer(inside), Event::Press(place)],
-        // The drag counted as inside, and without a global watch no move may follow the release.
         PointerEvent::Up(..) if !in_zone => vec![Event::Release, Event::Pointer(false)],
         PointerEvent::Up(..) => vec![Event::Release],
     }
@@ -599,7 +597,7 @@ struct EarGlyph {
     /// The part still to go (0–1) of an activity that runs out: it shows as a ring, not as its
     /// icon.
     left: Option<f32>,
-    /// What the glyph shows, and the attention it raises (drawn as `attention::mark_look` says).
+    /// What the glyph shows, and the attention it raises (drawn as [`attention::mark_look`] says).
     source: Source,
     attention: Option<Attention>,
 }
@@ -638,7 +636,7 @@ pub struct IslandView {
     attention: Option<toolcrab_ui::attention::Attention>,
     /// The items the mark showed last, so a new one shows and pulses it again.
     mark_items: Vec<State>,
-    /// When the last new item came, on the animation clock (`attention::mark_shown`).
+    /// When the last new item came, on the animation clock ([`attention::mark_shown`]).
     mark_new: Option<Time>,
     /// Draws again when the mark's time is over.
     _mark_end: Option<Task<()>>,
@@ -656,7 +654,7 @@ pub struct IslandView {
     built: bool,
     /// The phase of the last debug dump.
     dumped: Option<Phase>,
-    /// Content height of the current opening.
+    /// Content size of the current opening.
     content_width: Animated,
     content_height: Animated,
     /// The clock of the animations: seconds since `epoch`, divided by the slow factor.
@@ -666,14 +664,17 @@ pub struct IslandView {
     pulse_for_attention: bool,
     /// When the closed island's pulses began.
     pulses: PulseClock,
-    /// The system reports the pointer everywhere (`GlobalPointer`); else the window's own
-    /// mouse events do, on its input zone.
+    /// The system reports the pointer everywhere
+    /// ([`toolcrab_platform::Capability::GlobalPointer`]); else the window's own mouse events do,
+    /// on its input zone.
     global_pointer: bool,
     /// The input zone last given to the window.
     input_zone: Option<Option<Rect>>,
-    /// The window can take keyboard focus (false once `focus_overlay` said it cannot).
+    /// The window can take keyboard focus (false once [`toolcrab_platform::focus_overlay`] said it
+    /// cannot).
     takes_keys: bool,
-    /// The window can be kept out of screen capture (`CaptureHiding`).
+    /// The window can be kept out of screen capture
+    /// ([`toolcrab_platform::Capability::CaptureHiding`]).
     capture_hiding: bool,
     capture_hidden: CaptureHidden,
     /// The capture flag last given to the window.
@@ -699,7 +700,7 @@ pub struct IslandView {
     allow_notice: Option<AllowNotice>,
     sender: mpsc::UnboundedSender<Signal>,
     _notice_deadline: Option<Task<()>>,
-    /// Draws again when a `Once` pulse that glows without motion ends.
+    /// Draws again when a [`Pulse::Once`] pulse that glows without motion ends.
     _pulse_end: Option<Task<()>>,
     _deadline: Option<Task<()>>,
     _signals: Task<()>,
@@ -708,6 +709,7 @@ pub struct IslandView {
 }
 
 impl IslandView {
+    /// Decision record: `docs/adr/0062-main-thread-boundary.md`.
     fn new(
         screen: Screen,
         build_sections: BuildSections,
@@ -717,8 +719,6 @@ impl IslandView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        // The watchers call back inside AppKit event handling, where `cx` is not available,
-        // so their news travels through a channel to a GPUI task.
         let (sender, mut signals) = mpsc::unbounded::<Signal>();
         let own_sender = sender.clone();
         let pointer_sender = sender.clone();
@@ -908,7 +908,6 @@ impl IslandView {
         matches!(self.machine.phase(), Phase::Expanded { .. })
     }
 
-    /// A notice or activity from a feature.
     fn glance(&mut self, glance: Glance, window: &mut Window, cx: &mut Context<Self>) {
         match glance {
             Glance::Notice(notice) => {
@@ -1032,7 +1031,6 @@ impl IslandView {
         }
     }
 
-    /// The sides the ears head for.
     fn ears_sides_target(&self) -> Sides {
         Sides {
             left: self.ears_left.target(),
@@ -1051,9 +1049,8 @@ impl IslandView {
             .is_some_and(|(x, y)| self.zone().contains(x, y))
     }
 
+    /// Decision record: `docs/adr/0060-island-pointer-events.md`.
     fn pointer(&mut self, event: PointerEvent, window: &mut Window, cx: &mut Context<Self>) {
-        // A polled press lands where the pointer rested, where the overlay took or let through
-        // the click; the move to where it is now follows.
         let (x, y) = match event {
             PointerEvent::Moved(x, y)
             | PointerEvent::Down { from: (x, y), .. }
@@ -1103,10 +1100,10 @@ impl IslandView {
         self.hover_modifier.is_some() && !self.is_open() && self.hovered()
     }
 
-    /// The window takes clicks only on the island's zone (see `input_zone`).
-    /// While a drag begun on the island runs the window keeps the mouse, so the release
-    /// (anywhere) ends the drag. While a press made off the island is held (another app's window
-    /// being dragged), the pointer passes through.
+    /// The window takes clicks only on the island's zone (see [`input_zone`]). While a drag begun
+    /// on the island runs the window keeps the mouse, so the release (anywhere) ends the drag.
+    /// While a press made off the island is held (another app's window being dragged), the pointer
+    /// passes through.
     fn update_click_through(&mut self, window: &mut Window, cx: &App) {
         let zone = self.zone();
         let in_zone = self.pointer_at.is_some_and(|(x, y)| zone.contains(x, y));
@@ -1173,6 +1170,7 @@ impl IslandView {
         self.after_step(before, effect, window, cx);
     }
 
+    /// Decision record: `docs/adr/0070-sections-in-their-windows.md`.
     fn after_step(
         &mut self,
         before: Phase,
@@ -1215,7 +1213,6 @@ impl IslandView {
         }
         match effect {
             Effect::Focus => match toolcrab_platform::focus_overlay(window) {
-                // A focused section without keys would show a caret no typing reaches.
                 Err(error) if is_unsupported(&error) => self.takes_keys = false,
                 result => {
                     if let Err(error) = result {
@@ -1248,7 +1245,7 @@ impl IslandView {
         }
     }
 
-    /// Builds this opening's section views.
+    /// Builds this opening's sections, quick strip and widget panel.
     fn build(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let entity = cx.entity().downgrade();
         let close: CloseSection = Rc::new(move |window, cx| {
@@ -1270,7 +1267,6 @@ impl IslandView {
         self.active = self.active.min(self.sections.len().saturating_sub(1));
         let (width, height) = (self.wanted_width(cx), self.wanted_content_height(cx));
         if self.progress.value(self.now()) < 0.05 {
-            // A fresh opening starts at its size; a reload while open moves there.
             self.content_width = Animated::at(width);
             self.content_height = Animated::at(height);
         } else {
@@ -1334,17 +1330,18 @@ impl IslandView {
         }
     }
 
-    /// The error rows, the tab strip (with more than one section) plus the shown section, or the
-    /// empty state.
+    /// The height of the error rows, the quick strip, the widget panel, and the tab strip (with
+    /// more than one section) plus the shown section, or the empty state.
+    ///
+    /// Decision record: `docs/adr/0064-panel-and-island-placement.md`.
     fn wanted_content_height(&self, cx: &App) -> f32 {
-        let quick = error_rows_height(self.error_rows.len())
+        let inner = island_inner_width(self.wanted_width(cx));
+        let quick = error_rows_height(&self.error_rows, inner, cx)
             + self.quick_height(cx)
             + self.panel.as_ref().map_or(0.0, |panel| panel.height);
         if self.sections.is_empty() {
             return quick + EMPTY_HEIGHT + 2.0 * CARD_PADDING;
         }
-        // The shown section's own height: the island hugs its content and resizes (with the
-        // size spring) on a tab switch, unlike the popover, which keeps one height for all tabs.
         let tallest = self
             .sections
             .get(self.active)
@@ -1397,7 +1394,8 @@ impl IslandView {
         self.peek.retarget(peek, peek_motion, now);
     }
 
-    /// Wakes the machine when its next delay ends.
+    /// Wakes the machine when its next delay ends, or when the held keys are to be read again (see
+    /// [`IslandView::polls_modifier`]).
     fn schedule_deadline(&mut self, cx: &mut Context<Self>) {
         let now = Instant::now();
         let poll = self.polls_modifier().then(|| now + MODIFIER_POLL);
@@ -1417,7 +1415,7 @@ impl IslandView {
         }));
     }
 
-    /// Draws again when the next `Once` pulse ends (`now` on the animation clock): without
+    /// Draws again when the next [`Pulse::Once`] pulse ends (`now` on the animation clock): without
     /// motion no frame follows that would end its glow.
     fn schedule_pulse_end(&mut self, now: Time, cx: &mut Context<Self>) {
         self._pulse_end = self.pulses.next_once_end(now).map(|end| {
@@ -1492,7 +1490,8 @@ impl IslandView {
                             gpui_component::button::Button::new("island-choose")
                                 .label(toolcrab_ui::t!("island.panel.choose"))
                                 .small()
-                                .on_click(move |_, _, cx| open_settings(cx)),
+                                .debug_selector(|| "island-choose".into())
+                                .on_first_click(move |_, _, cx| open_settings(cx)),
                         ),
                 )
                 .into_any_element();
@@ -1526,7 +1525,8 @@ impl IslandView {
                 Lucide::AppWindow,
                 toolcrab_ui::t!("island.panel.open_in_window"),
             )
-            .on_click(move |_, window, cx| {
+            .debug_selector(|| "island-open-in-window".into())
+            .on_first_click(move |_, window, cx| {
                 open(id, cx);
                 entity.update(cx, |view, cx| {
                     let before = view.machine.phase();
@@ -1563,8 +1563,7 @@ impl IslandView {
             .into_any_element()
     }
 
-    /// The error rows of this opening (`toolcrab_ui::attention::row`, as everywhere); `None`
-    /// without any.
+    /// The error rows of this opening; `None` without any.
     fn render_error_rows(&self, cx: &Context<Self>) -> Option<gpui::AnyElement> {
         if self.error_rows.is_empty() {
             return None;
@@ -1609,8 +1608,8 @@ impl IslandView {
             .collect();
     }
 
-    /// Puts the mark of the app's attention items on the board (`attention::mark`) for a while
-    /// after a new item (`attention::mark_shown`), and takes it away after.
+    /// Puts the mark of the app's attention items on the board ([`attention::mark`]) for a while
+    /// after a new item ([`attention::mark_shown`]), and takes it away after.
     fn sync_mark(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.ask_attention(cx);
         let Some(model) = &self.attention else {
@@ -1651,7 +1650,9 @@ impl IslandView {
     }
 
     /// Does what a click in an error row asks for: its action shows one of the island's tabs
-    /// (`row_click`) or closes the island and goes to the app; Dismiss takes the row away.
+    /// ([`row_click`]) or closes the island and goes to the app; Dismiss takes the row away.
+    ///
+    /// Decision record: `docs/adr/0056-deferred-window-updates.md`.
     fn choose(
         &mut self,
         item: AttentionItem,
@@ -1660,7 +1661,6 @@ impl IslandView {
         cx: &mut Context<Self>,
     ) {
         let run = self.run_choice.clone();
-        // Deferred: the app may open or update windows, this one included.
         let hand_on = move |item, cx: &mut Context<Self>| {
             if let Some(run) = run {
                 cx.defer(move |cx| run(item, choice, cx));
@@ -1688,8 +1688,8 @@ impl IslandView {
         }
     }
 
+    /// Decision record: `docs/adr/0070-sections-in-their-windows.md`.
     fn show(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        // A click in an island that opened by hover does not open it anew.
         if !opener::opened_by_hover(window, cx) {
             opener::note_shown(window, cx);
         }
@@ -1700,7 +1700,7 @@ impl IslandView {
         cx.notify();
     }
 
-    /// Focuses the island now and the shown section once the content is drawn (see `render`).
+    /// Focuses the island now and the shown section once the content is drawn.
     fn focus_section(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus, cx);
         self.section_focus_pending = true;
@@ -1725,7 +1725,7 @@ pub fn island_inner_width(width: f32) -> f32 {
 enum RowClick {
     /// Shows the island's tab at this index.
     ShowTab(usize),
-    /// Closes the island and hands the click to the app (`RunChoice`).
+    /// Closes the island and hands the click to the app ([`RunChoice`]).
     Run(Target),
 }
 
@@ -1739,16 +1739,22 @@ fn row_click(target: Target, shown: &[&str]) -> RowClick {
     tab.map_or(RowClick::Run(target), RowClick::ShowTab)
 }
 
-/// The height of `rows` error rows, with the gap below them (none without rows).
-fn error_rows_height(rows: usize) -> f32 {
-    if rows == 0 {
+/// The height of the error rows of `items`, `width` points wide, with the gap below them (none
+/// without items).
+fn error_rows_height(items: &[AttentionItem], width: f32, cx: &App) -> f32 {
+    if items.is_empty() {
         return 0.0;
     }
-    let rows = rows as f32;
-    rows * tokens::ICON_BUTTON + (rows - 1.0) * tokens::ROW_GAP + tokens::GAP
+    let rows: f32 = items
+        .iter()
+        .map(|item| toolcrab_ui::attention::row_height(item, width, cx))
+        .sum();
+    rows + (items.len() - 1) as f32 * tokens::ROW_GAP + tokens::GAP
 }
 
 impl Render for IslandView {
+    /// Decision record: `docs/adr/0060-island-pointer-events.md`.
+    /// Decision record: `docs/adr/0074-theme-and-translucent-windows.md`.
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.reread_reduce_motion();
         self.sync_mark(window, cx);
@@ -1770,7 +1776,6 @@ impl Render for IslandView {
             }
         }
         if !self.global_pointer {
-            // The zone follows the size targets the resize above may have moved.
             self.update_click_through(window, cx);
         }
         // After the resize above: a size change that starts in this frame must ask for the next
@@ -1786,7 +1791,6 @@ impl Render for IslandView {
         if animating {
             window.request_animation_frame();
         }
-        // The views of a finished opening go (the mixer's meters stop with them).
         if self.progress.target() == 0.0 && !animating && self.built {
             self.sections.clear();
             self.quick.clear();
@@ -1871,7 +1875,6 @@ impl Render for IslandView {
         let ear_looks = looks;
         let strip = frame.strip.map(|(line, alpha)| {
             let marks = strip_marks(line, held.len(), left);
-            // Dimmed toward the island's black, as on the ears, not toward the strip.
             let looks: Vec<_> = marks.held.iter().copied().zip(strip_looks).collect();
             let glows = looks
                 .iter()
@@ -1906,10 +1909,7 @@ impl Render for IslandView {
         } else {
             self.schedule_pulse_end(now, cx);
         }
-        // gpui-component has one app-wide theme, so the island cannot force a dark look; the
-        // content sits on a card in the app's colours to stay readable.
         let card = frame.content.map(|(rect, opacity)| {
-            // A strip's card meets the black band in a straight line.
             let top_radius = if self.screen.strip() {
                 0.0
             } else {
@@ -1942,7 +1942,6 @@ impl Render for IslandView {
                     );
                     window.paint_quad(gpui::fill(at, *colour).corner_radii(px(rect.height / 2.0)));
                 }
-                // `stroke`: the line width of an open path; `None` fills the closed outline.
                 let draw = |steps: &[PathStep],
                             colour: gpui::Hsla,
                             stroke: Option<f32>,
@@ -1985,8 +1984,6 @@ impl Render for IslandView {
                             window.paint_path(path, coat.colour);
                         }
                     }
-                    // No card border: it starts at the card's corner, so beside the band above,
-                    // which shows what is behind it, the line breaks off.
                     return;
                 }
                 if let Some((ears, alpha)) = &frame.ears {
@@ -2065,7 +2062,8 @@ impl Render for IslandView {
                                 .hover(gpui::white().opacity(0.2))
                                 .active(gpui::white().opacity(0.3)),
                         )
-                        .on_click(move |_, window, cx| {
+                        .debug_selector(|| "island-close".into())
+                        .on_first_click(move |_, window, cx| {
                             entity.update(cx, |view, cx| {
                                 let before = view.machine.phase();
                                 let effect = view.machine.close();
@@ -2098,7 +2096,7 @@ impl Render for IslandView {
 }
 
 /// The strip's own colour: light, so that with its dark edge it shows on a dark and on a light
-/// panel, whitest while the pointer is on it; the bar of a timer's time left; a holding activity.
+/// panel, whitest while the pointer is on it.
 const STRIP_TRACK: gpui::Hsla = gpui::Hsla {
     h: 0.0,
     s: 0.0,
@@ -2111,7 +2109,7 @@ const STRIP_HOVERED: gpui::Hsla = gpui::Hsla {
     l: 1.0,
     a: 1.0,
 };
-/// The soft dark edge around the strip (`STRIP_EDGE` wide), under it and its marks.
+/// The soft dark edge around the strip ([`STRIP_EDGE`] wide), under it and its marks.
 const STRIP_EDGE_COLOUR: gpui::Hsla = gpui::Hsla {
     h: 0.0,
     s: 0.0,
@@ -2150,9 +2148,9 @@ const STRIP_GLOW: f32 = 2.0;
 /// The blur of the glow around an ear glyph.
 const EAR_GLOW_BLUR: f32 = 6.0;
 
-/// The look of each of `marks` (what it shows, its attention, its own colour) at `now`: at
-/// most one pulses (`attention::pulsing_mark`), the others keep their tone still. True when one
-/// breathes, so the next frame differs.
+/// The look of each of `marks` (what it shows, its attention, its own colour) at `now`: at most one
+/// pulses ([`attention::pulsing_mark`]), the others keep their tone still. True when one breathes,
+/// so the next frame differs.
 fn mark_looks(
     marks: &[(Source, Option<Attention>, gpui::Hsla)],
     pulses: &PulseClock,
@@ -2204,8 +2202,8 @@ fn other_activities(board: &Board) -> Vec<&'static str> {
         .collect()
 }
 
-/// The attentions raised now that show on the closed island: those of the activities, shown
-/// or hidden, and of the notice that shows (a notice pulses `Once`).
+/// The attentions raised now that show on the closed island: those of the activities, shown or
+/// hidden, and of the notice that shows (a notice pulses [`Pulse::Once`]).
 fn raised_attentions(board: &Board, now: Instant) -> Vec<(Source, Attention)> {
     let activities = board.activities().iter().filter_map(|activity| {
         activity
@@ -2257,7 +2255,6 @@ fn coats(
     let mut levels: Vec<f32> = shapes.iter().map(|(_, alpha)| *alpha).collect();
     levels.sort_by(f32::total_cmp);
     let mut coats = Vec::new();
-    // Each level's coat adds to those before it what its shapes lack.
     for level in levels {
         let alpha = look.under(level, covered);
         if alpha > 0.0 {
@@ -2292,7 +2289,8 @@ fn blur_mask(frame: &Paint, width: f32) -> BlurMask {
     }
 }
 
-/// `outline`'s steps for the blur's mask; it has no `Arc`, which would become a straight line.
+/// [`outline`]'s steps for the blur's mask; it has no [`PathStep::Arc`], which would become a
+/// straight line.
 fn blur_steps(steps: &[PathStep]) -> Vec<BlurStep> {
     let wide = |(x, y): (f32, f32)| (f64::from(x), f64::from(y));
     let mut from = (0.0, 0.0);
@@ -2329,7 +2327,6 @@ fn trace(steps: &[PathStep], origin: gpui::Point<gpui::Pixels>, path: &mut gpui:
     }
 }
 
-/// What the ears show for `item`.
 fn ear_item(item: &Item<'_>) -> EarItem {
     let clean = |label: &Label| -> Option<gpui::SharedString> {
         let text = label_text(label).replace(['\n', '\r'], " ");
@@ -2413,7 +2410,7 @@ fn glyph_element(glyph: Glyph, foreground: gpui::Hsla) -> gpui::AnyElement {
     }
 }
 
-/// A ring of `GLYPH_SIZE` for an activity with `left` (0–1) still to go: a dim full circle and
+/// A ring of [`GLYPH_SIZE`] for an activity with `left` (0–1) still to go: a dim full circle and
 /// over it a bright arc from 12 o'clock.
 fn ring_element(left: f32, foreground: gpui::Hsla) -> gpui::AnyElement {
     gpui::canvas(
@@ -2480,7 +2477,6 @@ fn render_ears(
             if look.glow.a <= 0.0 {
                 return mark;
             }
-            // A shadow paints outside the glyph's box, so the row keeps its layout.
             div()
                 .flex_none()
                 .size(px(GLYPH_SIZE))
@@ -2562,6 +2558,7 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use super::*;
+    use crate::service::tuning::TOP_CLOSE_GRACE;
 
     #[test]
     fn the_blur_mask_follows_the_outline_and_is_hidden_without_a_shape() {
@@ -2616,7 +2613,6 @@ mod tests {
             outlines[0].steps.iter().map(end).collect::<Vec<_>>(),
             wanted
         );
-        // The first curve starts where the line before it ends.
         let (from, control) = (wanted[1], (wanted[2].0, wanted[1].1));
         assert_eq!(
             outlines[0].steps[2],
@@ -2830,7 +2826,6 @@ mod tests {
 
     #[test]
     fn the_ears_detail_text_reads_over_a_white_window_as_far_as_white_can() {
-        // Greys only: the contrast on the island's black over white, mixed in sRGB.
         let contrast = |text: gpui::Hsla, opacity: f32| {
             let luminance = |grey: f32| {
                 if grey <= 0.04045 {
@@ -2974,6 +2969,16 @@ mod tests {
                 tab("probe", cx.new(|_| Probe(record.clone())).into()),
             ]
         });
+        let island = island(build, Rc::new(|_| {}), cx);
+        Probed { island, drawn }
+    }
+
+    /// An island on a screen where it closes to a strip, without the system's pointer watch.
+    fn island(
+        build: BuildSections,
+        open_settings: OpenSettings,
+        cx: &mut gpui::TestAppContext,
+    ) -> Island {
         let screen = screen_from(
             toolcrab_platform::TopOfScreen {
                 screen: toolcrab_platform::ScreenRect {
@@ -2994,16 +2999,170 @@ mod tests {
         let window = cx.add_window(|window, cx| {
             let view = cx.new(|cx| {
                 let hidden: CaptureHidden = Rc::new(|_, _| false);
-                IslandView::new(screen, build, Rc::new(|_| {}), false, hidden, window, cx)
+                let mut view =
+                    IslandView::new(screen, build, open_settings, false, hidden, window, cx);
+                view._pointer = None;
+                view
             });
             made = Some(view.downgrade());
             Root::new(view, window, cx)
         });
-        let island = Island {
+        Island {
             window,
             view: made.unwrap(),
-        };
-        Probed { island, drawn }
+        }
+    }
+
+    /// Opens `island` and waits, by the real clock, until it has grown; the centre of its button
+    /// `selector`.
+    #[track_caller]
+    fn opened_at(
+        island: &Island,
+        selector: &'static str,
+        cx: &mut gpui::VisualTestContext,
+    ) -> gpui::Point<gpui::Pixels> {
+        cx.cx.update(|cx| island.open_on(None, cx));
+        let started = Instant::now();
+        loop {
+            cx.run_until_parked();
+            let grown = cx.update(|_, cx| {
+                let view = island.view.upgrade().unwrap();
+                let view = view.read(cx);
+                let now = view.now();
+                view.progress.target() == 1.0
+                    && [&view.progress, &view.content_width, &view.content_height]
+                        .iter()
+                        .all(|size| size.settled(now))
+            });
+            cx.cx.update(|cx| island.redraw(cx));
+            cx.run_until_parked();
+            if grown {
+                return cx.debug_bounds(selector).expect(selector).center();
+            }
+            assert!(started.elapsed() < Duration::from_secs(60), "it never grew");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    /// The click number `click_count` of a row of clicks at `position`.
+    fn click_at(
+        position: gpui::Point<gpui::Pixels>,
+        click_count: usize,
+        cx: &mut gpui::VisualTestContext,
+    ) {
+        press_at(position, click_count, cx);
+        release_at(position, click_count, cx);
+    }
+
+    /// The first half of [`click_at`].
+    fn press_at(
+        position: gpui::Point<gpui::Pixels>,
+        click_count: usize,
+        cx: &mut gpui::VisualTestContext,
+    ) {
+        cx.simulate_event(gpui::MouseDownEvent {
+            button: gpui::MouseButton::Left,
+            position,
+            click_count,
+            ..Default::default()
+        });
+        cx.run_until_parked();
+    }
+
+    /// The second half of [`click_at`].
+    fn release_at(
+        position: gpui::Point<gpui::Pixels>,
+        click_count: usize,
+        cx: &mut gpui::VisualTestContext,
+    ) {
+        cx.simulate_event(gpui::MouseUpEvent {
+            button: gpui::MouseButton::Left,
+            position,
+            click_count,
+            ..Default::default()
+        });
+        cx.run_until_parked();
+    }
+
+    /// An island that takes this session for one with a global pointer watch, or without one,
+    /// whatever the system that runs the test has. Simulated events never reach the watch.
+    fn island_with(global_pointer: bool, cx: &mut gpui::TestAppContext) -> Island {
+        let island = probed(cx).island;
+        let view = island.view.upgrade().unwrap();
+        cx.update(|cx| view.update(cx, |view, _| view.global_pointer = global_pointer));
+        island
+    }
+
+    fn is_open(island: &Island, cx: &mut gpui::VisualTestContext) -> bool {
+        let phase = cx.update(|_, cx| island.state(cx).unwrap().0);
+        matches!(phase, Phase::Expanded { .. })
+    }
+
+    #[gpui::test]
+    fn the_close_button_takes_no_later_click_of_a_row_begun_elsewhere(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let island = island_with(true, cx);
+        let mut window = gpui::VisualTestContext::from_window(island.window.into(), cx);
+        let close = opened_at(&island, "island-close", &mut window);
+        std::thread::sleep(TOP_CLOSE_GRACE);
+        for (click_count, open) in [(2, true), (3, true), (1, false)] {
+            click_at(close, click_count, &mut window);
+            assert_eq!(is_open(&island, &mut window), open, "{click_count}");
+        }
+    }
+
+    #[gpui::test]
+    fn without_a_global_pointer_any_press_on_the_close_button_closes_the_island(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        for click_count in [1, 2, 3] {
+            let island = island_with(false, cx);
+            let mut window = gpui::VisualTestContext::from_window(island.window.into(), cx);
+            let close = opened_at(&island, "island-close", &mut window);
+            std::thread::sleep(TOP_CLOSE_GRACE);
+            assert!(is_open(&island, &mut window), "{click_count}: before");
+            press_at(close, click_count, &mut window);
+            assert!(!is_open(&island, &mut window), "{click_count}: pressed");
+            release_at(close, click_count, &mut window);
+            assert!(!is_open(&island, &mut window), "{click_count}: released");
+        }
+    }
+
+    #[gpui::test]
+    fn a_double_click_on_open_in_window_opens_once(cx: &mut gpui::TestAppContext) {
+        let island = probed(cx).island;
+        let opened: Rc<RefCell<Vec<&'static str>>> = Rc::default();
+        let record = opened.clone();
+        cx.update(|cx| {
+            let open: OpenInWindow = Rc::new(move |id, _| record.borrow_mut().push(id));
+            island.set_open_in_window(open, cx);
+        });
+        let mut window = gpui::VisualTestContext::from_window(island.window.into(), cx);
+        let button = opened_at(&island, "island-open-in-window", &mut window);
+        for (click_count, times) in [(2, 0), (1, 1), (2, 1), (3, 1)] {
+            click_at(button, click_count, &mut window);
+            assert_eq!(opened.borrow().len(), times, "{click_count}");
+            assert_eq!(is_open(&island, &mut window), times == 0, "{click_count}");
+        }
+        assert_eq!(*opened.borrow(), ["other"]);
+    }
+
+    #[gpui::test]
+    fn a_double_click_on_choose_opens_the_settings_once(cx: &mut gpui::TestAppContext) {
+        let opened = Rc::new(std::cell::Cell::new(0));
+        let count = opened.clone();
+        let island = island(
+            Rc::new(|_, _, _, _| Vec::new()),
+            Rc::new(move |_| count.set(count.get() + 1)),
+            cx,
+        );
+        let mut window = gpui::VisualTestContext::from_window(island.window.into(), cx);
+        let button = opened_at(&island, "island-choose", &mut window);
+        for (click_count, times) in [(2, 0), (1, 1), (2, 1), (3, 1), (1, 2)] {
+            click_at(button, click_count, &mut window);
+            assert_eq!(opened.get(), times, "{click_count}");
+        }
     }
 
     impl Probed {
@@ -3378,14 +3537,42 @@ mod tests {
         assert_eq!(raised_attentions(&board, now).len(), 1, "the notice went");
     }
 
-    #[test]
-    fn the_error_rows_take_their_height_and_none_take_none() {
-        assert_eq!(error_rows_height(0), 0.0);
-        assert_eq!(error_rows_height(1), tokens::ICON_BUTTON + tokens::GAP);
-        assert_eq!(
-            error_rows_height(4),
-            4.0 * tokens::ICON_BUTTON + 3.0 * tokens::ROW_GAP + tokens::GAP
-        );
+    #[gpui::test]
+    fn the_error_rows_take_their_height_and_none_take_none(cx: &mut gpui::TestAppContext) {
+        cx.update(gpui_component::init);
+        let item = |text: &str| AttentionItem {
+            source: "a",
+            id: "1",
+            count: None,
+            file: None,
+            agent: None,
+            tone: Tone::Error,
+            text: text.into(),
+            target: Target::Tool("a"),
+            activity: None,
+            action: None,
+            dismissible: true,
+            version: None,
+        };
+        let (short, long) = (item("Disk full"), item(&"it failed ".repeat(40)));
+        let inner = island_inner_width(EXPANDED_WIDTH);
+        cx.update(|cx| {
+            let height = |items: &[AttentionItem]| error_rows_height(items, inner, cx);
+            let row = tokens::ICON_BUTTON;
+            assert_eq!(height(&[]), 0.0);
+            assert_eq!(height(std::slice::from_ref(&short)), row + tokens::GAP);
+            let four = [&short, &short, &short, &short].map(Clone::clone);
+            assert_eq!(
+                height(&four),
+                4.0 * row + 3.0 * tokens::ROW_GAP + tokens::GAP
+            );
+            let whole = toolcrab_ui::attention::row_height(&long, inner, cx);
+            assert!(whole > 3.0 * row, "{whole}");
+            assert_eq!(
+                height(&[short.clone(), long.clone()]),
+                row + tokens::ROW_GAP + whole + tokens::GAP
+            );
+        });
     }
 
     #[test]
@@ -3529,7 +3716,6 @@ mod tests {
         let below = tokens::QUICK_DIVIDER_SPACE + tokens::DIVIDER + tokens::GAP;
         let one = quick_strip_height(&[QuickShape::TOGGLE; 3], inner);
         assert_eq!(one, tokens::QUICK_ROW_HEIGHT + below);
-        // As many toggles as one container on a row holds, then one more.
         let per_row = ((inner - 2.0 * tokens::QUICK_GROUP_PADDING + tokens::QUICK_GROUP_GAP)
             / (tokens::QUICK_TOGGLE_WIDTH + tokens::QUICK_GROUP_GAP))
             .floor() as usize;
@@ -3601,7 +3787,6 @@ mod tests {
     #[test]
     fn on_x11_the_island_centres_on_the_work_area_once() {
         let vm = [x11_monitor(1, pixel_rect(0, 0, 1280, 800), true)];
-        // The measured GNOME session: a 67-wide dock on the left, a 32-high top panel.
         let (window, centre) = x11_island(&vm, pixel_rect(67, 32, 1213, 768), 1.0);
         assert_eq!(centre, 673.5, "under GNOME's clock");
         assert_eq!((window.x, window.y, window.width), (332, 0, 684));
@@ -3625,7 +3810,6 @@ mod tests {
             x11_monitor(1, pixel_rect(0, 0, 1920, 1080), false),
             x11_monitor(2, pixel_rect(1920, 0, 1280, 800), true),
         ];
-        // One work area for the whole X screen; the dock sits on the primary's left edge.
         let (window, centre) = x11_island(&monitors, pixel_rect(1987, 32, 1213, 768), 1.0);
         assert_eq!(centre, 1920.0 + 673.5);
         assert_eq!(window.x, 1920 + 332);

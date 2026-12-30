@@ -115,6 +115,8 @@ static LATIN: Latin = Latin {
     rivals: &[],
     scales: &[],
     scales_written: &["thousand", "million", "billion", "trillion"],
+    scale_links: &[],
+    homonyms: &[],
     token: month_first,
     number: day_first,
 };

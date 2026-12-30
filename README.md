@@ -21,14 +21,22 @@ double click. On macOS, open the `.dmg` and drag Toolcrab to Applications in its
 (0.1.3 and earlier come as a `.zip`: unzip it and move the app there). With Homebrew: `brew install --cask toolcrab/tap/toolcrab` (the [tap](https://github.com/toolcrab/homebrew-tap) follows the latest release; the app still updates itself). The Windows and Linux builds are not signed yet: see [CHANGELOG.md](CHANGELOG.md)
 for how to open them. You can also build from source (below).
 
-To remove Toolcrab on macOS or Linux, first run `toolcrab disconnect-agents`
-(`/Applications/Toolcrab.app/Contents/MacOS/toolcrab disconnect-agents` on macOS; with the
-AppImage, run the AppImage file itself with `disconnect-agents`): it takes this copy of
-Toolcrab out of the agents you connected, Claude Code's status line and hooks too; another
-copy keeps its entries, so run it from each copy you remove. Then quit
-Toolcrab and delete the app (`brew uninstall --cask toolcrab` with Homebrew,
-`sudo apt remove toolcrab` for the `.deb`, or the AppImage file). The Windows uninstaller
-disconnects the agents itself.
+To remove Toolcrab, run `toolcrab uninstall` on macOS or Linux. It asks first, then takes this copy
+of Toolcrab out of your agents, quits it, removes its entries in the system, deletes the models and
+updates it downloaded and last removes the app. Your settings, history and recordings stay.
+
+- **macOS:** `/Applications/Toolcrab.app/Contents/MacOS/toolcrab uninstall` moves the app to the
+  Trash.
+- **Linux, AppImage:** run the AppImage file itself with `uninstall`; the file is deleted.
+- **Linux, `.deb`:** run `toolcrab uninstall`, then `sudo apt remove toolcrab`.
+- **Windows:** use the normal uninstaller; it does the same clean-up first, the downloaded models and
+  updates included.
+
+Another copy of Toolcrab keeps its entries, so run it from each copy you remove. If you delete the
+app another way (the Trash, `brew uninstall --cask toolcrab` with Homebrew, only
+`sudo apt remove toolcrab`), a window usually asks whether to remove what is left in your agents and
+at login, and the downloaded models and updates. The steps, the options and the limits:
+[docs/cli.md](docs/cli.md#removing-toolcrab).
 
 ## Features
 
@@ -310,8 +318,8 @@ with their descriptions.
 ## CLI and MCP
 
 With the app running, `toolcrab --help` lists the commands (`toolcrab-cli` in a Windows
-terminal). `toolcrab --version`, `toolcrab doctor`, `toolcrab report` and
-`toolcrab disconnect-agents` work without the app.
+terminal). `toolcrab --version`, `toolcrab doctor`, `toolcrab report`,
+`toolcrab disconnect-agents` and `toolcrab uninstall` work without the app.
 
 ```sh
 toolcrab clipboard list --limit 5    # the five newest clipboard entries

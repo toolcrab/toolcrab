@@ -140,7 +140,6 @@ pub fn configured_themes(
     }
 }
 
-/// A theme found in `bases`: its name and folders.
 struct Theme {
     name: String,
     dirs: Vec<ThemeDir>,
@@ -561,7 +560,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(root);
     }
 
-    // XDG and Linux paths are Unix paths: `/…` is absolute and `/`-joined only there.
+    /// Decision record: `docs/adr/0019-unix-only-path-tests.md`.
     #[cfg(unix)]
     #[test]
     fn data_dirs_with_trailing_slashes_give_each_icon_folder_once() {
@@ -592,7 +591,7 @@ mod tests {
         assert_eq!(bases, expected);
     }
 
-    // XDG and Linux paths are Unix paths: `/…` is absolute and `/`-joined only there.
+    /// Decision record: `docs/adr/0019-unix-only-path-tests.md`.
     #[cfg(unix)]
     #[test]
     fn an_icon_value_is_a_path_or_a_name_with_its_ending_dropped() {

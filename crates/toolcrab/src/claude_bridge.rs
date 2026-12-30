@@ -1,9 +1,9 @@
-//! `toolcrab claude-status-line` and `toolcrab claude-hook`, which Claude Code runs once the
-//! bridge is installed (`agents::status_bridge`). Both read Claude Code's JSON on stdin, send
-//! what the Agents tab shows to the running app within `SEND_TIMEOUT` (nothing when it does not
-//! run: they never start it) and exit 0 whatever happens. The status line then prints the
-//! user's own status line (kept in `SAVED_FILE`, run with the same stdin) unchanged, else
-//! `claude::status_line`; the hook prints nothing, as Claude Code adds a SessionStart hook's
+//! `toolcrab claude-status-line` and `toolcrab claude-hook`, which Claude Code runs once the bridge
+//! is installed ([`crate::agents::status_bridge`]). Both read Claude Code's JSON on stdin, send
+//! what the Agents tab shows to the running app within [`SEND_TIMEOUT`] (nothing when it does not
+//! run: they never start it) and exit 0 whatever happens. The status line then prints the user's
+//! own status line (kept in [`SAVED_FILE`], run with the same stdin) unchanged, else
+//! [`claude::status_line`]; the hook prints nothing, as Claude Code adds a SessionStart hook's
 //! output to the conversation.
 
 use std::io::{Read, Write};

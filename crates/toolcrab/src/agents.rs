@@ -1,11 +1,12 @@
-//! The AI agents Toolcrab can register its MCP server in: who each one is, how it takes a
-//! server (`Route`: its own CLI, a merge into its config file, or the CLI to add and the file to
-//! remove) and where its config file lives. `detect` finds which of them are installed; `connect`
-//! registers, checks and removes the server by that route (`config_file` edits JSON through the
-//! byte-keeping `jsonc`). Every OS access (environment, files, the login shell, program runs)
-//! goes through `System`, so the rules are tested with a fake for macOS, Linux and Windows on any
+//! The AI agents Toolcrab can register its MCP server in: who each one is, how it takes a server
+//! ([`Route`]: its own CLI, a merge into its config file, or the CLI to add and the file to remove)
+//! and where its config file lives. [`detect`] finds which of them are installed; [`connect`]
+//! registers, checks and removes the server by that route ([`config_file`] edits JSON through the
+//! byte-keeping [`jsonc`]). Every OS access (environment, files, the login shell, program runs)
+//! goes through [`System`], so the rules are tested with a fake for macOS, Linux and Windows on any
 //! machine.
 
+pub mod backups;
 pub mod config_file;
 pub mod connect;
 pub mod detect;
@@ -16,11 +17,13 @@ pub mod status_bridge;
 
 use std::ffi::OsString;
 use std::fs;
-use std::io;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::sync::OnceLock;
 use std::time::{Duration, SystemTime};
 
+use toolcrab_core::fault::Fault;
 use toolcrab_platform::{Pid, ProcessSample};
 
 /// One supported agent.
@@ -53,7 +56,7 @@ impl AgentId {
             .find(|id| id.as_str() == label)
     }
 
-    /// This agent's entry in `AGENTS`.
+    /// This agent's entry in [`AGENTS`].
     pub fn agent(self) -> &'static Agent {
         AGENTS
             .iter()
@@ -156,31 +159,52 @@ pub trait System {
     fn folders(&self, dir: &Path) -> Vec<PathBuf>;
     /// When the file at `path` last changed; `None` when unknown.
     fn modified(&self, path: &Path) -> Option<SystemTime>;
-    /// What `shell -lic script` prints on stdout, also when it exits with an error; `None` when
-    /// it cannot start or does not end within `detect::SHELL_TIMEOUT`.
+    /// What `shell -lic script` prints on stdout, also when it exits with an error; `None` when it
+    /// cannot start or does not end within [`detect::SHELL_TIMEOUT`].
     fn login_shell(&self, shell: &Path, script: &str) -> Option<String>;
-    /// An agent's `config_env` variable as the user's login shell exports it, for one this
-    /// process lacks (an app started from the Dock or a login item). Blocking: the first call
-    /// of a run may wait up to `detect::SHELL_TIMEOUT` for the shell. `None` when it is unset
-    /// there, is no `config_env` name or the shell fails.
+    /// An agent's [`Agent::config_env`] variable as the user's login shell exports it, for one this
+    /// process lacks (an app started from the Dock or a login item). Blocking: the first call of a
+    /// run may wait up to [`detect::SHELL_TIMEOUT`] for the shell. `None` when it is unset there,
+    /// is no `config_env` name or the shell fails.
     fn shell_env(&self, name: &str) -> Option<String>;
     /// Runs `program` with `args` in `dir`: arguments as a list, no shell (on Windows a `.cmd` or
-    /// `.bat` runs through `cmd.exe` with std's argument escaping), stdin closed, environment
-    /// inherited with `PATH` led by `run_path`'s folders and the `shell_env` variables the
-    /// process lacks. `Err` with the reason when it cannot
-    /// start or does not end within `timeout`.
+    /// `.bat` runs through `cmd.exe` with std's argument escaping), `input` and then the end of
+    /// input on stdin (at most [`INPUT_CAP`] bytes; empty: the null device), environment inherited
+    /// with `PATH` led by [`run_path`]'s folders and the [`System::shell_env`] variables the process
+    /// lacks. `Err` with the reason when it cannot start or does not end within `timeout`, or when
+    /// `input` is too long.
     fn run(
         &self,
         program: &Path,
         args: &[OsString],
         dir: &Path,
+        input: &[u8],
         timeout: Duration,
     ) -> Result<Ran, String>;
+    /// [`System::run`] with the cause of its `Err`: `FileGone` when `program`, the interpreter it
+    /// names or `dir` is not there, `NoPermission` when it may not be run, `TimedOut` when it did
+    /// not end within `timeout`. The default knows no cause.
+    fn run_or_fault(
+        &self,
+        program: &Path,
+        args: &[OsString],
+        dir: &Path,
+        input: &[u8],
+        timeout: Duration,
+    ) -> Result<Ran, Fault> {
+        self.run(program, args, dir, input, timeout)
+            .map_err(Fault::other)
+    }
     /// The bytes of the file at `path` (its target, when a link); `Ok(None)` when there is none.
     fn read_file(&self, path: &Path) -> io::Result<Option<Vec<u8>>>;
     /// Writes `bytes` to `path` as an owner-only file through a temp file and a rename; a link
     /// at `path` is replaced, not followed.
-    fn write_backup(&self, path: &Path, bytes: &[u8]) -> io::Result<()>;
+    fn write_backup(&self, path: &Path, bytes: &[u8]) -> anyhow::Result<()>;
+    /// Removes the file at `path` (a link itself, not its target); `Ok(false)` when there is none.
+    fn remove_file(&self, path: &Path) -> io::Result<bool>;
+    /// The temp files that cut-off writes of Toolcrab left for the file at `path`
+    /// ([`toolcrab_platform::owner_only::left_temps`]).
+    fn left_temps(&self, path: &Path) -> io::Result<Vec<PathBuf>>;
     /// Whether the file at `path` (its target, when a link) exists and is read-only.
     fn is_read_only(&self, path: &Path) -> bool;
     /// Replaces the file at `path` (its target, when a link) by `bytes`: a temp file in the same
@@ -199,7 +223,7 @@ pub trait System {
     fn process_args(&self, pid: Pid) -> Option<Vec<String>>;
 }
 
-/// Why `System::replace_file` did not replace.
+/// Why [`System::replace_file`] did not replace.
 #[derive(Debug)]
 pub enum ReplaceError {
     /// The file no longer holds what was expected.
@@ -220,6 +244,46 @@ pub struct Ran {
     pub code: Option<i32>,
     pub stdout: String,
     pub stderr: String,
+}
+
+/// The most bytes [`System::run`] gives a program on stdin; chosen to be below what any OS's pipe
+/// holds unread.
+pub const INPUT_CAP: usize = 512;
+
+/// A stdin that gives `input`, then the end of input; the null device when `input` is empty.
+/// Never waits for a reader. `Err` for more than [`INPUT_CAP`] bytes or when no pipe can be made.
+///
+/// Decision record: `docs/adr/0125-hermes-status-and-confirmation.md`.
+fn stdin_of(input: &[u8]) -> Result<Stdio, Fault> {
+    if input.is_empty() {
+        return Ok(Stdio::null());
+    }
+    if input.len() > INPUT_CAP {
+        let reason = format!("the input is longer than {INPUT_CAP} bytes");
+        return Err(Fault::other(reason));
+    }
+    let filled = || {
+        let (reader, mut writer) = io::pipe()?;
+        writer.write_all(input)?;
+        io::Result::Ok(reader)
+    };
+    filled()
+        .map(Stdio::from)
+        .map_err(|error| Fault::of(&anyhow::Error::from(error).context("cannot prepare its input")))
+}
+
+/// Runs `command` as [`System::run_or_fault`] does, with `input` on its stdin.
+fn run_command(mut command: Command, input: &[u8], timeout: Duration) -> Result<Ran, Fault> {
+    command.stdin(stdin_of(input)?);
+    #[cfg(windows)]
+    toolcrab_platform::no_console_window(&mut command);
+    let output =
+        toolcrab_platform::output_within(command, timeout).map_err(|error| Fault::of(&error))?;
+    Ok(Ran {
+        code: output.status.code(),
+        stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+        stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+    })
 }
 
 /// This machine.
@@ -264,12 +328,10 @@ impl System for RealSystem {
         fs::metadata(path).ok()?.modified().ok()
     }
 
+    /// Decision record: `docs/adr/0066-reading-agent-programs-and-configs.md`.
     fn login_shell(&self, shell: &Path, script: &str) -> Option<String> {
-        let mut command = std::process::Command::new(shell);
-        // No input: a start-up file that asks a question gets end of file instead of waiting.
-        command
-            .args(["-lic", script])
-            .stdin(std::process::Stdio::null());
+        let mut command = Command::new(shell);
+        command.args(["-lic", script]).stdin(Stdio::null());
         let output = toolcrab_platform::output_within(command, detect::SHELL_TIMEOUT).ok()?;
         Some(String::from_utf8_lossy(&output.stdout).into_owned())
     }
@@ -296,14 +358,23 @@ impl System for RealSystem {
         program: &Path,
         args: &[OsString],
         dir: &Path,
+        input: &[u8],
         timeout: Duration,
     ) -> Result<Ran, String> {
-        let mut command = std::process::Command::new(program);
-        command
-            .args(args)
-            .current_dir(dir)
-            .stdin(std::process::Stdio::null());
-        // A non-Unicode `PATH` is left as it is.
+        self.run_or_fault(program, args, dir, input, timeout)
+            .map_err(|fault| fault.reason)
+    }
+
+    fn run_or_fault(
+        &self,
+        program: &Path,
+        args: &[OsString],
+        dir: &Path,
+        input: &[u8],
+        timeout: Duration,
+    ) -> Result<Ran, Fault> {
+        let mut command = Command::new(program);
+        command.args(args).current_dir(dir);
         if let Some(inherited) = std::env::var_os("PATH").unwrap_or_default().to_str() {
             let known = detect::known_dirs(Os::CURRENT, self);
             command.env("PATH", run_path(Os::CURRENT, program, &known, inherited));
@@ -313,15 +384,7 @@ impl System for RealSystem {
                 command.env(name, value);
             }
         }
-        #[cfg(windows)]
-        toolcrab_platform::no_console_window(&mut command);
-        let output = toolcrab_platform::output_within(command, timeout)
-            .map_err(|error| format!("{error:#}"))?;
-        Ok(Ran {
-            code: output.status.code(),
-            stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
-            stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
-        })
+        run_command(command, input, timeout)
     }
 
     fn read_file(&self, path: &Path) -> io::Result<Option<Vec<u8>>> {
@@ -332,9 +395,20 @@ impl System for RealSystem {
         }
     }
 
-    fn write_backup(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {
+    fn write_backup(&self, path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
         toolcrab_platform::owner_only::write_atomically(path, bytes)
-            .map_err(|error| io::Error::other(format!("{error:#}")))
+    }
+
+    fn remove_file(&self, path: &Path) -> io::Result<bool> {
+        match fs::remove_file(path) {
+            Ok(()) => Ok(true),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+            Err(error) => Err(error),
+        }
+    }
+
+    fn left_temps(&self, path: &Path) -> io::Result<Vec<PathBuf>> {
+        toolcrab_platform::owner_only::left_temps(path)
     }
 
     fn is_read_only(&self, path: &Path) -> bool {
@@ -364,9 +438,9 @@ impl System for RealSystem {
     }
 }
 
-/// The `PATH` of a vendor run: `program`'s folder, then `known`, then `inherited`, each folder
-/// once at its first place, empty entries dropped. A GUI app's `PATH` lacks the folders where a script's interpreter
-/// (`#!/usr/bin/env node`) usually is.
+/// The `PATH` of a vendor run: `program`'s folder, then `known`, then `inherited`, each folder once
+/// at its first place, empty entries dropped. A GUI app's `PATH` lacks the folders where a script's
+/// interpreter (`#!/usr/bin/env node`) usually is.
 fn run_path(os: Os, program: &Path, known: &[PathBuf], inherited: &str) -> String {
     let separator = if os == Os::Windows { ';' } else { ':' };
     let mut dirs: Vec<String> = Vec::new();
@@ -408,13 +482,12 @@ fn env_dir(system: &dyn System, os: Os, name: &str) -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
-/// Every agent's `config_env` name.
 fn config_envs() -> impl Iterator<Item = &'static str> {
     AGENTS.iter().filter_map(|agent| agent.config_env)
 }
 
 /// The folder in the config variable `name`: this process's, else the login shell's
-/// (`System::shell_env`); unset, empty or relative is `None`.
+/// ([`System::shell_env`]); unset, empty or relative is `None`.
 fn config_env_dir(system: &dyn System, os: Os, name: &str) -> Option<PathBuf> {
     env_dir(system, os, name).or_else(|| {
         system
@@ -443,9 +516,9 @@ fn xdg_config(system: &dyn System, os: Os) -> Option<PathBuf> {
 }
 
 /// Claude Desktop's folder: `~/Library/Application Support/Claude` on macOS,
-/// `$XDG_CONFIG_HOME/Claude` (else `~/.config/Claude`) on Linux, on Windows `%APPDATA%\Claude`
-/// or a Store package's `%LOCALAPPDATA%\Packages\Claude_*\LocalCache\Roaming\Claude`, as
-/// `pick_desktop_dir` chooses.
+/// `$XDG_CONFIG_HOME/Claude` (else `~/.config/Claude`) on Linux, on Windows `%APPDATA%\Claude` or a
+/// Store package's `%LOCALAPPDATA%\Packages\Claude_*\LocalCache\Roaming\Claude`, as
+/// [`pick_desktop_dir`] chooses.
 fn claude_desktop_dir(system: &dyn System, os: Os) -> Option<PathBuf> {
     match os {
         Os::Mac => Some(
@@ -455,18 +528,7 @@ fn claude_desktop_dir(system: &dyn System, os: Os) -> Option<PathBuf> {
                 .join("Claude"),
         ),
         Os::Windows => {
-            let classic = env_dir(system, os, "APPDATA")?.join("Claude");
-            let packaged = env_dir(system, os, "LOCALAPPDATA")
-                .map(|local| system.folders(&local.join("Packages")))
-                .unwrap_or_default()
-                .into_iter()
-                .filter(|package| {
-                    package
-                        .file_name()
-                        .and_then(|name| name.to_str()?.get(..7))
-                        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("Claude_"))
-                })
-                .map(|package| package.join("LocalCache").join("Roaming").join("Claude"));
+            let (classic, packaged) = windows_desktop_dirs(system)?;
             let facts = |dir: PathBuf| {
                 let config = dir.join(CLAUDE_DESKTOP_CONFIG);
                 DesktopDir {
@@ -478,11 +540,30 @@ fn claude_desktop_dir(system: &dyn System, os: Os) -> Option<PathBuf> {
             };
             Some(pick_desktop_dir(
                 facts(classic),
-                packaged.map(facts).collect(),
+                packaged.into_iter().map(facts).collect(),
             ))
         }
         Os::Linux => Some(xdg_config(system, os)?.join("Claude")),
     }
+}
+
+/// Every folder Claude Desktop may use on Windows, existing or not: the classic one, then the
+/// Store packages'. `None` when `%APPDATA%` is unknown.
+fn windows_desktop_dirs(system: &dyn System) -> Option<(PathBuf, Vec<PathBuf>)> {
+    let classic = env_dir(system, Os::Windows, "APPDATA")?.join("Claude");
+    let packaged = env_dir(system, Os::Windows, "LOCALAPPDATA")
+        .map(|local| system.folders(&local.join("Packages")))
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|package| {
+            package
+                .file_name()
+                .and_then(|name| name.to_str()?.get(..7))
+                .is_some_and(|prefix| prefix.eq_ignore_ascii_case("Claude_"))
+        })
+        .map(|package| package.join("LocalCache").join("Roaming").join("Claude"))
+        .collect();
+    Some((classic, packaged))
 }
 
 const CLAUDE_DESKTOP_CONFIG: &str = "claude_desktop_config.json";
@@ -541,6 +622,28 @@ impl Agent {
             AgentId::Hermes => Some(moved.or_else(|| in_home(".hermes"))?.join("config.yaml")),
         }
     }
+
+    /// Every file that may hold Toolcrab's entry, existing or not: [`Agent::config_file`], and also
+    /// the ones it did not choose (OpenCode's other extension, Claude Desktop's other folders on
+    /// Windows). Empty when it is `None`.
+    ///
+    /// Decision record: `docs/adr/0136-uninstall-leaves-no-entry-or-backup-unsaid.md`.
+    pub fn config_files(&self, os: Os, system: &dyn System) -> Vec<PathBuf> {
+        let Some(chosen) = self.config_file(os, system) else {
+            return Vec::new();
+        };
+        match self.id {
+            AgentId::OpenCode => ["json", "jsonc"]
+                .map(|extension| chosen.with_extension(extension))
+                .into(),
+            AgentId::ClaudeDesktop if os == Os::Windows => windows_desktop_dirs(system)
+                .into_iter()
+                .flat_map(|(classic, packaged)| std::iter::once(classic).chain(packaged))
+                .map(|dir| dir.join(CLAUDE_DESKTOP_CONFIG))
+                .collect(),
+            _ => vec![chosen],
+        }
+    }
 }
 
 #[cfg(test)]
@@ -570,16 +673,32 @@ pub(crate) mod tests {
         pub shell_calls: RefCell<Vec<(PathBuf, String)>>,
         /// The answers to `run`, in order; a run with none left panics.
         pub replies: RefCell<VecDeque<Result<Ran, String>>>,
-        /// Every run, in order.
+        /// Whether `run_or_fault` starts the program instead of taking a reply; for a program made
+        /// by the test, with a home made by it too.
+        pub starts_programs: bool,
+        /// The answer to a `--version` run; `None`: that of OpenCode 2.4.0.
+        pub version: Option<Result<Ran, String>>,
+        /// Every `--version` run, in order.
+        pub version_runs: RefCell<Vec<RunCall>>,
+        /// Every other run, in order.
         pub runs: RefCell<Vec<RunCall>>,
+        /// The stdin bytes of every run, in order.
+        pub inputs: RefCell<Vec<Vec<u8>>>,
         /// The files, written ones included; a link is not modelled.
         pub files: RefCell<HashMap<PathBuf, Vec<u8>>>,
         /// Files whose reading fails.
         pub unreadable: HashSet<PathBuf>,
         /// A file every run writes, as an agent CLI that changes its config.
         pub run_writes: Option<(PathBuf, String)>,
-        /// Files that are read-only.
         pub read_only: HashSet<PathBuf>,
+        /// How every `write_backup` fails; `None`: it writes.
+        pub no_backup: Option<io::ErrorKind>,
+        /// Files whose removal fails, as in a read-only folder.
+        pub unremovable: HashSet<PathBuf>,
+        /// Folders that cannot be listed.
+        pub unlisted: HashSet<PathBuf>,
+        /// What another program writes to a file just before `replace_file` looks at it.
+        pub meanwhile: HashMap<PathBuf, String>,
         /// What `processes` lists; `None`: the listing fails.
         pub processes: Option<Vec<ProcessSample>>,
         /// What `process_args` gives per pid; a pid not here is unreadable.
@@ -616,7 +735,6 @@ pub(crate) mod tests {
             self
         }
 
-        /// The text of a file, `None` when there is none.
         pub fn text(&self, path: &Path) -> Option<String> {
             let files = self.files.borrow();
             Some(String::from_utf8(files.get(path)?.clone()).unwrap())
@@ -669,14 +787,27 @@ pub(crate) mod tests {
             program: &Path,
             args: &[OsString],
             dir: &Path,
+            input: &[u8],
             timeout: Duration,
         ) -> Result<Ran, String> {
-            self.runs.borrow_mut().push((
+            let call = (
                 program.to_path_buf(),
                 args.to_vec(),
                 dir.to_path_buf(),
                 timeout,
-            ));
+            );
+            if args == ["--version"] {
+                self.version_runs.borrow_mut().push(call);
+                return self.version.clone().unwrap_or_else(|| {
+                    Ok(Ran {
+                        code: Some(0),
+                        stdout: "opencode v2.4.0\n".into(),
+                        stderr: String::new(),
+                    })
+                });
+            }
+            self.runs.borrow_mut().push(call);
+            self.inputs.borrow_mut().push(input.to_vec());
             if let Some((path, text)) = &self.run_writes {
                 self.files
                     .borrow_mut()
@@ -688,6 +819,23 @@ pub(crate) mod tests {
                 .expect("an unexpected run")
         }
 
+        fn run_or_fault(
+            &self,
+            program: &Path,
+            args: &[OsString],
+            dir: &Path,
+            input: &[u8],
+            timeout: Duration,
+        ) -> Result<Ran, Fault> {
+            if self.starts_programs {
+                let mut command = Command::new(program);
+                command.args(args).current_dir(dir);
+                return run_command(command, input, timeout);
+            }
+            self.run(program, args, dir, input, timeout)
+                .map_err(Fault::other)
+        }
+
         fn read_file(&self, path: &Path) -> io::Result<Option<Vec<u8>>> {
             if self.unreadable.contains(path) {
                 return Err(io::ErrorKind::PermissionDenied.into());
@@ -695,11 +843,41 @@ pub(crate) mod tests {
             Ok(self.files.borrow().get(path).cloned())
         }
 
-        fn write_backup(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {
+        fn write_backup(&self, path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
+            if let Some(kind) = self.no_backup {
+                let error = io::Error::new(kind, "raw detail");
+                return Err(anyhow::Error::new(error).context("cannot write the copy"));
+            }
             self.files
                 .borrow_mut()
                 .insert(path.to_path_buf(), bytes.to_vec());
             Ok(())
+        }
+
+        fn remove_file(&self, path: &Path) -> io::Result<bool> {
+            if self.unremovable.contains(path) {
+                return Err(io::ErrorKind::PermissionDenied.into());
+            }
+            Ok(self.files.borrow_mut().remove(path).is_some())
+        }
+
+        fn left_temps(&self, path: &Path) -> io::Result<Vec<PathBuf>> {
+            let (Some(dir), Some(name)) = (path.parent(), path.file_name()) else {
+                return Ok(Vec::new());
+            };
+            if self.unlisted.contains(dir) {
+                return Err(io::ErrorKind::PermissionDenied.into());
+            }
+            let files = self.files.borrow();
+            let is_temp = |file: &&PathBuf| {
+                let temp = file.file_name();
+                file.parent() == Some(dir)
+                    && temp
+                        .is_some_and(|temp| toolcrab_platform::owner_only::is_temp_of(name, temp))
+            };
+            let mut found: Vec<PathBuf> = files.keys().filter(is_temp).cloned().collect();
+            found.sort();
+            Ok(found)
         }
 
         fn is_read_only(&self, path: &Path) -> bool {
@@ -716,6 +894,9 @@ pub(crate) mod tests {
                 return Err(io::Error::from(io::ErrorKind::PermissionDenied).into());
             }
             let mut files = self.files.borrow_mut();
+            if let Some(text) = self.meanwhile.get(path) {
+                files.insert(path.to_path_buf(), text.as_bytes().to_vec());
+            }
             if files.get(path).map(Vec::as_slice) != expected {
                 return Err(ReplaceError::Changed);
             }
@@ -748,7 +929,6 @@ pub(crate) mod tests {
             .env("APPDATA", r"C:\Users\me\AppData\Roaming")
     }
 
-    /// `base` joined with each of `parts`.
     pub(crate) fn under(base: &str, parts: &[&str]) -> PathBuf {
         parts
             .iter()
@@ -1142,6 +1322,94 @@ pub(crate) mod tests {
         );
         let neither = unix_home();
         assert_eq!(config(AgentId::OpenCode, Os::Linux, &neither), Some(json));
+    }
+
+    #[test]
+    fn every_file_an_entry_may_be_in_is_listed_also_the_ones_not_chosen() {
+        let folder = under("/home/me", &[".config", "opencode"]);
+        let both = vec![folder.join("opencode.json"), folder.join("opencode.jsonc")];
+        for home in [unix_home(), unix_home().path(&both[1])] {
+            let files = AgentId::OpenCode.agent().config_files(Os::Linux, &home);
+            assert_eq!(files, both);
+        }
+        for id in [AgentId::ClaudeCode, AgentId::ClaudeDesktop, AgentId::Codex] {
+            let home = unix_home();
+            assert_eq!(
+                id.agent().config_files(Os::Linux, &home),
+                vec![config(id, Os::Linux, &home).unwrap()],
+                "{id:?}"
+            );
+        }
+        let local = r"C:\Users\me\AppData\Local";
+        let package = under(local, &["Packages", "Claude_abc"]);
+        let windows = windows_home()
+            .env("LOCALAPPDATA", local)
+            .path(package.clone());
+        assert_eq!(
+            AgentId::ClaudeDesktop
+                .agent()
+                .config_files(Os::Windows, &windows),
+            vec![
+                under(
+                    r"C:\Users\me\AppData\Roaming",
+                    &["Claude", CLAUDE_DESKTOP_CONFIG]
+                ),
+                ["LocalCache", "Roaming", "Claude", CLAUDE_DESKTOP_CONFIG]
+                    .iter()
+                    .fold(package, |path, part| path.join(part)),
+            ]
+        );
+        for agent in AGENTS {
+            let none = agent.config_files(Os::Windows, &FakeSystem::default());
+            assert_eq!(none, Vec::<PathBuf>::new(), "{agent:?}");
+        }
+    }
+
+    #[test]
+    fn a_file_is_removed_once_and_a_folder_in_its_place_is_an_error() {
+        let dir = toolcrab_core::testing::TempDir::new("agents-remove-file");
+        let file = dir.path().join("a.toolcrab-backup");
+        fs::write(&file, "{}").unwrap();
+        assert!(RealSystem.remove_file(&file).unwrap());
+        assert!(!RealSystem.remove_file(&file).unwrap(), "already gone");
+        fs::create_dir(&file).unwrap();
+        assert!(RealSystem.remove_file(&file).is_err());
+        assert!(file.is_dir());
+    }
+
+    /// Runs `script` in `sh` with `input` as [`System::run`] gives it.
+    #[cfg(unix)]
+    fn sh(script: &str, input: &[u8]) -> std::process::Output {
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", script]).stdin(stdin_of(input).unwrap());
+        toolcrab_platform::output_within(command, Duration::from_secs(20)).unwrap()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_program_reads_exactly_the_input_and_then_its_end() {
+        let longest = vec![b'x'; INPUT_CAP];
+        for input in [b"\n".as_slice(), b"", b"no line end", &longest] {
+            let output = sh("cat; echo end", input);
+            assert_eq!(output.stdout, [input, b"end\n"].concat());
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_program_that_never_reads_its_input_still_ends() {
+        let output = sh("exec 0<&-; echo done; exit 3", &[b'x'; INPUT_CAP]);
+        assert_eq!(output.stdout, b"done\n");
+        assert_eq!(output.status.code(), Some(3));
+    }
+
+    #[test]
+    fn an_input_that_may_not_fit_a_pipe_is_refused() {
+        assert!(stdin_of(&[b'x'; INPUT_CAP]).is_ok());
+        assert_eq!(
+            stdin_of(&[b'x'; INPUT_CAP + 1]).unwrap_err(),
+            Fault::other("the input is longer than 512 bytes")
+        );
     }
 
     #[test]

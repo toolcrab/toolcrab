@@ -20,7 +20,8 @@ use super::language_picker::static_code;
 use super::panel::{Phase, elapsed_text};
 use super::panel_actions::{self, FieldShows, Left, ReviewActions};
 use crate::commands::{
-    DISMISS_LANGUAGE_HINT, MicAccess, replacement_refusal, voice_command_name, voice_phrase_refusal,
+    DISMISS_LANGUAGE_HINT, MicAccess, mic_text, replacement_refusal, voice_command_name,
+    voice_phrase_refusal,
 };
 use crate::service::builtin;
 use crate::service::filter::{self, Filter};
@@ -28,8 +29,8 @@ use crate::service::replacements::{self, Replacement};
 use crate::service::tags::{self, NameError, Tag, TagUse};
 use crate::service::voice::{self, UserPhrase};
 use crate::service::{
-    Audio, Delivery, Dictation, MicProblem, ModelState, Playing, Probe, ProbeAsked, ProbeFailure,
-    ProbeState, State,
+    Audio, Delivery, Dictation, Failure, MicProblem, ModelState, Playing, Probe, ProbeAsked,
+    ProbeFailure, ProbeState, State,
 };
 use toolcrab_speech::models::Suggestion;
 use toolcrab_ui::i18n::speech_language_name;
@@ -38,7 +39,7 @@ use toolcrab_ui::i18n::speech_language_name;
 pub const MAX_ROWS: usize = 200;
 /// A row keeps at most this many characters of its text; it shows two lines of them.
 const PREVIEW_CHARS: usize = 240;
-/// What a replacement with an empty `written` shows instead of it.
+/// What a replacement with an empty [`Replacement::written`] shows instead of it.
 pub const REPLACEMENT_REMOVED: &str = key!("settings.dictation.replacement_removed");
 
 /// One thing a dictation needs, as the setup block shows it.
@@ -74,8 +75,8 @@ impl Step {
     }
 }
 
-/// The paste permission the setup asks about: `access` while a finished dictation is to be
-/// pasted (`copy` and `auto_paste` on where the session offers pasting), else `NotNeeded`.
+/// The paste permission the setup asks about: `access` while a finished dictation is to be pasted
+/// (`copy` and `auto_paste` on where the session offers pasting), else [`Permission::NotNeeded`].
 pub fn paste_need(copy: bool, auto_paste: bool, offered: bool, access: Permission) -> Permission {
     if delivery(copy, auto_paste, offered) == Delivery::CopyAndPaste {
         access
@@ -85,10 +86,10 @@ pub fn paste_need(copy: bool, auto_paste: bool, offered: bool, access: Permissio
 }
 
 /// The steps the setup block shows for `model`, the microphone permission `mic`, the paste
-/// permission `paste` (from `paste_need`) and the `hotkey` set (a blank one counts as none),
+/// permission `paste` (from [`paste_need`]) and the `hotkey` set (a blank one counts as none),
 /// where the session offers global hotkeys (`has_hotkeys`); none once every step that
-/// `keeps_open` is done. A step the system has no use for (a permission where none is asked,
-/// the hotkey without global hotkeys) is never shown.
+/// [`Step::keeps_open`] is done. A step the system has no use for (a permission where none is
+/// asked, the hotkey without global hotkeys) is never shown.
 pub fn setup(
     model: &ModelState,
     mic: Permission,
@@ -157,7 +158,6 @@ pub enum MainButton {
     Transcribing,
 }
 
-/// The main button in `phase`, with the service `running` and the open setup `steps`.
 pub fn main_button(phase: Phase, running: bool, steps: &[Step]) -> MainButton {
     match phase {
         Phase::Recording => MainButton::Stop,
@@ -199,7 +199,6 @@ pub enum QuickButton {
     Setup,
 }
 
-/// The quick-strip button in `phase` with the open setup `steps`.
 pub fn quick_button(phase: Phase, steps: &[Step]) -> QuickButton {
     match phase {
         Phase::Recording => QuickButton::Stop,
@@ -267,7 +266,8 @@ pub fn hint(in_window: bool, delivery: Delivery, key: Option<&str>) -> String {
     }
 }
 
-/// The suggestion to add a language heard in a dictation (`Snapshot::language_hint`).
+/// The suggestion to add a language heard in a dictation
+/// ([`crate::service::Snapshot::language_hint`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LanguageHint {
     /// The offered code that "Add" appends to the chosen languages.
@@ -320,8 +320,8 @@ pub struct VoiceRow {
     pub own: Vec<String>,
 }
 
-/// Every command, in `voice::Command` order, with the first phrase of each `chosen` language
-/// (`voice::phrases`) and the user's phrases `own`.
+/// Every command, in [`voice::Command`] order, with the first phrase of each `chosen` language
+/// ([`voice::phrases`]) and the user's phrases `own`.
 pub fn voice_rows(chosen: &[String], own: &[UserPhrase]) -> Vec<VoiceRow> {
     let locale = toolcrab_ui::i18n::locale();
     let rows = voice::Command::ALL.map(|command| VoiceRow {
@@ -360,18 +360,13 @@ pub fn mic_problem_text(problem: &MicProblem) -> String {
     mic_problem_text_with(problem, toolcrab_platform::microphone())
 }
 
-/// `mic_problem_text` for `permission`: a microphone that did not open or stays silent while
+/// [`mic_problem_text`] for `permission`: a microphone that did not open or stays silent while
 /// the permission reads blocked says so, not the device's raw error.
 pub fn mic_problem_text_with(problem: &MicProblem, permission: Permission) -> String {
     if is_blocked(problem, permission) {
         return t!(crate::commands::MIC_BLOCKED);
     }
-    match problem {
-        MicProblem::Silent => t!("dictation.section.mic_silent"),
-        MicProblem::NoDevice => t!("dictation.section.mic_no_device"),
-        MicProblem::Failed(why) => t!("dictation.section.mic_failed", reason = why),
-        MicProblem::DiskFull => t!("dictation.section.mic_disk_full"),
-    }
+    mic_text(&toolcrab_ui::i18n::locale(), problem)
 }
 
 fn is_blocked(problem: &MicProblem, permission: Permission) -> bool {
@@ -379,7 +374,7 @@ fn is_blocked(problem: &MicProblem, permission: Permission) -> bool {
         && permission == (Permission::Missing { can_request: false })
 }
 
-/// `mic_problem_text_with` for a phrase said for a field: short, and without the dictation.
+/// [`mic_problem_text_with`] for a phrase said for a field: short, and without the dictation.
 pub fn phrase_mic_text(problem: &MicProblem, permission: Permission) -> String {
     if is_blocked(problem, permission) {
         return t!(PHRASE_MIC_BLOCKED);
@@ -436,13 +431,15 @@ fn probe_hearing(state: &ProbeState) -> Hearing {
         ProbeState::Failed(ProbeFailure::Mic(problem)) => {
             Err(phrase_mic_text(problem, toolcrab_platform::microphone()))
         }
-        ProbeState::Failed(ProbeFailure::Error(why)) => {
-            Err(t!("settings.dictation.voice_phrase_failed", reason = why))
-        }
+        ProbeState::Failed(ProbeFailure::Fault(fault)) => Err(t!(fault.cause.text())),
+        ProbeState::Failed(ProbeFailure::Decode(failure)) => Err(match failure {
+            Failure::Model => t!(failure.text()),
+            Failure::Audio | Failure::Decoder => t!("settings.dictation.voice_phrase_failed"),
+        }),
     })
 }
 
-/// What a row of the list needs of a dictation, kept by the model between changes.
+/// What a row of the list needs of a dictation.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Item {
     pub id: String,
@@ -452,14 +449,15 @@ pub struct Item {
     pub state: State,
     /// Pending until the speech model is there.
     pub waiting: bool,
-    /// The text on one line, at most `PREVIEW_CHARS` characters (cut with "…").
+    /// The text on one line, at most [`PREVIEW_CHARS`] characters (cut with "…").
     pub preview: String,
-    pub error: Option<String>,
-    /// Its text was changed by hand (`Dictation::edited_at`).
+    /// What it failed on, when known.
+    pub failure: Option<Failure>,
+    /// Its text was changed by hand ([`Dictation::edited_at`]).
     pub edited: bool,
 }
 
-/// The text on one line: runs of white space as one space, cut after `PREVIEW_CHARS`
+/// The text on one line: runs of white space as one space, cut after [`PREVIEW_CHARS`]
 /// characters.
 fn preview(text: &str) -> String {
     let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -472,7 +470,7 @@ fn preview(text: &str) -> String {
     cut
 }
 
-/// The dictations the list holds, of `dictations` (newest first): at most `MAX_ROWS`, without
+/// The dictations the list holds, of `dictations` (newest first): at most [`MAX_ROWS`], without
 /// the one that records (the button shows it).
 pub fn listed(dictations: &[Dictation]) -> Vec<Dictation> {
     dictations
@@ -494,7 +492,7 @@ pub fn items(listed: &[Dictation]) -> Vec<Item> {
             state: d.state,
             waiting: d.waiting.is_some(),
             preview: preview(&d.text),
-            error: d.error.clone(),
+            failure: d.failure,
             edited: d.edited_at.is_some(),
         })
         .collect()
@@ -504,9 +502,9 @@ pub fn items(listed: &[Dictation]) -> Vec<Item> {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Narrow {
     pub query: String,
-    /// Ids of the picked tags; a row needs every one (`Filter::tags`).
+    /// Ids of the picked tags; a row needs every one ([`Filter::tags`]).
     pub tags: Vec<String>,
-    /// Only the rows without a tag; never together with `tags` (`Filter::untagged`).
+    /// Only the rows without a tag; never together with `tags` ([`Filter::untagged`]).
     pub untagged: bool,
 }
 
@@ -519,7 +517,7 @@ pub enum ChipId {
 }
 
 impl Narrow {
-    /// Picks or unpicks `chip`. "Untagged" and the tags exclude each other, as `Filter` refuses
+    /// Picks or unpicks `chip`. "Untagged" and the tags exclude each other, as [`Filter`] refuses
     /// both: picking one unpicks the other.
     pub fn toggle(&mut self, chip: &ChipId) {
         match chip {
@@ -594,7 +592,7 @@ fn passing<'a>(listed: &'a [Dictation], tags: &[TagUse], narrow: &Narrow) -> Has
 
 /// The rows of `listed` that `narrow` lets through, in their order; every row but the prompts
 /// when nothing narrows. A prompt shows only while the Prompt chip is picked
-/// (`Narrow::prompts`). Picked tags that `tags` no longer has are ignored.
+/// ([`Narrow::prompts`]). Picked tags that `tags` no longer has are ignored.
 pub fn shown(listed: &[Dictation], tags: &[TagUse], narrow: &Narrow) -> Vec<Shown> {
     let found = passing(listed, tags, narrow);
     let prompts = narrow.prompts();
@@ -619,9 +617,9 @@ pub fn shown(listed: &[Dictation], tags: &[TagUse], narrow: &Narrow) -> Vec<Show
 
 /// The byte ranges in `text` where a word of `query` occurs, ignoring case; sorted, with
 /// overlapping or touching ones merged.
+///
+/// Decision record: `docs/adr/0086-lowercase-search-offsets.md`.
 pub fn matches(text: &str, query: &str) -> Vec<Range<usize>> {
-    // Each byte of the lower-case text points back at the bytes of the character it came
-    // from: lower case may change the length of a character.
     let mut lower = String::new();
     let mut origin: Vec<Range<usize>> = Vec::new();
     for (at, c) in text.char_indices() {
@@ -665,7 +663,7 @@ pub fn hidden_prompts(listed: &[Dictation], tags: &[TagUse], narrow: &Narrow) ->
 }
 
 /// How many dictations "Delete all prompts" removes: the finished ones with the built-in tag
-/// (`DictationHandle::delete_prompts`).
+/// ([`crate::service::DictationHandle::delete_prompts`]).
 pub fn deletable_prompts(dictations: &[Dictation]) -> usize {
     dictations
         .iter()
@@ -703,7 +701,7 @@ pub fn tag_name(tag: &Tag) -> String {
     }
 }
 
-/// The tags of `tags`, each with the name it is shown by (`tag_name`).
+/// The tags of `tags`, each with the name it is shown by ([`tag_name`]).
 fn shown_tags(tags: &[TagUse]) -> Vec<Tag> {
     tags.iter()
         .map(|u| Tag {
@@ -713,8 +711,7 @@ fn shown_tags(tags: &[TagUse]) -> Vec<Tag> {
         .collect()
 }
 
-/// The built-in tag's use, then the user's tags in `tags`' order: the order of the tag
-/// popovers.
+/// The built-in tag's use, then the user's tags in `tags`' order.
 pub fn system_first(tags: &[TagUse]) -> Vec<TagUse> {
     let (mut order, user): (Vec<TagUse>, Vec<TagUse>) =
         tags.iter().cloned().partition(|u| u.tag.is_system());
@@ -726,7 +723,7 @@ pub fn system_first(tags: &[TagUse]) -> Vec<TagUse> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Chip {
     pub id: ChipId,
-    /// The tag's whole name (`tag_name`), or "Untagged".
+    /// The tag's whole name ([`tag_name`]), or "Untagged".
     pub name: String,
     /// The dictations it finds.
     pub count: usize,
@@ -787,7 +784,7 @@ pub fn untagged(listed: &[Dictation], tags: &[TagUse]) -> usize {
 /// A chip shows at most this many characters of a name; the tooltip has the rest.
 pub const CHIP_CHARS: usize = 16;
 
-/// `name` cut to `CHIP_CHARS` characters, with "…" where it is cut.
+/// `name` cut to [`CHIP_CHARS`] characters, with "…" where it is cut.
 pub fn short_name(name: &str) -> String {
     if name.chars().count() <= CHIP_CHARS {
         return name.to_string();
@@ -798,7 +795,7 @@ pub fn short_name(name: &str) -> String {
     cut
 }
 
-/// The tags of `d` in its order, each with the name it is shown by (`tag_name`); ids no tag
+/// The tags of `d` in its order, each with the name it is shown by ([`tag_name`]); ids no tag
 /// has are left out.
 pub fn row_tags(tags: &[TagUse], d: &Dictation) -> Vec<Tag> {
     tags::of(&shown_tags(tags), d)
@@ -807,7 +804,7 @@ pub fn row_tags(tags: &[TagUse], d: &Dictation) -> Vec<Tag> {
         .collect()
 }
 
-/// The checklist of a row's tag popover: every tag, the built-in one first (`system_first`),
+/// The checklist of a row's tag popover: every tag, the built-in one first ([`system_first`]),
 /// and whether `d` has it.
 pub fn checklist(tags: &[TagUse], d: &Dictation) -> Vec<(Tag, bool)> {
     system_first(tags)
@@ -874,7 +871,7 @@ pub fn writes_so(known: &[Replacement], heard: &str, written: &str) -> bool {
 }
 
 /// The pair "Always write it this way" offers after an edit of `before` into `after`
-/// (`replacements::learn`): none for removed words, for a pair `known` already writes so, or
+/// ([`replacements::learn`]): none for removed words, for a pair `known` already writes so, or
 /// for one the service would refuse.
 pub fn replacement_offer(
     before: &str,
@@ -888,7 +885,7 @@ pub fn replacement_offer(
     offered.then_some((heard, written))
 }
 
-/// The pairs of `learned` (`Dictation::learned`) the open row names as taught: those the
+/// The pairs of `learned` ([`Dictation::learned`]) the open row names as taught: those the
 /// user's `mine` still has, its heard words in any case and spacing, with the same `written`.
 pub fn learned_lines(learned: &[Replacement], mine: &[Replacement]) -> Vec<Replacement> {
     learned
@@ -906,8 +903,8 @@ pub enum Status {
     Empty,
     Transcribing,
     WaitingForModel,
-    /// With its reason.
-    Failed(String),
+    /// With what it failed on, when known.
+    Failed(Option<Failure>),
 }
 
 /// One row as drawn.
@@ -929,12 +926,7 @@ pub fn row_view(item: &Item, offset: i32) -> RowView {
     let status = match item.state {
         State::Done if item.preview.is_empty() => Status::Empty,
         State::Done => Status::Done,
-        State::Failed => Status::Failed(
-            item.error
-                .clone()
-                .filter(|why| !why.trim().is_empty())
-                .unwrap_or_else(|| t!("dictation.notice.failed")),
-        ),
+        State::Failed => Status::Failed(item.failure),
         State::Pending if item.waiting => Status::WaitingForModel,
         State::Pending | State::Transcribing | State::Recording => Status::Transcribing,
     };
@@ -959,7 +951,8 @@ pub fn status_text(status: &Status) -> Option<String> {
         Status::Empty => Some(t!("dictation.notice.empty")),
         Status::Transcribing => Some(t!("dictation.panel.transcribing")),
         Status::WaitingForModel => Some(t!("dictation.section.waiting_model")),
-        Status::Failed(why) => Some(why.clone()),
+        Status::Failed(Some(failure)) => Some(t!(failure.text())),
+        Status::Failed(None) => Some(t!("dictation.notice.failed")),
     }
 }
 
@@ -983,7 +976,7 @@ pub fn click_open(open: Option<&str>, clicked: &Dictation) -> Option<String> {
 }
 
 /// The open row over a change of `listed`: forgotten once its dictation is gone (deleted, or
-/// past the newest `MAX_ROWS`) or has no words. One hidden by a search or the chips stays open,
+/// past the newest [`MAX_ROWS`]) or has no words. One hidden by a search or the chips stays open,
 /// and shows open again when the list lets it through.
 pub fn still_open(open: Option<String>, listed: &[Dictation]) -> Option<String> {
     open.filter(|id| listed.iter().any(|d| d.id == *id && expandable(d)))
@@ -998,13 +991,13 @@ pub fn full_text(d: &Dictation, query: &str) -> (String, Vec<Range<usize>>) {
 }
 
 /// Whether the open row of `d` offers "Continue recording", as the service takes
-/// `dictation.review_continue` with no review open: a finished dictation with its audio, while
-/// nothing records, no review is open and no text action works on it (`acting`).
+/// [`crate::commands::REVIEW_CONTINUE`] with no review open: a finished dictation with its audio,
+/// while nothing records, no review is open and no text action works on it (`acting`).
 pub fn can_continue(d: &Dictation, recording: bool, review_open: bool, acting: bool) -> bool {
     d.state == State::Done && d.audio == Audio::Kept && !recording && !review_open && !acting
 }
 
-/// Whether the text of `d` can be edited: only a finished one (`Dictation::edit`).
+/// Whether the text of `d` can be edited: only a finished one ([`Dictation::edit`]).
 pub fn can_edit(d: &Dictation) -> bool {
     d.state == State::Done
 }
@@ -1012,11 +1005,11 @@ pub fn can_edit(d: &Dictation) -> bool {
 /// What Save does with the `typed` text of an editor opened on `original`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Save {
-    /// Nothing but white space: the editor stays open and says `EDIT_EMPTY`.
+    /// Nothing but white space: the editor stays open and says [`crate::commands::EDIT_EMPTY`].
     Empty,
     /// The text as it was, its ends aside: the editor just closes.
     Unchanged,
-    /// The text for `dictation.edit`, its ends trimmed as the service keeps it.
+    /// The text for [`crate::commands::EDIT`], its ends trimmed as the service keeps it.
     Send(String),
 }
 
@@ -1031,10 +1024,10 @@ pub fn save_edit(original: &str, typed: &str) -> Save {
     }
 }
 
-/// The text actions of an open row as drawn (`row_actions`).
+/// The text actions of an open row as drawn ([`row_actions`]).
 #[derive(Debug, Clone, PartialEq)]
 pub struct RowActions {
-    /// The line of action buttons, Cancel or nothing (`panel_actions::left`).
+    /// The line of action buttons, Cancel or nothing ([`panel_actions::left`]).
     pub left: Left,
     /// The line under it: the text model to download, or why the last action gave no text.
     pub line: Option<Line>,
@@ -1044,7 +1037,7 @@ pub struct RowActions {
     pub locked: bool,
 }
 
-/// The text actions of the open row of `d` with `actions` (`ReviewActions::of_dictation`), its
+/// The text actions of the open row of `d` with `actions` ([`ReviewActions::of_dictation`]), its
 /// editor holding `editor` (`None`: closed) and `fit` action buttons fitting; `None` for a
 /// dictation without a final text, which takes none.
 pub fn row_actions(
@@ -1072,7 +1065,7 @@ pub fn edit_changed(original: &str, typed: &str) -> bool {
 
 /// The open row after a click on the text of `clicked`, while an editor with changes
 /// (`pinned`) is open: its row stays open, so nothing typed is lost to a stray click; Cancel or
-/// Save closes the editor. Without one it is `click_open`.
+/// Save closes the editor. Without one it is [`click_open`].
 pub fn click_open_editing(open: Option<&str>, clicked: &Dictation, pinned: bool) -> Option<String> {
     if pinned {
         open.map(str::to_string)
@@ -1091,12 +1084,13 @@ pub fn keeps_editor(id: &str, open: Option<&str>, changed: bool, listed: &[Dicta
 /// What an open row shows of its recording.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Player {
-    /// The audio was removed (retention): `AUDIO_GONE` instead of the controls.
+    /// The audio was removed (retention): [`crate::commands::AUDIO_GONE`] instead of the controls.
     Gone,
     Controls {
         /// This dictation plays: Stop instead of Play, and the bar moves.
         playing: bool,
-        /// False while a dictation records: Play is disabled, `PLAY_RECORDING` as its tooltip.
+        /// False while a dictation records: Play is disabled, [`crate::commands::PLAY_RECORDING`]
+        /// as its tooltip.
         can_play: bool,
         /// Where the playback is, at most `duration_ms`; 0 while it does not play.
         at_ms: u64,
@@ -1177,7 +1171,7 @@ pub fn stops_playback(
     playing.is_some() && playing == shown_before && shown_before != shown_after
 }
 
-/// An item of the list: a day's header, or a row by its place in `Listing::shown`.
+/// An item of the list: a day's header, or a row by its place in [`Listing::shown`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RowKind {
     Day(Day),
@@ -1211,16 +1205,16 @@ impl ListSource {
     }
 }
 
-/// The list as drawn, made once per `ListSource`.
+/// The list as drawn, made once per [`ListSource`].
 pub struct Listing {
     pub source: ListSource,
     pub shown: Vec<Shown>,
     /// Each day's header before its rows.
     pub kinds: Vec<RowKind>,
     pub keys: Vec<RowKey>,
-    /// `hidden_prompts` of the source.
+    /// [`hidden_prompts()`] of the source.
     pub hidden_prompts: usize,
-    /// `untagged` of the source.
+    /// [`untagged()`] of the source.
     pub untagged: usize,
 }
 
@@ -1282,7 +1276,7 @@ pub const LINE_HEIGHT: f32 = 16.0;
 /// A setup step: its title and its line; the model's step has a second row for its state.
 pub const STEP_HEIGHT: f32 = 40.0;
 pub const MODEL_STATE_HEIGHT: f32 = 28.0;
-/// The open paste step's hint under its line (`toolcrab_ui::permission::accessibility_hint`),
+/// The open paste step's hint under its line ([`toolcrab_ui::permission::accessibility_hint`]),
 /// wrapped to at most two lines.
 pub const PASTE_HINT_HEIGHT: f32 = 2.0 * LINE_HEIGHT;
 /// A row of the list: two lines of text and the time line, with padding.
@@ -1292,7 +1286,7 @@ pub const DAY_HEIGHT: f32 = 22.0;
 /// The chips row (extra-small buttons); more chips wrap into the list's room.
 pub const CHIPS_HEIGHT: f32 = 22.0;
 /// The list is sized for this many rows; more scroll.
-const VISIBLE_ROWS: usize = 5;
+pub const VISIBLE_ROWS: usize = 5;
 /// An open row's text scrolls past this height (about eight lines), so one open row leaves
 /// room for others in a full list; the section's height does not change when a row opens.
 pub const OPEN_TEXT_MAX_HEIGHT: f32 = 136.0;
@@ -1324,11 +1318,11 @@ pub const LANGUAGE_HINT_BUTTONS: f32 = 24.0;
 pub const LANGUAGE_HINT_HEIGHT: f32 =
     2.0 * LANGUAGE_HINT_LINE + 6.0 + LANGUAGE_HINT_BUTTONS + 2.0 * 8.0 + 2.0;
 
-/// The height the section wants with `steps` open setup steps, `notes` lines of reasons under
-/// the button, and `rows` dictations in `days` day runs (the visible part), with the search
-/// field over any rows and the chips row while `chips`. It does not follow a search, so the
-/// section keeps its size while one is typed.
-pub fn section_height(steps: &[Step], notes: usize, rows: usize, days: usize, chips: bool) -> f32 {
+/// The height the section wants with `steps` open setup steps and `rows` dictations in `days` day
+/// runs (the visible part), with the search field over any rows and the chips row while `chips`;
+/// without any failure sentence. It does not follow a search, so the section keeps its size while
+/// one is typed.
+pub fn section_height(steps: &[Step], rows: usize, days: usize, chips: bool) -> f32 {
     let setup = if steps.is_empty() {
         0.0
     } else {
@@ -1340,7 +1334,7 @@ pub fn section_height(steps: &[Step], notes: usize, rows: usize, days: usize, ch
             + if model { MODEL_STATE_HEIGHT } else { 0.0 }
             + tokens::GAP
     };
-    let top = BUTTON_HEIGHT + tokens::GAP + 2.0 * LINE_HEIGHT + notes as f32 * 2.0 * LINE_HEIGHT;
+    let top = BUTTON_HEIGHT + tokens::GAP + 2.0 * LINE_HEIGHT;
     let list = match rows {
         0 => tokens::EMPTY_STATE_HEIGHT,
         rows => {
@@ -1362,7 +1356,7 @@ pub fn section_height(steps: &[Step], notes: usize, rows: usize, days: usize, ch
 }
 
 /// What the line under the model's state says of the chosen model for this computer
-/// (`toolcrab_speech::models::suggest`).
+/// ([`toolcrab_speech::models::suggest`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Advice {
     /// The chosen model is the one for this computer; `light`: a lighter one, less accurate.
@@ -1949,6 +1943,7 @@ mod tests {
 
     #[test]
     fn a_probe_without_text_says_why_in_words() {
+        use crate::service::{Cause, Fault};
         let why = |state| match phrase_hearing(1, Some(&probe(Some(1), state)), asked(1, false)) {
             Hearing::Done(Err(text)) => text,
             other => panic!("{other:?}"),
@@ -1976,8 +1971,19 @@ mod tests {
                 phrase_mic_text(&problem, toolcrab_platform::microphone())
             );
         }
-        let failed = why(ProbeState::Failed(ProbeFailure::Error("disk gone".into())));
-        assert!(failed.contains("disk gone"), "{failed}");
+        for cause in Cause::ALL {
+            let reason = "disk gone".into();
+            let failed = ProbeFailure::Fault(Fault { cause, reason });
+            assert_eq!(why(ProbeState::Failed(failed)), t!(cause.text()));
+        }
+        let decode = |failure| why(ProbeState::Failed(ProbeFailure::Decode(failure)));
+        assert_eq!(decode(Failure::Model), t!(Failure::Model.text()));
+        for failure in [Failure::Audio, Failure::Decoder] {
+            assert_eq!(
+                decode(failure),
+                "The phrase could not be recognized. Say it again."
+            );
+        }
     }
 
     #[test]
@@ -2198,7 +2204,7 @@ mod tests {
         let mut d = dictation::start(&[], "20261126T093000-0001".into(), 0, None).unwrap();
         d.state = state;
         d.text = text.into();
-        d.started_at = 1_795_685_400_000; // 2026-11-26 09:30:00 UTC
+        d.started_at = 1_795_685_400_000;
         d.duration_ms = 12_500;
         d
     }
@@ -2258,19 +2264,24 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_row_shows_its_error_and_can_be_retried() {
-        let mut failed = dictation_in(State::Failed, "");
-        failed.error = Some("the model file is broken".into());
-        let row = view(failed);
+    fn a_failed_row_says_what_failed_without_the_english_error_and_can_be_retried() {
+        for failure in Failure::ALL {
+            let mut failed = dictation_in(State::Failed, "");
+            failed.error = Some("whisper: error -7".into());
+            failed.failure = Some(failure);
+            let row = view(failed);
+            assert_eq!(status_text(&row.status), Some(t!(failure.text())));
+            assert!(row.can_retry && !row.can_copy);
+        }
+        let mut older = dictation_in(State::Failed, "Half a sentence");
+        older.error = Some("whisper: error -7".into());
+        older.failure = None;
+        let row = view(older);
         assert_eq!(
-            row.status,
-            Status::Failed("the model file is broken".into())
+            status_text(&row.status).as_deref(),
+            Some("Dictation failed"),
+            "saved before what failed was kept"
         );
-        assert!(row.can_retry && !row.can_copy);
-        let mut silent = dictation_in(State::Failed, "Half a sentence");
-        silent.error = Some(" ".into());
-        let row = view(silent);
-        assert_eq!(row.status, Status::Failed("Dictation failed".into()));
         assert!(
             row.can_retry && row.can_copy,
             "the part decoded can be copied"
@@ -2350,36 +2361,31 @@ mod tests {
 
     #[test]
     fn the_height_grows_with_the_open_steps_and_the_visible_rows_only() {
-        let ready = section_height(&[], 0, 0, 0, false);
+        let ready = section_height(&[], 0, 0, false);
         assert_eq!(
-            section_height(&[model(false)], 0, 0, 0, false),
-            section_height(&[model(true)], 0, 0, 0, false) + MODEL_STATE_HEIGHT,
+            section_height(&[model(false)], 0, 0, false),
+            section_height(&[model(true)], 0, 0, false) + MODEL_STATE_HEIGHT,
             "the model's state row"
         );
-        assert!(section_height(&[model(true), mic(false, true)], 0, 0, 0, false) > ready);
-        assert!(section_height(&[], 1, 0, 0, false) > ready, "a reason line");
-        let five = section_height(&[], 0, 5, 1, false);
+        assert!(section_height(&[model(true), mic(false, true)], 0, 0, false) > ready);
+        let five = section_height(&[], 5, 1, false);
+        assert_eq!(section_height(&[], 50, 1, false), five, "more rows scroll");
         assert_eq!(
-            section_height(&[], 0, 50, 1, false),
-            five,
-            "more rows scroll"
+            section_height(&[], 5, 9, false),
+            section_height(&[], 5, 5, false)
         );
-        assert_eq!(
-            section_height(&[], 0, 5, 9, false),
-            section_height(&[], 0, 5, 5, false)
-        );
-        assert!(section_height(&[], 0, 1, 1, false) > ready - tokens::EMPTY_STATE_HEIGHT);
+        assert!(section_height(&[], 1, 1, false) > ready - tokens::EMPTY_STATE_HEIGHT);
     }
 
     #[test]
     fn the_search_and_the_chips_add_their_rows_only_over_a_list() {
-        let none = section_height(&[], 0, 0, 0, false);
+        let none = section_height(&[], 0, 0, false);
         assert_eq!(
-            section_height(&[], 0, 0, 0, true),
+            section_height(&[], 0, 0, true),
             none,
             "no dictations: no search field and no chips"
         );
-        let list = section_height(&[], 0, 3, 1, false);
+        let list = section_height(&[], 3, 1, false);
         let bare = 3.0 * (ROW_HEIGHT + tokens::ROW_GAP) + DAY_HEIGHT;
         assert_eq!(
             list - none,
@@ -2387,7 +2393,7 @@ mod tests {
             "the search field over the rows"
         );
         assert_eq!(
-            section_height(&[], 0, 3, 1, true) - list,
+            section_height(&[], 3, 1, true) - list,
             CHIPS_HEIGHT + tokens::GAP,
             "one chips row"
         );
@@ -3409,7 +3415,6 @@ mod tests {
             row_kinds(&three, |_| Day::Yesterday),
             [D(Day::Yesterday), R(0), R(1), R(2)]
         );
-        // Listed rows 0-1 today, 2 yesterday, 3-4 on an older date.
         let day_of = |row: &Shown| match row.index {
             0 | 1 => Day::Today,
             2 => Day::Yesterday,
@@ -3429,14 +3434,11 @@ mod tests {
                 R(4)
             ]
         );
-        // A search that keeps rows 1 and 4 keeps only their days' headers; `Row` counts shown
-        // rows, not listed ones.
         let searched = at_day(&[1, 4]);
         assert_eq!(
             row_kinds(&searched, day_of),
             [D(Day::Today), R(0), D(date(3)), R(1)]
         );
-        // The last row of a day and the first of the next: two headers.
         let boundary = at_day(&[1, 2]);
         assert_eq!(
             row_kinds(&boundary, day_of),
@@ -3476,7 +3478,6 @@ mod tests {
     fn a_listing_maps_rows_to_items_past_the_headers() {
         let (listed, tags) = listed_fixture();
         let (listed, tags) = (Rc::new(listed), Rc::new(tags));
-        // e and d today, the rest yesterday.
         let day_of = |d: &Dictation| {
             if ["e", "d"].contains(&d.id.as_str()) {
                 Day::Today
@@ -4014,7 +4015,6 @@ mod tests {
                 panel_actions::refreshed(changed.stamp(), &unchanged),
                 "an undo back to the original"
             );
-            // The editor shows the action's text; the user saves it as it is.
             let shown = after.text.trim();
             assert_eq!(
                 replacement_offer(before.text.trim(), shown, &[]),
@@ -4041,11 +4041,9 @@ mod tests {
         let failed = MicProblem::Failed("access denied".into());
         assert_eq!(mic_problem_text_with(&failed, BLOCKED), blocked);
         assert_eq!(mic_problem_text_with(&MicProblem::Silent, BLOCKED), blocked);
-        let raw = mic_problem_text_with(&failed, Permission::NotNeeded);
-        assert!(
-            raw.contains("access denied"),
-            "allowed: the raw error: {raw}"
-        );
+        let allowed = mic_problem_text_with(&failed, Permission::NotNeeded);
+        assert_eq!(allowed, t!("dictation.section.mic_failed"));
+        assert!(!allowed.contains("access denied"), "{allowed}");
         assert_ne!(
             mic_problem_text_with(&MicProblem::NoDevice, BLOCKED),
             blocked,

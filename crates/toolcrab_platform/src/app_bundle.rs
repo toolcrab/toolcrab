@@ -61,7 +61,6 @@ pub fn read_only_volume(path: &Path) -> bool {
     }
 }
 
-/// Moves `path` to the user's Trash.
 pub fn move_to_trash(path: &Path) -> Result<()> {
     #[cfg(target_os = "macos")]
     return crate::macos::app_bundle::move_to_trash(path);

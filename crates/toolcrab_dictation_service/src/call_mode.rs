@@ -1,4 +1,4 @@
-//! A `CallMode` whose check can stall (a sound server that hangs) asked on a thread of its
+//! A [`CallMode`] whose check can stall (a sound server that hangs) asked on a thread of its
 //! own, so the dictation's thread never waits for it.
 
 use std::sync::mpsc::{self, SyncSender};
@@ -10,7 +10,7 @@ use super::{CallMode, Wake, lock};
 /// The input asked about last, the last answer and who hears that it changed.
 #[derive(Default)]
 struct Known {
-    /// The input of the latest `on`; the only one the worker asks about.
+    /// The input of the latest [`CallMode::on`]; the only one the worker asks about.
     asked: Option<String>,
     /// The input checked and the answer.
     answer: Option<(Option<String>, bool)>,
@@ -18,7 +18,8 @@ struct Known {
 }
 
 impl Known {
-    /// What `on(input)` gives: the last answer for that input; not in call mode when unknown.
+    /// What [`CallMode::on`] gives for `input`: the last answer for that input; not in call mode
+    /// when unknown.
     fn on(&self, input: Option<&str>) -> bool {
         self.answer
             .as_ref()
@@ -26,9 +27,9 @@ impl Known {
     }
 }
 
-/// `inner` asked aside: `on` gives the last answer at once and rings for a check of the input
-/// it was asked about; an answer that changes what `on` gives for that input calls the
-/// `on_change` wake. An answer for an input asked about no longer is dropped.
+/// A [`CallMode`] asked aside: [`CallMode::on`] gives the last answer at once and rings for a
+/// check of the input it was asked about; an answer that changes what it gives for that input
+/// calls the [`CallMode::on_change`] wake. An answer for an input asked about no longer is dropped.
 pub struct AskedAside {
     /// The doorbell; one ring waits at most, the worker reads the input when it answers it.
     rings: Option<SyncSender<()>>,
@@ -36,6 +37,7 @@ pub struct AskedAside {
 }
 
 impl AskedAside {
+    /// Decision record: `docs/adr/0079-dictation-live-decoding.md`.
     pub fn new(inner: impl CallMode + 'static) -> Self {
         let known = Arc::new(Mutex::new(Known::default()));
         let (rings, inbox) = mpsc::sync_channel::<()>(1);
@@ -47,7 +49,6 @@ impl AskedAside {
                     let input = lock(&answers).asked.clone();
                     let on = inner.on(input.as_deref());
                     let mut known = lock(&answers);
-                    // A newer ask came meanwhile; its ring waits, so it is checked next.
                     if known.asked != input {
                         continue;
                     }
@@ -171,7 +172,6 @@ mod tests {
             assert!(!rig.aside.on(Some("mic")), "the check still stalls");
         }
         rig.go.send(()).unwrap();
-        // The asks made meanwhile wait as one: the check is asked once more.
         assert_eq!(rig.next_ask().as_deref(), Some("mic"));
         assert_eq!(rig.wakes(), 1);
         assert!(rig.aside.on(Some("mic")));
@@ -189,7 +189,6 @@ mod tests {
         let rig = Rig::new(true);
         assert!(!rig.aside.on(Some("mic")));
         assert_eq!(rig.next_ask().as_deref(), Some("mic"));
-        // The ring of the first of these waits; the others find the bell full.
         assert!(!rig.aside.on(Some("mic")));
         assert!(!rig.aside.on(None));
         assert!(!rig.aside.on(Some("other mic")));

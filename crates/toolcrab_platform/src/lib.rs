@@ -6,8 +6,8 @@ use std::time::Duration;
 
 use anyhow::Result;
 
-/// The app's id, as the macOS bundle id (`scripts/bundle.sh`); on Linux the windows' WM_CLASS,
-/// which the desktop matches to `<APP_ID>.desktop` for the dock icon, and the icon name.
+/// The app's id, as the macOS bundle id, which the bundle script repeats; on Linux the windows'
+/// WM_CLASS, which the desktop matches to `<APP_ID>.desktop` for the dock icon, and the icon name.
 pub const APP_ID: &str = if cfg!(debug_assertions) {
     "org.toolcrab.Toolcrab.dev"
 } else {
@@ -24,6 +24,7 @@ mod cloud;
 mod dirs;
 mod double_tap;
 pub mod equalizer;
+pub mod error_kind;
 mod file_runs;
 mod geometry;
 mod hidden;
@@ -36,16 +37,31 @@ pub mod login_item;
 mod macos;
 pub mod media;
 mod network;
+mod os_entry;
 pub mod os_words;
 mod own_program;
 pub mod own_windows;
 pub mod owner_only;
 pub mod pasteboard_kind;
+mod plist;
 mod process;
+pub mod removal_watch;
 mod select_gesture;
-#[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(dead_code))]
+#[cfg_attr(
+    not(any(target_os = "macos", target_os = "windows")),
+    allow(
+        dead_code,
+        reason = "only macOS and Windows read a selection through an accessibility API; its tests run on every OS"
+    )
+)]
 mod select_read;
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[cfg_attr(
+    not(target_os = "macos"),
+    allow(
+        dead_code,
+        reason = "only macOS reads a web selection block by block; its tests run on every OS"
+    )
+)]
 mod selection_text;
 pub mod sizes;
 pub mod spectrum;
@@ -63,12 +79,12 @@ pub use app_id::{AppId, AppIdKind};
 pub use app_list::AppListing;
 pub use audio::{
     AUDIBLE_THRESHOLD, AppInfo, AudioProcess, AudioSide, AudioSnapshot, AudioSource, AudioWatch,
-    BoostProblem, ChannelGains, DeviceFacts, MAX_MERGE, MERGE_WINDOW, Mixdown, OWN_DEVICE_PREFIX,
-    OnAudioUpdate, OutputDevice, SampleFormat, TAP_FADE, TapCounters, TapError, TapGain, TapLevels,
-    TapMeter, Transport, VolumeTap, audible_within, balance_of_sides, bluetooth_address,
-    checked_balance, clamp_volume, fade_frames, input_peak, is_listed_output, merge_burst,
-    one_bluetooth_headset, peak_of_bytes, rebased_before, relative_level, sides_with_balance,
-    unique_apps,
+    BoostProblem, ChannelGains, ControlState, DefaultDevice, DeviceFacts, MAX_MERGE, MERGE_WINDOW,
+    Mixdown, OWN_DEVICE_PREFIX, OnAudioUpdate, OutputDevice, SampleFormat, TAP_FADE, TapCounters,
+    TapError, TapGain, TapLevels, TapMeter, Transport, VolumeTap, audible_within, balance_of_sides,
+    bluetooth_address, checked_balance, clamp_volume, fade_frames, input_peak, is_listed_output,
+    merge_burst, one_bluetooth_headset, peak_of_bytes, rebased_before, relative_level,
+    sides_with_balance, unique_apps,
 };
 
 pub use capabilities::{
@@ -101,12 +117,14 @@ pub use launch::{
     spawn_detached, spawn_detached_and_check,
 };
 pub use login_item::{
-    LoginAction, LoginCommand, LoginEntry, LoginItem, login_action, login_recheck_action,
+    LoginAction, LoginCommand, LoginEntry, LoginItem, ProgramProblem, login_action,
+    login_recheck_action,
 };
 pub use network::{
     is_network_folder, linux_mounts_that_can_go_away, linux_network_folder,
     mounts_that_can_go_away, windows_network_folder,
 };
+pub use os_entry::{EntryProgram, EntryRemoval, KeptFor, kept_for};
 pub use os_words::{OsWords, os_words};
 pub use own_program::{appimage_program, lasting_program, own_appimage};
 pub use process::{
@@ -126,9 +144,9 @@ pub enum TrayButton {
     Right,
 }
 
-/// A rectangle in the OS's global coordinates: logical points, origin at the top-left corner of
-/// the primary screen, y down. Only the backend and `Display::to_global` / `to_local` mean
-/// them; a window is placed in a display's own coordinates (`LocalRect`).
+/// A rectangle in the OS's global coordinates: logical points, origin at the top-left corner of the
+/// primary screen, y down. Only the backend and [`Display::to_global`] / [`Display::to_local`] mean
+/// them; a window is placed in a display's own coordinates ([`LocalRect`]).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ScreenRect {
     pub x: f64,
@@ -140,7 +158,7 @@ pub struct ScreenRect {
 /// One entry of the tray icon's right-click menu.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TrayMenuItem {
-    /// A clickable item; `id` comes back in `TrayEvent::Menu`.
+    /// A clickable item; `id` comes back in [`TrayEvent::Menu`].
     Action {
         id: String,
         title: String,
@@ -176,8 +194,8 @@ pub struct TrayClick {
     /// Frame of the tray icon, for placing a popover under it; `None` where the system gives
     /// no frame.
     pub anchor: Option<ScreenRect>,
-    /// Where the system says the click was (global coordinates, as it reports them), where it
-    /// gives no frame; a hint only, checked by `click_anchor`.
+    /// Where the system says the click was (global coordinates, as it reports them), where it gives
+    /// no frame; a hint only, checked by [`click_anchor`].
     pub point: Option<(f64, f64)>,
 }
 
@@ -200,7 +218,7 @@ pub trait Tray {
 pub enum TrayMark {
     /// The microphone is recording.
     Recording,
-    /// A timer runs, with this many of `TIMER_STEPS` still left (`TrayMark::timer`).
+    /// A timer runs, with this many of [`TIMER_STEPS`] still left ([`TrayMark::timer`]).
     Timer(u8),
     /// The machine is kept awake.
     Awake,
@@ -223,9 +241,9 @@ impl TrayMark {
     }
 }
 
-/// Whether a click on the tray icon reaches the app as `TrayEvent::Click`. Where it does not
-/// (GNOME opens the menu on a single click, and only a double or middle click reaches the
-/// app), the menu is the way into the app, so it needs an entry that opens it.
+/// Whether a click on the tray icon reaches the app as [`TrayEvent::Click`]. Where it does not
+/// (GNOME opens the menu on a single click, and only a double or middle click reaches the app), the
+/// menu is the way into the app, so it needs an entry that opens it.
 pub fn tray_reports_clicks() -> bool {
     #[cfg(target_os = "macos")]
     return macos::tray_reports_clicks();
@@ -279,7 +297,7 @@ pub fn on_reopen(callback: Box<dyn Fn()>) -> Result<()> {
     }
 }
 
-/// Whether `open_file`, `reveal_files` and `reveal_in_file_manager` work on this OS, so a
+/// Whether [`open_file`], [`reveal_files`] and [`reveal_in_file_manager`] work on this OS, so a
 /// control that calls them can be left out.
 pub const REVEALS_FILES: bool = cfg!(any(
     target_os = "macos",
@@ -288,7 +306,8 @@ pub const REVEALS_FILES: bool = cfg!(any(
 ));
 
 /// Shows `path` in the file manager (Finder on macOS), or its folder when the file does not
-/// exist yet.
+/// exist yet. On macOS it may wait up to two seconds for the system's answer; without one by then
+/// the file counts as shown.
 pub fn reveal_in_file_manager(path: &std::path::Path) -> Result<()> {
     #[cfg(target_os = "macos")]
     return macos::reveal_in_file_manager(path);
@@ -309,9 +328,11 @@ pub fn reveal_in_file_manager(path: &std::path::Path) -> Result<()> {
     }
 }
 
-/// `reveal_in_file_manager`, and whether the file manager answered: `Ok(false)` on Linux while
-/// its answer is still on its way, so the files may not be on screen yet; `shown_late` runs, on
-/// another thread, if it then says it showed them.
+/// [`reveal_in_file_manager`], and whether that counts as shown. macOS and Windows: always
+/// `Ok(true)`. Linux: `Ok(true)` once the file manager said it shows the file; `Ok(false)` while
+/// it has not answered, or when only the folder was opened instead. `shown_late` then runs, on
+/// another thread, if the file manager says so later or the folder opened; it is dropped without
+/// a call when neither happens.
 pub fn reveal_in_file_manager_answered(
     path: &std::path::Path,
     shown_late: impl FnOnce() + Send + 'static,
@@ -401,7 +422,7 @@ pub fn keep_out_of_backups(dir: &std::path::Path) {
     keep_out_of_backups_with(dir, exclude_from_backup);
 }
 
-/// `keep_out_of_backups` with `exclude` in place of the OS call, for a caller whose tests stand
+/// [`keep_out_of_backups`] with `exclude` in place of the OS call, for a caller whose tests stand
 /// in for it.
 pub fn keep_out_of_backups_with(
     dir: &std::path::Path,
@@ -437,8 +458,8 @@ pub enum PasteboardContent {
     Files(Vec<PathBuf>),
 }
 
-/// The formatting that came with a text copy, as the copying app wrote it. Each flavour is
-/// kept only when it is not empty and at most `pasteboard_kind::MAX_RICH_BYTES`.
+/// The formatting that came with a text copy, as the copying app wrote it. Each flavour is kept
+/// only when it is not empty and at most [`pasteboard_kind::MAX_RICH_BYTES`].
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct RichText {
     /// `public.rtf` bytes.
@@ -467,16 +488,16 @@ pub enum PasteboardRead {
     Transient,
     Content {
         content: PasteboardContent,
-        /// The app that named itself as the copy's source (`org.nspasteboard.source` on
-        /// macOS, the CLIPBOARD owner's app on X11); `None` when no app did (see
-        /// `Pasteboard::frontmost_app`).
+        /// The app that named itself as the copy's source (`org.nspasteboard.source` on macOS, the
+        /// clipboard owner's app on X11 and Windows); `None` when no app did (see
+        /// [`Pasteboard::frontmost_app`]).
         source_app: Option<AppId>,
         /// Formatting next to text (always empty for images and files).
         rich: RichText,
     },
 }
 
-/// The error of a `Pasteboard` call that found the clipboard held by another app: worth trying
+/// The error of a [`Pasteboard`] call that found the clipboard held by another app: worth trying
 /// again shortly, unlike other failures.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PasteboardBusy;
@@ -489,13 +510,13 @@ impl std::fmt::Display for PasteboardBusy {
 
 impl std::error::Error for PasteboardBusy {}
 
-/// Whether `error` is, or was caused by, `PasteboardBusy`.
+/// Whether `error` is, or was caused by, [`PasteboardBusy`].
 pub fn is_pasteboard_busy(error: &anyhow::Error) -> bool {
     error.chain().any(|cause| cause.is::<PasteboardBusy>())
 }
 
-/// The error, or context, of a `Pasteboard::write` that failed before it changed the clipboard:
-/// a change seen meanwhile is another app's copy.
+/// The error, or context, of a [`Pasteboard::write`] that failed before it changed the clipboard: a
+/// change seen meanwhile is another app's copy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PasteboardUntouched;
 
@@ -507,13 +528,13 @@ impl std::fmt::Display for PasteboardUntouched {
 
 impl std::error::Error for PasteboardUntouched {}
 
-/// Whether `error`, of a `Pasteboard::write`, says the clipboard was not changed:
-/// `PasteboardUntouched`, or `PasteboardBusy` (the clipboard was never got).
+/// Whether `error`, of a [`Pasteboard::write`], says the clipboard was not changed:
+/// [`PasteboardUntouched`], or [`PasteboardBusy`] (the clipboard was never got).
 pub fn is_pasteboard_untouched(error: &anyhow::Error) -> bool {
     error.downcast_ref::<PasteboardUntouched>().is_some() || is_pasteboard_busy(error)
 }
 
-/// The error of `paste_into_frontmost` / `press_enter` when the app in front runs as
+/// The error of [`paste_into_frontmost`] / [`press_enter`] when the app in front runs as
 /// administrator and Toolcrab does not: Windows would drop the keys without a word, so none are
 /// sent. What was copied stays on the clipboard.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -527,7 +548,7 @@ impl std::fmt::Display for PasteIntoElevated {
 
 impl std::error::Error for PasteIntoElevated {}
 
-/// Whether `error` is, or was caused by, `PasteIntoElevated`.
+/// Whether `error` is, or was caused by, [`PasteIntoElevated`].
 pub fn is_paste_into_elevated(error: &anyhow::Error) -> bool {
     error.chain().any(|cause| cause.is::<PasteIntoElevated>())
 }
@@ -538,15 +559,15 @@ pub trait Pasteboard: Send {
     /// (for example when the pasteboard server restarts), so compare for inequality.
     fn change_count(&self) -> i64;
 
-    /// Another app's copy was seen that `change_count` does not count yet (X11 counts a copy
-    /// once its owner changes settle), or the watch is down and a copy could go uncounted;
+    /// Another app's copy was seen that [`Self::change_count`] does not count yet (X11 counts a
+    /// copy once its owner changes settle), or the watch is down and a copy could go uncounted;
     /// false where every copy counts at once (the default).
     fn change_pending(&self) -> bool {
         false
     }
 
-    /// The content changed since `count`, a `change_count` read earlier, or is changing now
-    /// (`change_pending`): nothing may be written over it.
+    /// The content changed since `count`, a [`Self::change_count`] read earlier, or is changing now
+    /// ([`Self::change_pending`]): nothing may be written over it.
     fn changed_since(&self, count: i64) -> bool {
         self.change_count() != count || self.change_pending()
     }
@@ -555,15 +576,15 @@ pub trait Pasteboard: Send {
     /// an image wins over text (a Finder copy also carries the file names as text).
     fn read(&self) -> Result<PasteboardRead>;
 
-    /// `read`, given up after about the time given where the system lets a read wait on
-    /// another app (X11); elsewhere `read` itself (the default).
+    /// [`Self::read`], given up after about the time given where the system lets a read wait on
+    /// another app (X11); elsewhere [`Self::read`] itself (the default).
     fn read_within(&self, _limit: Duration) -> Result<PasteboardRead> {
         self.read()
     }
 
-    /// Whether the pasteboard holds nothing at all: no type of any kind (X11: no owner),
-    /// unlike `PasteboardRead::Empty`, which also stands for content Toolcrab cannot read.
-    /// False when the system cannot tell (the default).
+    /// Whether the pasteboard holds nothing at all: no type of any kind (X11: no owner), unlike
+    /// [`PasteboardRead::Empty`], which also stands for content Toolcrab cannot read. False when
+    /// the system cannot tell (the default).
     fn is_empty(&self) -> bool {
         false
     }
@@ -574,17 +595,17 @@ pub trait Pasteboard: Send {
         None
     }
 
-    /// Replaces the pasteboard content: text as plain text (plus the flavours of `rich`), an
-    /// image as PNG, files as file URLs (`rich` is ignored for both). `concealed` adds the
-    /// `org.nspasteboard.ConcealedType` marker, so other clipboard managers skip the content.
-    /// Bumps the change count like any copy: by exactly one on macOS and X11, by several on
-    /// Windows (as many as the formats written and the ones the system adds). A failure that
-    /// changed nothing says so (`is_pasteboard_untouched`).
+    /// Replaces the pasteboard content: text as plain text (plus the flavours of `rich`), an image
+    /// as PNG, files as file URLs (`rich` is ignored for both). `concealed` adds the
+    /// `org.nspasteboard.ConcealedType` marker, so other clipboard managers skip the content. Bumps
+    /// the change count like any copy: by exactly one on macOS and X11, by several on Windows (as
+    /// many as the formats written and the ones the system adds). A failure that changed nothing
+    /// says so ([`is_pasteboard_untouched`]).
     fn write(&self, content: &PasteboardContent, rich: &RichText, concealed: bool) -> Result<()>;
 
-    /// `write`, then the change count it left: a later copy moves the count off it. Read right
-    /// after `write` returns (the default), so a copy counted in between is taken for part of
-    /// the write; macOS gives the count of its own clear, which no later copy can share.
+    /// [`Self::write`], then the change count it left: a later copy moves the count off it. Read
+    /// right after [`Self::write`] returns (the default), so a copy counted in between is taken for
+    /// part of the write; macOS gives the count of its own clear, which no later copy can share.
     fn write_counted(
         &self,
         content: &PasteboardContent,
@@ -595,7 +616,7 @@ pub trait Pasteboard: Send {
         Ok(self.change_count())
     }
 
-    /// `write` of `text` as plain text, with no formatting.
+    /// [`Self::write`] of `text` as plain text, with no formatting.
     fn write_text(&self, text: &str, concealed: bool) -> Result<()> {
         self.write(
             &PasteboardContent::Text(text.to_string()),
@@ -604,14 +625,14 @@ pub trait Pasteboard: Send {
         )
     }
 
-    /// Empties the pasteboard, so it reads as `PasteboardRead::Empty` and nothing pastes. Bumps
+    /// Empties the pasteboard, so it reads as [`PasteboardRead::Empty`] and nothing pastes. Bumps
     /// the change count like a write. Fails where unsupported (the default).
     fn clear(&self) -> Result<()> {
         anyhow::bail!("this pasteboard cannot be cleared")
     }
 
-    /// Writes `content` back, concealed, as what the user had on the pasteboard before
-    /// Toolcrab's own momentary copy; `put_back_content` tells it while it is still there.
+    /// Writes `content` back, concealed, as what the user had on the pasteboard before Toolcrab's
+    /// own momentary copy; [`Self::put_back_content`] tells it while it is still there.
     fn put_back(&self, content: &PasteboardContent, rich: &RichText) -> Result<()> {
         self.write(content, rich, true)?;
         *lock_put_back() = Some(PutBack {
@@ -623,8 +644,8 @@ pub trait Pasteboard: Send {
         Ok(())
     }
 
-    /// Unless the pasteboard changed since `count` (`changed_since`): writes `earlier` back as
-    /// `put_back` does, or empties it when `None`; whether it did.
+    /// Unless the pasteboard changed since `count` ([`Self::changed_since`]): writes `earlier` back
+    /// as [`Self::put_back`] does, or empties it when `None`; whether it did.
     fn restore(
         &self,
         earlier: Option<(&PasteboardContent, &RichText)>,
@@ -640,8 +661,8 @@ pub trait Pasteboard: Send {
         Ok(true)
     }
 
-    /// What `put_back` wrote last, while the change count is still `count` (the one right after
-    /// it), with its formatting; `None` for any other concealed content, such as a password
+    /// What [`Self::put_back`] wrote last, while the change count is still `count` (the one right
+    /// after it), with its formatting; `None` for any other concealed content, such as a password
     /// manager's.
     fn put_back_content(&self, count: i64) -> Option<(PasteboardContent, RichText)> {
         lock_put_back()
@@ -651,14 +672,14 @@ pub trait Pasteboard: Send {
     }
 
     /// Records that Toolcrab's concealed copy at change count `count` stands for `earlier`, what
-    /// the pasteboard held before it (`keeper::copy_keeping`); one record, the newest. Apart
-    /// from `put_back_content`, which never answers for it.
+    /// the pasteboard held before it ([`keeper::copy_keeping`]); one record, the newest. Apart from
+    /// [`Self::put_back_content`], which never answers for it.
     fn keep_earlier(&self, count: i64, earlier: &keeper::Earlier) {
         *lock_kept() = Some((count, earlier.clone()));
     }
 
-    /// What `keep_earlier` recorded, while the change count is still `count`; `None` for any
-    /// other concealed content.
+    /// What [`Self::keep_earlier`] recorded, while the change count is still `count`; `None` for
+    /// any other concealed content.
     fn kept_earlier(&self, count: i64) -> Option<keeper::Earlier> {
         lock_kept()
             .as_ref()
@@ -666,8 +687,9 @@ pub trait Pasteboard: Send {
             .map(|(_, earlier)| earlier.clone())
     }
 
-    /// Writes what `put_back` wrote back as a plain copy while it is still on the pasteboard,
-    /// for when this process ends: no later run tells it from another app's concealed copy.
+    /// Writes what [`Self::put_back`] wrote back as a plain copy while it is still on the
+    /// pasteboard, for when this process ends: no later run tells it from another app's concealed
+    /// copy.
     fn release_put_back(&self) -> Result<()> {
         let count = self.change_count();
         let exact = lock_put_back()
@@ -691,16 +713,16 @@ pub trait Pasteboard: Send {
         Ok(None)
     }
 
-    /// Replaces the content with `snapshot` exactly, plus the concealed marker when
-    /// `concealed`; bumps the change count like `write`. Fails where unsupported (the default).
+    /// Replaces the content with `snapshot` exactly, plus the concealed marker when `concealed`;
+    /// bumps the change count like [`Self::write`]. Fails where unsupported (the default).
     fn write_snapshot(&self, snapshot: &PasteboardSnapshot, concealed: bool) -> Result<()> {
         let _ = (snapshot, concealed);
         anyhow::bail!("this pasteboard cannot be written exactly")
     }
 
     /// Unless the pasteboard changed since `count`: writes `earlier` back exactly, concealed, as
-    /// `put_back` does (`put_back_content` then tells `readable`, what Toolcrab read of it), or
-    /// empties it when `earlier` holds no item; whether it did.
+    /// [`Self::put_back`] does ([`Self::put_back_content`] then tells `readable`, what Toolcrab
+    /// read of it), or empties it when `earlier` holds no item; whether it did.
     fn restore_snapshot(
         &self,
         earlier: &PasteboardSnapshot,
@@ -726,7 +748,7 @@ pub trait Pasteboard: Send {
 }
 
 /// Every item on a pasteboard with each of its types and their raw bytes
-/// (`Pasteboard::snapshot`).
+/// ([`Pasteboard::snapshot`]).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct PasteboardSnapshot {
     /// Per item, its types as the system names them, with their bytes.
@@ -744,17 +766,17 @@ impl PasteboardSnapshot {
     }
 }
 
-/// The last `Pasteboard::put_back` on the system clipboard: the change count right after it and
+/// The last [`Pasteboard::put_back`] on the system clipboard: the change count right after it and
 /// its content. Process-wide, as every system pasteboard handle shares the one clipboard.
 static PUT_BACK: std::sync::Mutex<Option<PutBack>> = std::sync::Mutex::new(None);
 
-/// What a `Pasteboard::put_back` or `restore_snapshot` wrote.
+/// What a [`Pasteboard::put_back`] or [`Pasteboard::restore_snapshot`] wrote.
 struct PutBack {
     /// The change count right after it.
     count: i64,
     content: PasteboardContent,
     rich: RichText,
-    /// Every type as it was, when written exactly (`restore_snapshot`).
+    /// Every type as it was, when written exactly ([`Pasteboard::restore_snapshot`]).
     exact: Option<PasteboardSnapshot>,
 }
 
@@ -764,8 +786,8 @@ fn lock_put_back() -> std::sync::MutexGuard<'static, Option<PutBack>> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-/// The last `Pasteboard::keep_earlier` on the system clipboard: the change count right after
-/// the kept copy and what it stands for. Process-wide, as `PUT_BACK`.
+/// The last [`Pasteboard::keep_earlier`] on the system clipboard: the change count right after the
+/// kept copy and what it stands for. Process-wide, as [`PUT_BACK`].
 static KEPT: std::sync::Mutex<Option<(i64, keeper::Earlier)>> = std::sync::Mutex::new(None);
 
 fn lock_kept() -> std::sync::MutexGuard<'static, Option<(i64, keeper::Earlier)>> {
@@ -791,11 +813,11 @@ pub fn system_pasteboard() -> Result<Box<dyn Pasteboard>> {
 /// A registered system-wide hotkey. Dropping it unregisters the hotkey.
 pub trait HotkeyRegistration {}
 
-/// Registers the app's hotkeys for the whole system, all at once. A desktop that lets the user
-/// pick the keys (the Linux portal) keeps the pick per id and forgets ids left out, so pass the
-/// full set at every start, `preferred: None` for an id without a key. `app_id` names the app's
-/// installed `<app_id>.desktop`, which such a desktop needs. `on_event` may run on any thread.
-/// Main thread only.
+/// Registers the app's hotkeys for the whole system, all at once. A desktop that lets the user pick
+/// the keys (the Linux portal) keeps the pick per id and forgets ids left out, so pass the full set
+/// at every start, [`HotkeyRequest::preferred`] `None` for an id without a key. `app_id` names the
+/// app's installed `<app_id>.desktop`, which such a desktop needs. `on_event` may run on any
+/// thread. Main thread only.
 pub fn register_hotkeys(
     app_id: &str,
     requests: Vec<HotkeyRequest>,
@@ -823,22 +845,21 @@ pub fn register_hotkeys(
     }
 }
 
-/// Whether `grab_escape` can take Escape here: on macOS and Windows. Not on Linux, where
+/// Whether [`grab_escape`] can take Escape here: on macOS and Windows. Not on Linux, where
 /// system-wide keys go through the desktop's portal, which asks the user for each one.
 pub fn escape_grab_offered() -> bool {
     cfg!(any(target_os = "macos", target_os = "windows"))
 }
 
-/// Whether a double tap of a modifier (`Key::Twice`) can be a hotkey here: on macOS and
-/// Windows. Not on Linux, whose desktop portal has no double taps.
+/// Whether a double tap of a modifier ([`Key::Twice`]) can be a hotkey here: on macOS and Windows.
+/// Not on Linux, whose desktop portal has no double taps.
 pub fn double_tap_offered() -> bool {
     cfg!(any(target_os = "macos", target_os = "windows"))
 }
 
-/// Takes a bare Escape from every app, the one in front too, until the registration is
-/// dropped; each press runs `on_press` (on the main thread on macOS, on the hotkey thread on
-/// Windows). Fails where `escape_grab_offered` is false and when another app holds the key.
-/// Main thread only.
+/// Takes a bare Escape from every app, the one in front too, until the registration is dropped;
+/// each press runs `on_press` (on the main thread on macOS, on the hotkey thread on Windows). Fails
+/// where [`escape_grab_offered`] is false and when another app holds the key. Main thread only.
 pub fn grab_escape(on_press: Box<dyn Fn() + Send>) -> Result<Box<dyn HotkeyRegistration>> {
     let escape = Hotkey {
         modifiers: Modifiers::default(),
@@ -932,8 +953,8 @@ impl Hotkeys for NoHotkeys {
     fn ask_again(&self) {}
 }
 
-/// The icon of the running app `pid` as PNG bytes, about `pixels` wide; `None` when the app
-/// is gone or has no icon. Cache it: it takes a few milliseconds.
+/// The icon of the running app `pid` as PNG bytes, about `pixels` wide; `None` when the app is gone
+/// or has no icon, and always on Windows. Cache it: it takes a few milliseconds.
 pub fn app_icon_png(pid: Pid, pixels: u32) -> Option<Vec<u8>> {
     #[cfg(target_os = "macos")]
     return macos::app_icon_png(pid, pixels);
@@ -966,7 +987,7 @@ pub fn best_size(sizes: &[i64], wanted: i64) -> Option<usize> {
     })
 }
 
-/// An installed app found by its `AppId`.
+/// An installed app found by its [`AppId`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InstalledApp {
     pub name: String,
@@ -994,9 +1015,9 @@ pub fn installed_app(app: &AppId, pixels: u32) -> Option<InstalledApp> {
     }
 }
 
-/// Every app the OS would list for the user, one entry per `AppId`, in no particular order.
-/// Offered where `app_list` is, `Unsupported` elsewhere. Reads many files: never call it on the
-/// UI thread.
+/// Every app the OS would list for the user, one entry per [`AppId`], in no particular order.
+/// Offered where [`Capabilities::app_list`] is, [`Unsupported`] elsewhere. Reads many files: never
+/// call it on the UI thread.
 pub fn installed_apps() -> Result<Vec<AppListing>> {
     #[cfg(target_os = "macos")]
     return Ok(app_list::tidy(macos::installed_apps()));
@@ -1011,11 +1032,11 @@ pub fn installed_apps() -> Result<Vec<AppListing>> {
     Err(Unsupported("listing the installed apps").into())
 }
 
-/// Starts `app`, or brings it to the front when it runs. An error when it is not installed or
-/// the system refused; a start that takes longer than 10 s (5 s on Linux) goes on and counts as
+/// Starts `app`, or brings it to the front when it runs. An error when it is not installed or the
+/// system refused; a start that takes longer than 10 s (5 s on Linux) goes on and counts as
 /// started. On Linux without `gio`, an app that fails right after its start counts as started.
-/// Offered where `app_list` is, `Unsupported` elsewhere. Blocks until the system answers: never
-/// call it on the UI thread.
+/// Offered where [`Capabilities::app_list`] is, [`Unsupported`] elsewhere. Blocks until the system
+/// answers: never call it on the UI thread.
 pub fn launch_app(app: &AppId) -> Result<()> {
     #[cfg(target_os = "macos")]
     return match app.as_bundle() {
@@ -1036,7 +1057,7 @@ pub fn launch_app(app: &AppId) -> Result<()> {
     }
 }
 
-/// The running apps with a Dock icon (a taskbar window on Windows) and an `AppId`, in no
+/// The running apps with a Dock icon (a taskbar window on Windows) and an [`AppId`], in no
 /// particular order.
 pub fn running_apps() -> Vec<AppInfo> {
     #[cfg(target_os = "macos")]
@@ -1052,7 +1073,8 @@ pub fn running_apps() -> Vec<AppInfo> {
     Vec::new()
 }
 
-/// Opens `url` with the system, for example a System Settings pane.
+/// Opens `url` with the system, for example a System Settings pane. On macOS it may wait up to two
+/// seconds for the system's answer; without one by then the URL counts as opened.
 pub fn open_url(url: &str) -> Result<()> {
     #[cfg(target_os = "macos")]
     return macos::open_url(url);
@@ -1070,9 +1092,9 @@ pub fn open_url(url: &str) -> Result<()> {
     }
 }
 
-/// Whether this app may send the keys of a paste and of the media keys: Accessibility in
-/// Privacy & Security on macOS; on Linux a restore token of the RemoteDesktop portal (`NotNeeded`
-/// where pasting is not offered). Cheap enough to call on every redraw.
+/// Whether this app may send the keys of a paste and of the media keys: Accessibility in Privacy &
+/// Security on macOS; on Linux a restore token of the RemoteDesktop portal
+/// ([`Permission::NotNeeded`] where pasting is not offered). Cheap enough to call on every redraw.
 pub fn accessibility() -> Permission {
     #[cfg(target_os = "macos")]
     return if macos::accessibility_granted() {
@@ -1088,23 +1110,24 @@ pub fn accessibility() -> Permission {
     Permission::NotNeeded
 }
 
-/// True unless the permission `accessibility` reads is missing.
+/// True unless the permission [`accessibility`] reads is missing.
 pub fn accessibility_granted() -> bool {
     !accessibility().is_missing()
 }
 
-/// Whether the media keys are synthetic key presses that need `accessibility` (macOS); elsewhere
-/// they need no permission or are not offered (`media_keys`).
+/// Whether the media keys are synthetic key presses that need [`accessibility`] (macOS); elsewhere
+/// they need no permission or are not offered ([`Capabilities::media_keys`]).
 pub fn media_keys_need_accessibility() -> bool {
     cfg!(target_os = "macos")
 }
 
-/// Asks the system for `accessibility`: on macOS its prompt, and the Accessibility pane while
-/// access is still not granted (`request_with`); on Linux the portal's dialog, shown from the
-/// paste thread, after which `prepare_paste`'s callback runs if it was granted. Call only on an
-/// explicit user action; never blocks. Returns whether access is granted now.
+/// Asks the system for [`accessibility`]: on macOS its prompt, and the Accessibility pane while
+/// access is still not granted; on Linux the portal's dialog, shown from the paste thread, after
+/// which [`prepare_paste`]'s callback runs if it was granted. Call only on an explicit user action;
+/// never blocks. Returns whether access is granted now.
+///
+/// Decision record: `docs/adr/0012-macos-asking-other-apps.md`.
 pub fn request_accessibility() -> bool {
-    // Whether the prompt showed cannot be read: macOS shows it once per app entry.
     #[cfg(target_os = "macos")]
     return request_with(
         ACCESSIBILITY_SETTINGS_URL,
@@ -1125,9 +1148,10 @@ pub fn request_accessibility() -> bool {
     false
 }
 
-/// The microphone permission a recording must have before it opens the microphone: `microphone`
-/// on macOS, where the system answers for itself; elsewhere `NotNeeded`, since Windows' privacy
-/// switches may not gate a desktop app and are read only to explain a stream that did not open.
+/// The microphone permission a recording must have before it opens the microphone: [`microphone`]
+/// on macOS, where the system answers for itself; elsewhere [`Permission::NotNeeded`], since
+/// Windows' privacy switches may not gate a desktop app and are read only to explain a stream that
+/// did not open.
 pub fn microphone_gate() -> Permission {
     #[cfg(target_os = "macos")]
     return microphone();
@@ -1137,8 +1161,8 @@ pub fn microphone_gate() -> Permission {
 }
 
 /// Shows the system's microphone prompt where it can (macOS, while not answered) and never a
-/// settings pane: for a start that did not come from a click on a permission control, such as
-/// the dictation hotkey. Returns whether access is granted now.
+/// settings pane: for a start that did not come from a click on a permission control. Returns
+/// whether access is granted now.
 pub fn prompt_microphone() -> bool {
     #[cfg(target_os = "macos")]
     return macos::request_microphone() == Answer::Granted;
@@ -1149,8 +1173,13 @@ pub fn prompt_microphone() -> bool {
 
 /// What the system did when a permission was asked for.
 #[cfg(any(target_os = "macos", target_os = "windows", test))]
-// Windows shows no prompt, so it never answers `Prompted`.
-#[cfg_attr(all(target_os = "windows", not(test)), allow(dead_code))]
+#[cfg_attr(
+    all(target_os = "windows", not(test)),
+    allow(
+        dead_code,
+        reason = "Windows shows no prompt, so it never answers `Prompted`"
+    )
+)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Answer {
     Granted,
@@ -1179,9 +1208,10 @@ fn request_with(
     answer == Answer::Granted
 }
 
-/// Whether this app may record from the microphone: Microphone in Privacy & Security on macOS;
-/// on Windows `Missing` only while a microphone switch in Privacy & security is off, else
-/// `NotNeeded` (Windows asks nothing). Linux asks nothing. Cheap enough to call on every redraw.
+/// Whether this app may record from the microphone: Microphone in Privacy & Security on macOS; on
+/// Windows [`Permission::Missing`] only while a microphone switch in Privacy & security is off,
+/// else [`Permission::NotNeeded`] (Windows asks nothing). Linux asks nothing. Cheap enough to call
+/// on every redraw.
 pub fn microphone() -> Permission {
     #[cfg(target_os = "macos")]
     return macos::microphone();
@@ -1193,11 +1223,11 @@ pub fn microphone() -> Permission {
     Permission::NotNeeded
 }
 
-/// Asks the system for the microphone (`request_with`): on macOS its prompt (once per process
-/// and only while the user has not answered), else the Microphone pane; on Windows the
-/// microphone privacy page while a switch is off. The answer to a prompt is read by a later
-/// `microphone`. Call only on an explicit user action; never blocks. Returns whether access is
-/// granted now; where `microphone` is not missing it opens nothing and returns true.
+/// Asks the system for the microphone: on macOS its prompt (once per process and only while the
+/// user has not answered), else the Microphone pane; on Windows the microphone privacy page while a
+/// switch is off. The answer to a prompt is read by a later [`microphone`]. Call only on an
+/// explicit user action; never blocks. Returns whether access is granted now; where [`microphone`]
+/// is not missing it opens nothing and returns true.
 pub fn request_microphone() -> bool {
     #[cfg(target_os = "macos")]
     return request_with(MICROPHONE_SETTINGS_URL, macos::request_microphone, open_url);
@@ -1234,9 +1264,9 @@ pub fn request_notifications(answer: NotificationAnswer) {
 }
 
 /// Whether this app may post system notifications: on macOS Notifications in System Settings as
-/// last read (each call starts a fresh read, since the system answers later), `NotNeeded` outside
-/// an app bundle and before the first answer. Elsewhere `NotNeeded`. Cheap enough for each
-/// redraw.
+/// last read (each call starts a fresh read, since the system answers later),
+/// [`Permission::NotNeeded`] outside an app bundle and before the first answer. Elsewhere
+/// [`Permission::NotNeeded`]. Cheap enough for each redraw.
 pub fn notifications() -> Permission {
     #[cfg(target_os = "macos")]
     return macos::notifications();
@@ -1245,8 +1275,8 @@ pub fn notifications() -> Permission {
     Permission::NotNeeded
 }
 
-/// `notifications`, waiting up to `timeout` for the system's first answer: for a one-shot
-/// command such as `toolcrab doctor`.
+/// [`notifications`], waiting up to `timeout` for the system's first answer: for a one-shot command
+/// such as `toolcrab doctor`.
 pub fn notifications_within(timeout: Duration) -> Permission {
     #[cfg(target_os = "macos")]
     return macos::notifications_within(timeout);
@@ -1258,8 +1288,8 @@ pub fn notifications_within(timeout: Duration) -> Permission {
     }
 }
 
-/// Asks for `notifications` from a button (`request_with`): the system's prompt while the user
-/// has not answered, else the Notifications pane. Returns whether they are allowed now.
+/// Asks for [`notifications`] from a button: the system's prompt while the user has not answered,
+/// else the Notifications pane. Returns whether they are allowed now.
 pub fn request_notification_permission() -> bool {
     #[cfg(target_os = "macos")]
     return request_with(
@@ -1317,11 +1347,12 @@ pub fn frontmost_app() -> Option<AppId> {
     None
 }
 
-/// Starts what pasting needs where it is offered and is not ready at once (the Linux paste
-/// thread, for the app `app_id`); `on_permission_change` then runs, on any thread, whenever
-/// `accessibility` changed without a redraw seeing it (a grant or a refusal at the portal).
-/// macOS reads its permission live and needs nothing. On Linux it also keeps `app_id` for the
-/// other portal calls (keep awake, the colour picker). Main thread, once at start.
+/// Keeps what pasting needs (on Linux the paste thread, for the app `app_id`, which starts at the
+/// first paste, Enter or permission request while pasting is offered); `on_permission_change` then
+/// runs, on any thread, whenever [`accessibility`] changed without a redraw seeing it (a grant or a
+/// refusal at the portal). macOS reads its permission live and needs nothing. On Linux it also
+/// keeps `app_id` for the other portal calls (keep awake, the colour picker). Main thread, once at
+/// start.
 pub fn prepare_paste(app_id: &str, on_permission_change: Box<dyn Fn() + Send>) {
     #[cfg(target_os = "linux")]
     linux::portal::remember_app_id(app_id);
@@ -1332,11 +1363,11 @@ pub fn prepare_paste(app_id: &str, on_permission_change: Box<dyn Fn() + Send>) {
     let _ = (app_id, on_permission_change);
 }
 
-/// The text caret of the focused app with the frame of its text element when the app gives
-/// one, in the global points of `displays`; `None` when the caret is unknown: no focused text,
-/// an app that does not tell (many draw their own caret), no Accessibility permission (macOS)
-/// or a rect that cannot be a caret (`caret_known`). Asks the focused app, which may answer
-/// slowly: not for the main thread. Offered where `caret_position` is.
+/// The text caret of the focused app with the frame of its text element when the app gives one, in
+/// the global points of [`displays`]; `None` when the caret is unknown: no focused text, an app
+/// that does not tell (many draw their own caret), no Accessibility permission (macOS) or a rect
+/// that cannot be a caret ([`caret_known`]). Asks the focused app, which may answer slowly: not for
+/// the main thread. Offered where [`Capabilities::caret_position`] is.
 pub fn caret() -> Option<Caret> {
     #[cfg(target_os = "macos")]
     let caret = macos::caret();
@@ -1351,11 +1382,11 @@ pub fn caret() -> Option<Caret> {
 }
 
 /// The rect of the front app's current text selection on screen, in the global points of
-/// `displays` that `caret` and `set_panel_frame` use, as the app reports it (all the selected
-/// lines): of the focused element, else of the element at `at` (where the selecting button went
-/// up, `SelectionEnd::at`) or one of its parents. `None` when none gives a finite rect with an
-/// area, without the Accessibility permission (macOS), where `selection_copy` is not usable
-/// (Windows), and always elsewhere. Asks the apps, which may answer slowly: not for the main
+/// [`displays`] that [`caret`] and [`set_panel_frame`] use, as the app reports it (all the selected
+/// lines): of the focused element, else of the element at `at` (where the selecting button went up,
+/// [`SelectionEnd::at`]) or one of its parents. `None` when none gives a finite rect with an area,
+/// without the Accessibility permission (macOS), where [`Capabilities::selection_copy`] is not
+/// usable (Windows), and always elsewhere. Asks the apps, which may answer slowly: not for the main
 /// thread.
 pub fn selection_bounds(at: Option<(f64, f64)>) -> Option<ScreenRect> {
     #[cfg(target_os = "macos")]
@@ -1373,15 +1404,15 @@ pub fn selection_bounds(at: Option<(f64, f64)>) -> Option<ScreenRect> {
     rect.filter(|rect: &ScreenRect| geometry::solid(*rect))
 }
 
-/// Whether `caret` needs `accessibility` (macOS); elsewhere it needs no permission or is
-/// not offered (`caret_position`).
+/// Whether [`caret`] needs [`accessibility`] (macOS); elsewhere it needs no permission or is not
+/// offered ([`Capabilities::caret_position`]).
 pub fn caret_needs_accessibility() -> bool {
     cfg!(target_os = "macos")
 }
 
-/// Tells `this_app_is_active` that this app's window `window` (an id unique among its open
-/// windows) gained the focus, or lost it or closed (`active` false). Read only on native
-/// Wayland, which does not tell which app's window is in front. Any thread.
+/// Tells [`this_app_is_active`] that this app's window `window` (an id unique among its open
+/// windows) gained the focus, or lost it or closed (`active` false). Read only on native Wayland,
+/// which does not tell which app's window is in front. Any thread.
 pub fn note_window_focus(window: u64, active: bool) {
     own_windows::note(window, active);
 }
@@ -1401,16 +1432,16 @@ pub fn this_app_is_active() -> bool {
     false
 }
 
-/// How long to wait after a Toolcrab surface gives up keyboard focus (or after the text is put
-/// on the pasteboard) before `paste_into_frontmost`: the window server needs a moment to give
-/// focus back to the active app, or the keys would reach no one.
+/// How long to wait after a Toolcrab surface gives up keyboard focus (or after the text is put on
+/// the pasteboard) before [`paste_into_frontmost`]: the window server needs a moment to give focus
+/// back to the active app, or the keys would reach no one.
 pub const PASTE_DELAY: Duration = Duration::from_millis(80);
 
 /// Sends the paste shortcut (⌘V, Ctrl+V) to the app that has keyboard focus. Needs
-/// `accessibility_granted()`; without it the keys are dropped (macOS) or not sent (Linux). On
-/// Linux it only queues the paste for the paste thread and returns; on Windows it first
-/// releases the modifiers still held, and sends nothing (`PasteIntoElevated`) to an app that runs
-/// as administrator. Any thread.
+/// [`accessibility_granted`]; without it the keys are dropped (macOS) or not sent (Linux). On Linux
+/// it only queues the paste for the paste thread and returns; on Windows it first releases the
+/// modifiers still held, and sends nothing ([`PasteIntoElevated`]) to an app that runs as
+/// administrator. Any thread.
 pub fn paste_into_frontmost() -> Result<()> {
     #[cfg(target_os = "macos")]
     return macos::paste_into_frontmost();
@@ -1425,12 +1456,12 @@ pub fn paste_into_frontmost() -> Result<()> {
     Err(Unsupported("pasting").into())
 }
 
-/// Told whether keys sent to the focused app went out (`paste_into_frontmost_then`).
+/// Told whether keys sent to the focused app went out ([`paste_into_frontmost_then`]).
 pub type KeysDone = Box<dyn FnOnce(Result<()>) + Send>;
 
-/// `paste_into_frontmost`, with `done` told whether the keys went out: before this returns
-/// where they are sent at once (macOS, Windows); on Linux by the paste thread once it tried
-/// them, or never should that thread stop. Any thread.
+/// [`paste_into_frontmost`], with `done` told whether the keys went out: before this returns where
+/// they are sent at once (macOS, Windows); on Linux by the paste thread once it tried them, or
+/// never should that thread stop. Any thread.
 pub fn paste_into_frontmost_then(done: KeysDone) {
     #[cfg(target_os = "linux")]
     linux::paste::paste_then(done);
@@ -1439,7 +1470,7 @@ pub fn paste_into_frontmost_then(done: KeysDone) {
     done(paste_into_frontmost());
 }
 
-/// `press_enter`, with `done` told as `paste_into_frontmost_then` tells it. Any thread.
+/// [`press_enter`], with `done` told as [`paste_into_frontmost_then`] tells it. Any thread.
 pub fn press_enter_then(done: KeysDone) {
     #[cfg(target_os = "linux")]
     linux::paste::enter_then(done);
@@ -1448,9 +1479,9 @@ pub fn press_enter_then(done: KeysDone) {
     done(press_enter());
 }
 
-/// Sends Enter alone (no modifier, those still held released first on Windows) to the app that
-/// has keyboard focus, as `paste_into_frontmost` sends the paste keys: the same permission, the
-/// same offer (`synthetic_paste`); on Linux queued for the paste thread. Any thread.
+/// Sends Enter alone (no modifier, those still held released first on Windows) to the app that has
+/// keyboard focus, as [`paste_into_frontmost`] sends the paste keys: the same permission, the same
+/// offer ([`Capabilities::synthetic_paste`]); on Linux queued for the paste thread. Any thread.
 pub fn press_enter() -> Result<()> {
     #[cfg(target_os = "macos")]
     return macos::press_enter();
@@ -1466,10 +1497,10 @@ pub fn press_enter() -> Result<()> {
 }
 
 /// Asks the system to bring `app` to the front: the app with its windows (macOS), its topmost
-/// window (Windows, X11). Granted while Toolcrab is the active app; it may land a moment later,
-/// so `frontmost_app` tells when it did. An error when `app` is not running or has no window,
-/// or the system refused at once. Offered where `app_activation` is; needs no permission. Not
-/// for the main thread on Linux (it connects to the X server).
+/// window (Windows, X11). Granted while Toolcrab is the active app; it may land a moment later, so
+/// [`frontmost_app`] tells when it did. An error when `app` is not running or has no window, or the
+/// system refused at once. Offered where [`Capabilities::app_activation`] is; needs no permission.
+/// Not for the main thread on Linux (it connects to the X server).
 pub fn activate_app(app: &AppId) -> Result<()> {
     #[cfg(target_os = "macos")]
     return match app.as_bundle() {
@@ -1490,9 +1521,10 @@ pub fn activate_app(app: &AppId) -> Result<()> {
     }
 }
 
-/// The system output mute of the default output device now; `None` when there is no device or
-/// it has no mute control. Talks to the audio server: not for the main thread.
-pub fn output_mute() -> Option<bool> {
+/// The system output mute of the default output device now; [`ControlState::Absent`] too where
+/// Toolcrab has no audio ([`Capabilities::per_app_volume`]). Talks to the audio server: not for
+/// the main thread.
+pub fn output_mute() -> ControlState<bool> {
     #[cfg(target_os = "macos")]
     return macos::current_mute(macos::MuteSide::Output);
 
@@ -1503,15 +1535,15 @@ pub fn output_mute() -> Option<bool> {
     return windows::audio::current_mute(AudioSide::Output);
 
     #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
-    None
+    ControlState::Absent
 }
 
 /// Whether the default output is a Bluetooth headset whose own microphone records
-/// (`one_bluetooth_headset`), so it plays in its call mode. `input`: the recording's device as
-/// its unique id (macOS: cpal's device id is the Core Audio UID); `None`: the default input.
-/// Linux reads the default source and sink by name and ignores `input` (cpal's ALSA ids are
-/// no sound server names); Windows is always `false`. `false` too when nothing can be read.
-/// Talks to the audio server: not for the main thread.
+/// ([`one_bluetooth_headset`]), so it plays in its call mode. `input`: the recording's device as
+/// its unique id (macOS: cpal's device id is the Core Audio UID); `None`: the default input. Linux
+/// reads the default source and sink by name and ignores `input` (cpal's ALSA ids are no sound
+/// server names); Windows is always `false`. `false` too when nothing can be read. Talks to the
+/// audio server: not for the main thread.
 pub fn headset_call_mode(input: Option<&str>) -> bool {
     #[cfg(target_os = "macos")]
     return macos::headset_call_mode(input);
@@ -1569,10 +1601,10 @@ pub fn displays() -> Vec<Display> {
     Vec::new()
 }
 
-/// Where the pointer is now, in the global points of `displays`, for a window to open on its
-/// display. `None` in a Wayland session, whose X server knows the pointer only over X windows,
-/// and on Windows, where GPUI opens no window on a display other than the primary one. Main
-/// thread only.
+/// Where the pointer is now, in the global points of [`displays`], for a window to open on its
+/// display. `None` in a Wayland session, whose X server knows the pointer only over X windows, and
+/// on Windows, where GPUI opens no window on a display other than the primary one. Main thread
+/// only.
 pub fn pointer_position() -> Option<(f64, f64)> {
     #[cfg(target_os = "macos")]
     return macos::pointer_position();
@@ -1589,11 +1621,11 @@ pub fn pointer_position() -> Option<(f64, f64)> {
 pub enum PanelWindow {
     /// A pop-up window, which the system keeps above others and focuses as it is created.
     PopUp,
-    /// An ordinary managed window, which `finish_panel` makes a panel.
+    /// An ordinary managed window, which [`finish_panel`] makes a panel.
     Managed,
 }
 
-/// The kind of window a panel is created as here (`PanelWindow`).
+/// The kind of window a panel is created as here ([`PanelWindow`]).
 pub fn panel_window() -> PanelWindow {
     #[cfg(target_os = "linux")]
     return linux::panel_window();
@@ -1620,10 +1652,10 @@ pub fn focus_loss_grace() -> std::time::Duration {
     std::time::Duration::ZERO
 }
 
-/// Finishes a panel window just created as `panel_window()` says: at `frame` (global points),
-/// without decorations, above other windows, out of the taskbar, with keyboard focus. On
-/// Windows it only makes the pop-up the foreground window. Does nothing where the pop-up
-/// window is all that is needed. Main thread only.
+/// Finishes a panel window just created as [`panel_window`] says: at `frame` (global points),
+/// without decorations, above other windows, out of the taskbar, with keyboard focus. On Windows it
+/// only makes the pop-up the foreground window. Does nothing where the pop-up window is all that is
+/// needed. Main thread only.
 pub fn finish_panel(
     window: &dyn raw_window_handle::HasWindowHandle,
     frame: ScreenRect,
@@ -1695,11 +1727,11 @@ pub fn display_needs() -> DisplayNeeds {
     DisplayNeeds::default()
 }
 
-/// An active watch of `display_needs`; dropping it stops it.
+/// An active watch of [`display_needs`]; dropping it stops it.
 pub trait DisplayNeedsWatch {}
 
-/// Calls `on_change` on the main thread when the system's display settings for accessibility
-/// may have changed; `Unsupported` off macOS. Main thread only.
+/// Calls `on_change` on the main thread when the system's display settings for accessibility may
+/// have changed; [`Unsupported`] off macOS. Main thread only.
 pub fn watch_display_needs(on_change: Box<dyn Fn() + Send>) -> Result<Box<dyn DisplayNeedsWatch>> {
     #[cfg(target_os = "macos")]
     return macos::watch_display_needs(on_change);
@@ -1750,8 +1782,8 @@ pub fn modifier_held(key: ModifierKey) -> bool {
     }
 }
 
-/// Whether `modifier_held` can tell `key` where the system reports the pointer everywhere
-/// (`GlobalPointer`): Windows never sees Fn, which the keyboard handles itself.
+/// Whether [`modifier_held`] can tell `key` where the system reports the pointer everywhere
+/// ([`Capability::GlobalPointer`]): Windows never sees Fn, which the keyboard handles itself.
 pub fn modifier_readable(key: ModifierKey) -> bool {
     cfg!(not(target_os = "windows")) || key != ModifierKey::Fn
 }
@@ -1762,9 +1794,9 @@ pub trait PointerWatch {}
 /// An active screen watch; dropping it stops it.
 pub trait ScreenWatch {
     /// Also calls `on_switch`, on the watch's thread, when the user switches to another window
-    /// (X11: the window manager rewrites `_NET_CLIENT_LIST_STACKING` or `_NET_ACTIVE_WINDOW`,
-    /// also for a restack with the same top window). For sessions without `GlobalPointer`,
-    /// whose clicks outside say nothing; `Unsupported` where the watch cannot tell.
+    /// (X11: the window manager rewrites `_NET_CLIENT_LIST_STACKING` or `_NET_ACTIVE_WINDOW`, also
+    /// for a restack with the same top window). For sessions without [`Capability::GlobalPointer`],
+    /// whose clicks outside say nothing; [`Unsupported`] where the watch cannot tell.
     fn watch_window_switches(&mut self, on_switch: Box<dyn Fn() + Send>) -> Result<()> {
         let _ = on_switch;
         Err(Unsupported("window switch watching").into())
@@ -1772,9 +1804,9 @@ pub trait ScreenWatch {
 }
 
 /// Calls `on_event` for pointer moves and presses anywhere on screen, in any app, without a
-/// permission: on the main thread (macOS) or on a polling thread (Windows). Main thread only.
-/// One `Down` when the first button goes down and one `Up` once none is held, also when the
-/// system kept the release from the watch (it then comes with the next move).
+/// permission: on the main thread (macOS) or on a polling thread (Windows). Main thread only. One
+/// [`PointerEvent::Down`] when the first button goes down and one [`PointerEvent::Up`] once none is
+/// held, also when the system kept the release from the watch (it then comes with the next move).
 pub fn watch_pointer(on_event: Box<dyn Fn(PointerEvent) + Send>) -> Result<Box<dyn PointerWatch>> {
     #[cfg(target_os = "macos")]
     return macos::watch_pointer(on_event);
@@ -1792,10 +1824,9 @@ pub fn watch_pointer(on_event: Box<dyn Fn(PointerEvent) + Send>) -> Result<Box<d
 /// An active app-activation watch; dropping it stops it.
 pub trait ActivationWatch {}
 
-/// Calls `on_activate` on the main thread each time an app other than Toolcrab becomes the
-/// active app, as the system announces it (macOS; Windows: a window of it comes to the front,
-/// the shell's passing Alt+Tab and Win+Tab windows aside); `Unsupported` elsewhere. Main thread
-/// only.
+/// Calls `on_activate` on the main thread each time an app other than Toolcrab becomes the active
+/// app, as the system announces it (macOS; Windows: a window of it comes to the front, the shell's
+/// passing Alt+Tab and Win+Tab windows aside); [`Unsupported`] elsewhere. Main thread only.
 pub fn watch_activations(on_activate: Box<dyn Fn() + Send>) -> Result<Box<dyn ActivationWatch>> {
     #[cfg(target_os = "macos")]
     return Ok(macos::watch_activations(on_activate));
@@ -1828,28 +1859,28 @@ impl Editability {
     }
 }
 
-/// The user finished a selection gesture in some app (`SelectionSource::watch`).
+/// The user finished a selection gesture in some app ([`SelectionSource::watch`]).
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct SelectionEnd {
     /// Where the mouse button went up, in global screen points (top-left origin, y down): a
     /// guess from the mouse, which may only re-read an older selection (a scrollbar drag).
-    /// `None`: the system itself told of a new selection (X11's PRIMARY), never an old one.
+    /// `None`: the system itself told of a new selection, never an old one.
     pub at: Option<(f64, f64)>,
     /// Where the button went down, in the same points; `None` where the mouse is not watched.
     pub from: Option<(f64, f64)>,
-    /// What the window under the press did during the gesture (`press_window`).
+    /// What the window under the press did during the gesture ([`select_gesture::press_window`]).
     pub window: PressWindow,
     /// What the button did to make the selection.
     pub kind: GestureKind,
 }
 
-/// What the left button did to end a selection gesture (`select_gesture::SelectGesture`).
+/// What the left button did to end a selection gesture ([`SelectGesture`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum GestureKind {
     /// Not told: the mouse is not watched, or the system told the selection itself.
     #[default]
     Unknown,
-    /// One press dragged at least `select_gesture::DRAG_MIN`, without Shift.
+    /// One press dragged at least [`DRAG_MIN`], without Shift.
     Drag,
     /// A double or triple click (dragged after or not) or a Shift-click: a newer click of the
     /// same chain may still follow.
@@ -1862,13 +1893,13 @@ pub enum GestureKind {
 /// The fewest characters (without the surrounding whitespace) a copied selection has.
 pub const MIN_CHARS: usize = 2;
 
-/// Whether `text` has fewer than `MIN_CHARS` characters without the surrounding whitespace.
+/// Whether `text` has fewer than [`MIN_CHARS`] characters without the surrounding whitespace.
 pub fn too_short(text: &str) -> bool {
     text.trim().chars().nth(MIN_CHARS - 1).is_none()
 }
 
 /// Where a selection gesture's press landed and whether a window moved under it
-/// (`select_gesture::press_window`).
+/// ([`select_gesture::press_window`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum PressWindow {
     /// The system tells no windows, or the press was in none.
@@ -1876,7 +1907,7 @@ pub enum PressWindow {
     Unknown,
     /// Below the title bar of the window it was in, which kept its frame.
     Content,
-    /// In the top `select_gesture::TITLE_BAR` points of the window it was in.
+    /// In the top [`select_gesture::TITLE_BAR`] points of the window it was in.
     TitleBar,
     /// A window at the press point (or just outside its edge) moved or changed size before the
     /// release: a window drag or resize, not a selection.
@@ -1895,18 +1926,19 @@ pub struct WindowFrame {
     pub full_screen: bool,
 }
 
-/// What a selection watch reports (`SelectionSource::watch`).
+/// What a selection watch reports ([`SelectionSource::watch`]).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum SelectionGesture {
     /// A selection gesture finished.
     Selected(SelectionEnd),
     /// A plain left click: a press and release with no drag and no Shift (the first click of a
-    /// double click included). Its end has both points, the `press_window` verdict and
-    /// `kind: Click`; it is due at the release. Where the system tells selections itself, never.
+    /// double click included). Its end has both points, the [`select_gesture::press_window`]
+    /// verdict and kind [`GestureKind::Click`]; it is due at the release. Where the system tells
+    /// selections itself, never.
     Click(SelectionEnd),
 }
 
-/// Text selected in another app (`SelectionSource::read`).
+/// Text selected in another app ([`SelectionSource::read`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SelectionRead {
     /// As the app gives it, untrimmed; never empty.
@@ -1920,10 +1952,10 @@ pub struct SelectionRead {
     pub blocks: Vec<TextBlock>,
 }
 
-/// One block of a selection's text (`SelectionRead::blocks`).
+/// One block of a selection's text ([`SelectionRead::blocks`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TextBlock {
-    /// Byte offset into `SelectionRead::text` where the block ends. Its text runs from the
+    /// Byte offset into [`SelectionRead::text`] where the block ends. Its text runs from the
     /// previous block's end (0 for the first) to here, the whitespace before the next block
     /// included.
     pub end: usize,
@@ -1946,17 +1978,17 @@ pub enum BlockKind {
     ListItem,
 }
 
-/// What `SelectionSource::read` found.
+/// What [`SelectionSource::read`] found.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Selected {
     /// The selected text, read.
     Text(SelectionRead),
-    /// No text could be read, yet the app in front offers its own Copy now (macOS: its menu
-    /// item with the key equivalent Command-C is enabled); `SelectionSource::press_copy`.
+    /// No text could be read, yet the app in front offers its own Copy now (macOS: its menu item
+    /// with the key equivalent Command-C is enabled); [`SelectionSource::press_copy`].
     CanCopy(CopyOffer),
 }
 
-/// What `SelectionSource::read_click` found.
+/// What [`SelectionSource::read_click`] found.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ClickRead {
     /// The click left the whole value of the text field it landed in selected; no blocks.
@@ -1969,18 +2001,18 @@ pub enum ClickRead {
     Nothing,
 }
 
-/// The app in front offers its own Copy (`Selected::CanCopy`).
+/// The app in front offers its own Copy ([`Selected::CanCopy`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CopyOffer {
     /// The app; `None` when unknown.
     pub app: Option<AppId>,
-    /// Its process: `press_copy` presses only while it is still in front.
+    /// Its process: [`SelectionSource::press_copy`] presses only while it is still in front.
     pub pid: Pid,
     /// The app's focused element.
     pub focus: CopyFocus,
 }
 
-/// The focused element of an app that offers its Copy (`CopyOffer::focus`).
+/// The focused element of an app that offers its Copy ([`CopyOffer::focus`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CopyFocus {
     /// The app tells no focused element of its own.
@@ -1999,14 +2031,14 @@ pub enum CopyFocus {
 /// An active selection watch; dropping it stops it.
 pub trait SelectionWatch {}
 
-/// Keeps other apps' selections readable (`SelectionSource::hold`); dropping it lets go.
+/// Keeps other apps' selections readable ([`SelectionSource::hold`]); dropping it lets go.
 pub trait SelectionHold {}
 
 impl SelectionHold for () {}
 
-/// Text selections in other apps, for copy on select: when the user finished one and what it
-/// holds. Never sends a key press; on macOS `press_copy` presses another app's own Copy menu
-/// item through Accessibility. Offered where `selection_copy` is.
+/// Text selections in other apps, for copy on select: when the user finished one and what it holds.
+/// Never sends a key press; on macOS [`SelectionSource::press_copy`] presses another app's own Copy
+/// menu item through Accessibility. Offered where [`Capabilities::selection_copy`] is.
 ///
 /// macOS changes other apps while a watch or a hold is alive in the process, once per process:
 /// an app gets an app-wide switch that builds its Accessibility tree when it comes to the front
@@ -2016,41 +2048,42 @@ impl SelectionHold for () {}
 /// (Electron). A switch that was already on is left alone; those it switched on are switched
 /// off when the last watch or hold stops.
 pub trait SelectionSource: Send + Sync {
-    /// Calls `on_gesture`, on a thread of the watch's own, after each finished selection gesture
-    /// (a drag, a double or triple click, a Shift-click: `SelectGesture`; X11: a new PRIMARY
-    /// selection) once the app had time to update it, and after each plain click. An end need
-    /// not have text behind it. Main thread only.
+    /// Calls `on_gesture`, on a thread of the watch's own, after each finished selection gesture (a
+    /// drag, a double or triple click, a Shift-click: [`SelectGesture`]; X11: a new PRIMARY
+    /// selection) once the app had time to update it, and after each plain click. An end need not
+    /// have text behind it. Main thread only.
     fn watch(
         &self,
         on_gesture: Box<dyn Fn(SelectionGesture) + Send>,
     ) -> Result<Box<dyn SelectionWatch>>;
 
-    /// Keeps selections readable by `read` while the hold lives, as a watch does, without
+    /// Keeps selections readable by [`Self::read`] while the hold lives, as a watch does, without
     /// watching any gesture (macOS: the tree switches above, apps coming to the front followed
     /// through the main run loop). Elsewhere nothing is needed (the default).
     fn hold(&self) -> Box<dyn SelectionHold> {
         Box::new(())
     }
 
-    /// The text selected now, looked up from `end` (the focused element, else the one at
-    /// `end.at` and its parents; macOS: its selected text, else the string of its selected
-    /// range or text markers; Windows: its text pattern's selection); else, on macOS only,
-    /// `CanCopy` when the app in front, where `end` lies, is not Toolcrab and has its own Copy
-    /// enabled, unless the gesture worked a control there (a scrollbar, a button, a row).
-    /// `Ok(None)` when nothing is selected or the text is in a password field (Windows: also
-    /// where an element does not tell whether it is one), which is never read nor copied; an
-    /// error without the permission it needs (macOS: `accessibility`). Asks the app, which may
-    /// hang: blocks up to about half a second, never on the main thread.
+    /// The text selected now, looked up from `end` (the focused element, else the one at `end.at`
+    /// and its parents; macOS: its selected text, else the string of its selected range or text
+    /// markers; Windows: its text pattern's selection); else, on macOS only, [`Selected::CanCopy`]
+    /// when the app in front, where `end` lies, is not Toolcrab and has its own Copy enabled,
+    /// unless the gesture worked a control there (a scrollbar, a button, a row). `Ok(None)` when
+    /// nothing is selected or the text is in a password field (Windows: also where an element does
+    /// not tell whether it is one), which is never read nor copied; an error without the permission
+    /// it needs (macOS: [`accessibility`]). On macOS `Ok(None)` also after a drag, with no text
+    /// cursor at its press, that left the selection as it was: the app told the same one at the
+    /// drag's first event and after the drag. Asks the app, which may hang: blocks up to about half
+    /// a second, never on the main thread.
     fn read(&self, end: SelectionEnd) -> Result<Option<Selected>>;
 
-    /// Whether the plain click `end` (both points known) left the whole value of the text field
-    /// it landed in selected: asks only the focused element, a text field whose frame holds the
-    /// press and the release, for its selected range, its length and then its selected text.
-    /// Never offers the app's Copy, never switches an app's Accessibility tree on, never retries
-    /// nor waits; a password field is never read (Windows compares the selection's ends with the
-    /// field's instead of counting). An error without the permission it needs (macOS:
-    /// `accessibility`). Asks the app, which may hang: blocks up to about half a second, never on
-    /// the main thread. Off macOS and Windows always `Nothing` (the default).
+    /// Whether the plain click `end` (both points known) left the whole value of the text field it
+    /// landed in selected: asks only the focused element, a text field whose frame holds the press
+    /// and the release. Never offers the app's Copy, never switches an app's Accessibility tree on,
+    /// never retries nor waits; a password field is never read. An error without the permission it
+    /// needs (macOS: [`accessibility`]). Asks the app, which may hang: blocks up to about half a
+    /// second, never on the main thread. Off macOS and Windows always [`ClickRead::Nothing`] (the
+    /// default).
     fn read_click(&self, end: SelectionEnd) -> Result<ClickRead> {
         let _ = end;
         Ok(ClickRead::Nothing)
@@ -2095,11 +2128,10 @@ pub trait SelectionSource: Send + Sync {
     }
 }
 
-/// At quit, after every selection watch and hold stopped: waits up to `within` for what they
-/// still undo in other apps (macOS: the Accessibility tree flags), so it is done before the
-/// process ends. Elsewhere nothing is left: UI Automation (Windows) changes nothing in the apps
-/// it reads. A stopped watch's gesture thread is not waited for: it ends by itself once its
-/// event channel closes, and it changes nothing in other apps.
+/// At quit, after every selection watch and hold stopped: waits up to `within` for what they still
+/// undo in other apps (macOS: the Accessibility tree flags), so it is done before the process ends.
+/// Elsewhere nothing is left: UI Automation (Windows) changes nothing in the apps it reads. A
+/// stopped watch's gesture thread is not waited for: it changes nothing in other apps.
 pub fn finish_selection_work(within: Duration) {
     #[cfg(target_os = "macos")]
     macos::finish_tree_work(within);
@@ -2107,15 +2139,10 @@ pub fn finish_selection_work(within: Duration) {
     let _ = within;
 }
 
-/// This system's selections; `Unsupported` where `selection_copy` is absent.
+/// This system's selections; [`Unsupported`] where [`Capabilities::selection_copy`] is absent.
 pub fn system_selection() -> Result<Box<dyn SelectionSource>> {
     #[cfg(target_os = "macos")]
     return Ok(Box::new(macos::MacSelection::default()));
-
-    #[cfg(target_os = "linux")]
-    if capabilities().selection_copy.usable() {
-        return Ok(Box::new(linux::primary::X11Selection));
-    }
 
     #[cfg(target_os = "windows")]
     if capabilities().selection_copy.usable() {
@@ -2126,14 +2153,14 @@ pub fn system_selection() -> Result<Box<dyn SelectionSource>> {
     Err(Unsupported("reading the selection in other apps").into())
 }
 
-/// Whether `SelectionSource::read` needs `accessibility` (macOS); elsewhere it needs no
+/// Whether [`SelectionSource::read`] needs [`accessibility`] (macOS); elsewhere it needs no
 /// permission or is not offered.
 pub fn selection_needs_accessibility() -> bool {
     cfg!(target_os = "macos")
 }
 
-/// Whether `SelectionRead::editability` can be other than `Unknown` (macOS, Windows); X11
-/// never tells.
+/// Whether [`SelectionRead::editability`] can be other than [`Editability::Unknown`] (macOS,
+/// Windows); elsewhere no selection is read.
 pub fn selection_tells_editability() -> bool {
     cfg!(any(target_os = "macos", target_os = "windows"))
 }
@@ -2362,8 +2389,8 @@ pub fn set_overlay_frame(
     }
 }
 
-/// Where a panel window's last picture stays while its frame changes and GPUI has not drawn the
-/// new size yet (`set_panel_frame`): the corner or edge its content is laid out from.
+/// Where a panel window's last picture stays while its frame changes and GPUI has not drawn the new
+/// size yet ([`set_panel_frame`]): the corner or edge its content is laid out from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Held {
     /// The middle of the bottom edge.
@@ -2373,13 +2400,13 @@ pub enum Held {
     TopLeft,
 }
 
-/// Places a small always-on-top window at `frame` (top-left coordinates) at the overlay's level
-/// and on every Space, which never activates the app and never becomes the key window by a
-/// click, so the keyboard stays with the app that had it. Unlike `set_overlay_frame` it does
-/// not make the window the island overlay. Available where `overlay_windows` is usable. On macOS
-/// the frame is applied on the next run-loop turn, and a window opened hidden is shown then;
-/// until GPUI draws the new size, the last frame stays unscaled at the place `held` names, so
-/// content laid out from that place keeps it. Elsewhere `held` is ignored. Main thread only.
+/// Places a small always-on-top window at `frame` (top-left coordinates) at the overlay's level and
+/// on every Space, which never activates the app and never becomes the key window by a click, so
+/// the keyboard stays with the app that had it. Unlike [`set_overlay_frame`] it does not make the
+/// window the island overlay. Available where [`Capabilities::overlay_windows`] is usable. On macOS
+/// the frame is applied on the next run-loop turn, and a window opened hidden is shown then; until
+/// GPUI draws the new size, the last frame stays unscaled at the place `held` names, so content
+/// laid out from that place keeps it. Elsewhere `held` is ignored. Main thread only.
 pub fn set_panel_frame(
     window: &dyn raw_window_handle::HasWindowHandle,
     frame: ScreenRect,
@@ -2404,9 +2431,9 @@ pub fn set_panel_frame(
     }
 }
 
-/// Places a window like `set_panel_frame`, one level above the other overlay windows on macOS,
-/// so it shows in front of them whichever was placed last (a tooltip of a panel). Elsewhere the
-/// same as `set_panel_frame`. Main thread only.
+/// Places a window like [`set_panel_frame`], one level above the other overlay windows on macOS, so
+/// it shows in front of them whichever was placed last (a tooltip of a panel). Elsewhere the same
+/// as [`set_panel_frame`]. Main thread only.
 pub fn set_tip_frame(
     window: &dyn raw_window_handle::HasWindowHandle,
     frame: ScreenRect,
@@ -2431,7 +2458,7 @@ pub fn set_tip_frame(
     }
 }
 
-/// The part of a window its system blur shows in (`set_blur_mask`).
+/// The part of a window its system blur shows in ([`set_blur_mask`]).
 #[derive(Debug, Clone, PartialEq)]
 pub enum BlurMask {
     /// No blur anywhere.
@@ -2462,10 +2489,9 @@ pub enum BlurStep {
     },
 }
 
-/// Cuts the blur under a window with a blurred background to `mask`; a window without one stays
-/// as it is. With `changed` false only a blur without a mask, or with one drawn for another
-/// window size, gets it. Main thread only;
-/// `Unsupported` off macOS.
+/// Cuts the blur under a window with a blurred background to `mask`; a window without one stays as
+/// it is. With `changed` false only a blur without a mask, or with one drawn for another window
+/// size, gets it. Main thread only; [`Unsupported`] off macOS.
 pub fn set_blur_mask(
     window: &dyn raw_window_handle::HasWindowHandle,
     mask: &BlurMask,
@@ -2492,7 +2518,7 @@ pub struct GlassPane {
     pub radius: f64,
 }
 
-/// Whether this system has a glass material for `set_glass` (macOS 26 and later).
+/// Whether this system has a glass material for [`set_glass`] (macOS 26 and later).
 pub fn glass_available() -> bool {
     #[cfg(target_os = "macos")]
     return macos::glass_available();
@@ -2501,9 +2527,9 @@ pub fn glass_available() -> bool {
     false
 }
 
-/// Puts `panes` of the system's glass, for a dark theme or a light one, under the window's
-/// content and removes those of an earlier call. The window needs a transparent background. Main thread only; `Unsupported`
-/// where `glass_available` is false.
+/// Puts `panes` of the system's glass, for a dark theme or a light one, under the window's content
+/// and removes those of an earlier call. The window needs a transparent background. Main thread
+/// only; [`Unsupported`] where [`glass_available`] is false.
 pub fn set_glass(
     window: &dyn raw_window_handle::HasWindowHandle,
     panes: &[GlassPane],
@@ -2562,7 +2588,7 @@ pub fn set_input_zone(
 }
 
 /// Gives an overlay window keyboard focus without activating the app (Windows: makes it the
-/// foreground window, and `unfocus_overlay` gives the foreground back). `Unsupported` where an
+/// foreground window, and [`unfocus_overlay`] gives the foreground back). [`Unsupported`] where an
 /// overlay window gets no keyboard (an X11 override-redirect window).
 pub fn focus_overlay(window: &dyn raw_window_handle::HasWindowHandle) -> Result<()> {
     #[cfg(target_os = "macos")]
@@ -2578,8 +2604,8 @@ pub fn focus_overlay(window: &dyn raw_window_handle::HasWindowHandle) -> Result<
     }
 }
 
-/// Gives keyboard focus back from an overlay window to the app the user works in;
-/// `Unsupported` where `focus_overlay` is.
+/// Gives keyboard focus back from an overlay window to the app the user works in; [`Unsupported`]
+/// where [`focus_overlay`] is.
 pub fn unfocus_overlay(window: &dyn raw_window_handle::HasWindowHandle) -> Result<()> {
     #[cfg(target_os = "macos")]
     return macos::unfocus_overlay(window);
@@ -2617,10 +2643,10 @@ pub fn file_thumbnail(
     }
 }
 
-/// The steps of `file_thumbnail` around a backend's two renderers: fails when `exists` says
-/// `path` is missing (calling neither), else `preview` and, when that fails, `type_icon`, each
-/// with the wanted size in pixels (the larger side × `scale`, rounded). A failed `type_icon`'s
-/// error is the one returned.
+/// The steps of [`file_thumbnail`] around a backend's two renderers: fails when `exists` says
+/// `path` is missing (calling neither), else `preview` and, when that fails, `type_icon`, each with
+/// the wanted size in pixels (the larger side × `scale`, rounded). A failed `type_icon`'s error is
+/// the one returned.
 pub fn thumbnail_with(
     path: &std::path::Path,
     width: f64,
@@ -2652,7 +2678,7 @@ pub enum MemoryPressure {
     Critical,
 }
 
-/// One reading of the machine's load (see `system_sample`).
+/// One reading of the machine's load (see [`system_sample`]).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct SystemSample {
     pub cpu: CpuTicks,
@@ -2665,7 +2691,7 @@ pub struct SystemSample {
     /// Swap bytes (used, total).
     pub swap: Option<(u64, u64)>,
     /// The GPU's utilisation in percent, when the GPU reports it; always `None` where the
-    /// `gpu_sample` capability is absent.
+    /// [`Capabilities::gpu_sample`] capability is absent.
     pub gpu_percent: Option<f64>,
 }
 
@@ -2701,7 +2727,7 @@ pub struct MachineFacts {
     pub boot_time: Option<std::time::SystemTime>,
 }
 
-/// Reads the `MachineFacts`; a few sysctl calls, well under a millisecond.
+/// Reads the [`MachineFacts`] from the OS, anew on each call.
 pub fn machine_facts() -> MachineFacts {
     #[cfg(target_os = "macos")]
     return macos::machine_facts();
@@ -2761,7 +2787,7 @@ pub fn user_full_name() -> Option<String> {
     None
 }
 
-/// The user's short (login) name, `None` when unknown. Personal data, as `user_full_name`.
+/// The user's short (login) name, `None` when unknown. Personal data, as [`user_full_name`].
 pub fn user_name() -> Option<String> {
     #[cfg(target_os = "macos")]
     return macos::user_name();
@@ -2776,6 +2802,10 @@ pub fn user_name() -> Option<String> {
 /// The user's preferred languages as BCP 47 tags (`uk-UA`, `es-419`), most preferred first;
 /// empty when the OS gives none. Read at each call.
 pub fn preferred_languages() -> Vec<String> {
+    #[cfg(target_os = "windows")]
+    return windows::joined_languages(sys_locale::get_locales(), windows::profile_languages());
+
+    #[cfg(not(target_os = "windows"))]
     sys_locale::get_locales().collect()
 }
 
@@ -2808,10 +2838,10 @@ impl std::fmt::Display for MediaKeyError {
 
 impl std::error::Error for MediaKeyError {}
 
-/// Sends `key` (down, then up) as the system media key: macOS hands it to whatever it treats
-/// as the current player (needs Accessibility; never prompts); on Linux it is the MPRIS call of
-/// the player `linux::media::choose` picks; on Windows the current media session's call, else
-/// the key itself. Linux and Windows answer within `media::BUDGET`.
+/// Sends `key` (down, then up) as the system media key: macOS hands it to whatever it treats as the
+/// current player (needs Accessibility; never prompts); on Linux it is the MPRIS call of the player
+/// [`linux::media::choose`] picks; on Windows the current media session's call, else the key
+/// itself. Linux and Windows answer within [`media::BUDGET`].
 pub fn send_media_key(key: MediaKey) -> std::result::Result<(), MediaKeyError> {
     #[cfg(target_os = "macos")]
     return macos::send_media_key(key);
@@ -2833,23 +2863,23 @@ pub fn send_media_key(key: MediaKey) -> std::result::Result<(), MediaKeyError> {
 
 pub use linux::media::Status as PlaybackStatus;
 
-/// A media player that takes commands, as the per-app play button sees it.
+/// A media player that takes commands.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MediaPlayer {
-    /// Its own address, for `command_player` (on Linux the MPRIS bus name, on Windows the
-    /// media session's AppUserModelID).
+    /// Its own address, for [`command_player`] (on Linux the MPRIS bus name, on Windows the media
+    /// session's AppUserModelID).
     pub id: String,
     /// The process that runs it, when the system says (never on Windows).
     pub pid: Option<Pid>,
     /// The desktop-file id it names, without `.desktop`; on Windows the app part of its
-    /// AppUserModelID (`windows::media_names::player_name`).
+    /// AppUserModelID ([`crate::windows::media_names::player_name`]).
     pub desktop_entry: Option<String>,
     /// Its own name for itself ("VLC media player"; on Windows the app's display name).
     pub identity: Option<String>,
     pub status: PlaybackStatus,
 }
 
-/// What `command_player` asks one player to do.
+/// What [`command_player`] asks one player to do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PlayerCommand {
     Play,
@@ -2857,8 +2887,8 @@ pub enum PlayerCommand {
     PlayPause,
 }
 
-/// Every media player that takes commands (`Capability::PerAppPlayback`); on Linux the MPRIS
-/// players on the session bus, on Windows the media sessions, read within `media::LIST_BUDGET`.
+/// Every media player that takes commands ([`Capability::PerAppPlayback`]); on Linux the MPRIS
+/// players on the session bus, on Windows the media sessions, read within [`media::LIST_BUDGET`].
 /// Not on the main thread.
 pub fn media_players() -> std::result::Result<Vec<MediaPlayer>, MediaKeyError> {
     #[cfg(target_os = "linux")]
@@ -2873,7 +2903,7 @@ pub fn media_players() -> std::result::Result<Vec<MediaPlayer>, MediaKeyError> {
     ))
 }
 
-/// Sends `command` to the player `id` (a `MediaPlayer::id`) only. Not on the main thread.
+/// Sends `command` to the player `id` (a [`MediaPlayer::id`]) only. Not on the main thread.
 pub fn command_player(id: &str, command: PlayerCommand) -> std::result::Result<(), MediaKeyError> {
     #[cfg(target_os = "linux")]
     return linux::media::command_player(id, command);
@@ -2915,7 +2945,7 @@ pub trait Sounder: Send + Sync {
     fn play(&self);
 }
 
-/// Plays the system sound it names (`play_system_sound`); logs when that cannot.
+/// Plays the system sound it names ([`play_system_sound`]); logs when that cannot.
 pub struct SystemSounder(pub &'static str);
 
 impl Sounder for SystemSounder {
@@ -2929,27 +2959,63 @@ impl Sounder for SystemSounder {
 /// What the colour loupe gives: the picked colour as sRGB components from 0 to 1, `None` when
 /// the user cancelled (Esc or the desktop's dialog), or why the picker failed after it started
 /// (a portal that refused or broke, a hook that could not be set).
-pub type OnColorPicked = Box<dyn FnOnce(Result<Option<[f64; 3]>, String>) + Send>;
+pub type OnColorPicked =
+    Box<dyn FnOnce(std::result::Result<Option<[f64; 3]>, ColorPickFailure>) + Send>;
 
-/// A picker thread's run as `OnColorPicked` takes it: an error or a panic becomes the reason,
-/// which is also logged.
-#[cfg(any(target_os = "linux", target_os = "windows", test))]
-fn pick_outcome(
-    run: std::thread::Result<Result<Option<[f64; 3]>>>,
-) -> std::result::Result<Option<[f64; 3]>, String> {
-    let outcome = match run {
-        Ok(Ok(colour)) => Ok(colour),
-        Ok(Err(error)) => Err(format!("{error:#}")),
-        Err(panic) => Err(panic_text(panic.as_ref())),
-    };
-    if let Err(reason) = &outcome {
-        log::error!("the colour picker failed: {reason}");
-    }
-    outcome
+/// Why the desktop gave no colour, where a person can be told more than "it failed". Carried
+/// inside `anyhow::Error`, so callers can `downcast_ref` it.
+///
+/// Decision record: `docs/adr/0140-failures-say-why-in-the-apps-language.md`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ColorPickProblem {
+    /// The desktop offers no colour picker, or one too old.
+    NoPicker,
+    /// The desktop answered without a colour, and not because the user cancelled.
+    Refused,
 }
 
-/// What a panic said, for the log.
-#[cfg(any(target_os = "linux", target_os = "windows", test))]
+impl std::fmt::Display for ColorPickProblem {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::NoPicker => "the desktop has no colour picker",
+            Self::Refused => "the desktop refused the colour pick",
+        })
+    }
+}
+
+impl std::error::Error for ColorPickProblem {}
+
+/// Why a colour pick that started gave no colour.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ColorPickFailure {
+    /// `None`: anything else.
+    pub problem: Option<ColorPickProblem>,
+    /// The raw detail for the log and for agents, in English; never for the screen.
+    pub detail: String,
+}
+
+/// A picker's run as [`OnColorPicked`] takes it: an error or a panic becomes the failure, whose
+/// detail is also logged.
+#[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows", test))]
+fn pick_outcome(
+    run: std::thread::Result<Result<Option<[f64; 3]>>>,
+) -> std::result::Result<Option<[f64; 3]>, ColorPickFailure> {
+    let failure = match run {
+        Ok(Ok(colour)) => return Ok(colour),
+        Ok(Err(error)) => ColorPickFailure {
+            problem: error.downcast_ref().copied(),
+            detail: format!("{error:#}"),
+        },
+        Err(panic) => ColorPickFailure {
+            problem: None,
+            detail: panic_text(panic.as_ref()),
+        },
+    };
+    log::warn!("the colour picker failed: {}", failure.detail);
+    Err(failure)
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows", test))]
 fn panic_text(panic: &(dyn std::any::Any + Send)) -> String {
     panic
         .downcast_ref::<&str>()
@@ -3002,8 +3068,8 @@ pub fn open_file(path: &std::path::Path) -> Result<()> {
     }
 }
 
-/// Opens `folder` in the file manager; where `REVEALS_FILES` is false, the way to show a file
-/// is to open its folder.
+/// Opens `folder` in the file manager; where [`REVEALS_FILES`] is false, the way to show a file is
+/// to open its folder.
 pub fn open_folder(folder: &std::path::Path) -> Result<()> {
     #[cfg(target_os = "macos")]
     return macos::start_open(folder);
@@ -3011,7 +3077,6 @@ pub fn open_folder(folder: &std::path::Path) -> Result<()> {
     #[cfg(target_os = "linux")]
     return linux::start_open(folder);
 
-    // The shell's "open" of a folder is Explorer on it.
     #[cfg(target_os = "windows")]
     return windows::files::open(folder);
 
@@ -3040,10 +3105,10 @@ pub fn reveal_files(paths: &[PathBuf]) -> Result<()> {
     }
 }
 
-/// The microphone mute of the default input device now; `None` when there is no input device
-/// or it has no mute control. Reads a device property only (no audio input starts, so no
-/// microphone permission). Not for the main thread.
-pub fn input_mute() -> Option<bool> {
+/// The microphone mute of the default input device now; [`ControlState::Absent`] too where
+/// Toolcrab has no audio ([`Capabilities::per_app_volume`]). Reads a device property only (no
+/// audio input starts, so no microphone permission). Not for the main thread.
+pub fn input_mute() -> ControlState<bool> {
     #[cfg(target_os = "macos")]
     return macos::current_mute(macos::MuteSide::Input);
 
@@ -3054,7 +3119,7 @@ pub fn input_mute() -> Option<bool> {
     return windows::audio::current_mute(AudioSide::Input);
 
     #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
-    None
+    ControlState::Absent
 }
 
 /// A place in the system's settings the app may send the user to.
@@ -3088,7 +3153,6 @@ const ACCESSIBILITY_SETTINGS_URL: &str =
 const NOTIFICATIONS_SETTINGS_URL: &str =
     "x-apple.systempreferences:com.apple.Notifications-Settings.extension";
 
-/// Opens `setting` in the system's settings.
 pub fn open_system_settings(setting: SystemSetting) -> Result<()> {
     #[cfg(target_os = "macos")]
     return match setting {
@@ -3110,8 +3174,8 @@ pub fn open_system_settings(setting: SystemSetting) -> Result<()> {
     }
 }
 
-/// Keeps the machine awake while the guard lives (`AwakeGuard::end` or the guard's process
-/// ending lets it sleep again).
+/// Keeps the machine awake while the guard lives ([`AwakeGuard::end`] or the guard's process ending
+/// lets it sleep again).
 pub trait AwakeGuard: Send {
     /// True once the guard ended by itself (on macOS: its `caffeinate` exited).
     fn has_ended(&mut self) -> bool;
@@ -3119,25 +3183,42 @@ pub trait AwakeGuard: Send {
     fn end(&mut self);
 }
 
-/// Starts keeping the display and the system awake, until the guard ends or this app ends
-/// (also after a crash). On macOS a `caffeinate -di -w <pid>` child; on Linux an inhibition
-/// held on its own session bus connection; on Windows a power request (never in a test build).
+/// The desktop was asked to keep the machine awake and answered with an error. Carried inside
+/// `anyhow::Error`, so callers can `downcast_ref` it.
+///
+/// Decision record: `docs/adr/0140-failures-say-why-in-the-apps-language.md`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct KeepAwakeRefused;
+
+impl std::fmt::Display for KeepAwakeRefused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the desktop refused to keep the machine awake")
+    }
+}
+
+impl std::error::Error for KeepAwakeRefused {}
+
+/// Starts keeping the display and the system awake, until the guard ends or this app ends (also
+/// after a crash). The error is also logged: [`Unsupported`] where the session offers no way (and
+/// in a Windows test build), [`KeepAwakeRefused`], or the system's own error.
 pub fn keep_awake() -> Result<Box<dyn AwakeGuard>> {
     #[cfg(target_os = "macos")]
-    return macos::keep_awake();
+    let started = macos::keep_awake();
 
     #[cfg(target_os = "linux")]
-    return linux::keep_awake();
+    let started = linux::keep_awake();
 
     #[cfg(target_os = "windows")]
-    return windows::awake::keep_awake();
+    let started = windows::awake::keep_awake();
 
     #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
-    Err(Unsupported("keeping the machine awake").into())
+    let started: Result<Box<dyn AwakeGuard>> = Err(Unsupported("keeping the machine awake").into());
+
+    started.inspect_err(|error| log::warn!("keep awake did not start: {error:#}"))
 }
 
 /// Opens the system's terminal app (in the home folder on Linux); offered where
-/// `Capabilities::terminal` is.
+/// [`Capabilities::terminal`] is.
 pub fn open_terminal() -> Result<()> {
     #[cfg(target_os = "macos")]
     return macos::start_open(std::path::Path::new(
@@ -3170,10 +3251,10 @@ pub fn drop_console_handles() {
 }
 
 /// The OS's entry that starts the app at login, against the command `wanted`: a LaunchAgent on
-/// macOS, an XDG autostart entry on Linux, a `Run` value on Windows. `Unsupported` where
-/// `Capabilities::launch_at_login` is absent, as in every test build.
+/// macOS, an XDG autostart entry on Linux, a `Run` value on Windows. [`Unsupported`] where
+/// [`Capabilities::launch_at_login`] is absent, as in every test build.
 pub fn launch_at_login(wanted: &LoginCommand) -> Result<LoginItem> {
-    if !capabilities().launch_at_login.usable() {
+    if !login_item::support().usable() {
         return Err(Unsupported("launching at login").into());
     }
     #[cfg(target_os = "macos")]
@@ -3188,10 +3269,10 @@ pub fn launch_at_login(wanted: &LoginCommand) -> Result<LoginItem> {
 }
 
 /// Asks for the login entry of `command` back after the system's own switch turned it off
-/// (`LoginItem::OffBySystem`). Where Toolcrab may switch it on (Windows, Linux) the entry is
-/// written afresh, which drops the switch's record; where only the user may (macOS), or a
-/// rewrite leaves it off, its switch's page opens (`request_with`). Call only on an explicit
-/// user action. Returns whether it is on now.
+/// ([`LoginItem::OffBySystem`]). Where Toolcrab may switch it on (Windows, Linux) the entry is
+/// written afresh, which drops the switch's record; where only the user may (macOS), or a rewrite
+/// leaves it off, its switch's page opens. Call only on an explicit user action. Returns whether it
+/// is on now.
 pub fn request_launch_at_login(command: &LoginCommand) -> bool {
     let on = |item: Result<LoginItem>| matches!(item, Ok(LoginItem::On { .. }));
     #[cfg(not(target_os = "macos"))]
@@ -3224,10 +3305,10 @@ pub fn request_launch_at_login(command: &LoginCommand) -> bool {
 }
 
 /// Writes the entry that starts `command` at login (`enabled`), or removes it. It takes effect
-/// at the next login; nothing is started now. A program that is not a file now is an error and
-/// leaves the entry as it was.
+/// at the next login; nothing is started now. To write a program that is not a file now, or that
+/// goes away with this process, is [`ProgramProblem::Gone`] and leaves the entry as it was.
 pub fn set_launch_at_login(enabled: bool, command: &LoginCommand) -> Result<()> {
-    if !capabilities().launch_at_login.usable() {
+    if !login_item::support().usable() {
         return Err(Unsupported("launching at login").into());
     }
     #[cfg(target_os = "linux")]
@@ -3238,7 +3319,7 @@ pub fn set_launch_at_login(enabled: bool, command: &LoginCommand) -> Result<()> 
     use windows::autostart as os;
     #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
     return if enabled {
-        command.check_program(std::path::Path::is_file)?;
+        command.check_program(own_program::is_lasting_file)?;
         os::write(command)
     } else {
         os::remove()
@@ -3248,6 +3329,108 @@ pub fn set_launch_at_login(enabled: bool, command: &LoginCommand) -> Result<()> 
         let _ = (enabled, command);
         Err(Unsupported("launching at login").into())
     }
+}
+
+/// The program the OS's entry starts at login ([`launch_at_login`]); `None` when there is no
+/// entry. [`Unsupported`] where [`Capabilities::launch_at_login`] is absent, as in every test build.
+pub fn login_entry_program() -> Result<Option<EntryProgram>> {
+    if !login_item::support().usable() {
+        return Err(Unsupported("launching at login").into());
+    }
+    #[cfg(target_os = "macos")]
+    return macos::login_item::read_program();
+    #[cfg(target_os = "linux")]
+    return linux::login_item::read_program();
+    #[cfg(target_os = "windows")]
+    return windows::autostart::read_program();
+    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
+    Ok(None)
+}
+
+/// Removes the entry that starts the app at login when it starts `program` or a program that is
+/// gone ([`kept_for`]); `program` is the path the entry is written with ([`lasting_program`]). On
+/// Windows the system's own switch for it goes too. A running Toolcrab with the setting on writes
+/// the entry back, so it must have stopped before. Fails with [`Unsupported`] where
+/// [`Capabilities::launch_at_login`] is absent, as in every test build.
+///
+/// Unlike [`set_launch_at_login`], which removes the entry whatever it starts.
+pub fn remove_login_entry(program: &std::path::Path) -> EntryRemoval {
+    os_entry::remove_own(login_entry_program(), program, || {
+        #[cfg(target_os = "macos")]
+        return macos::login_item::remove();
+        #[cfg(target_os = "linux")]
+        return linux::login_item::remove();
+        #[cfg(target_os = "windows")]
+        return windows::autostart::remove();
+        #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
+        Ok(())
+    })
+}
+
+/// The program that the entry of `app_id` in the user's apps menu starts; `None` when there is no
+/// entry. Linux only: [`Unsupported`] on the other systems and in every test build.
+pub fn menu_entry_program(app_id: &str) -> Result<Option<EntryProgram>> {
+    #[cfg(target_os = "linux")]
+    if linux::PROBES_TOUCH_SYSTEM {
+        return linux::desktop_entry::read_program(&linux::desktop_entry::own_data_home()?, app_id);
+    }
+    let _ = app_id;
+    Err(Unsupported("the user's apps menu").into())
+}
+
+/// Whether the icon added with the entry of `app_id` in the user's apps menu is there, also without
+/// the entry. Linux only: [`Unsupported`] on the other systems and in every test build.
+pub fn menu_icon_there(app_id: &str) -> Result<bool> {
+    #[cfg(target_os = "linux")]
+    if linux::PROBES_TOUCH_SYSTEM {
+        return linux::desktop_entry::has_icon(&linux::desktop_entry::own_data_home()?, app_id);
+    }
+    let _ = app_id;
+    Err(Unsupported("the user's apps menu").into())
+}
+
+/// Removes the entry of `app_id` from the user's apps menu, with the icon added beside it, when
+/// it starts `program` or a program that is gone ([`kept_for`]); `program` is the path the entry
+/// is written with ([`lasting_program`]). An entry that is kept keeps its icon; an icon without an
+/// entry is removed too. Linux only: fails with [`Unsupported`] on the other systems and in every
+/// test build.
+pub fn remove_menu_entry(app_id: &str, program: &std::path::Path) -> EntryRemoval {
+    #[cfg(target_os = "linux")]
+    if linux::PROBES_TOUCH_SYSTEM {
+        return match linux::desktop_entry::own_data_home() {
+            Ok(data_home) => linux::desktop_entry::remove(&data_home, app_id, program),
+            Err(error) => EntryRemoval::Failed(error),
+        };
+    }
+    let _ = (app_id, program);
+    EntryRemoval::Failed(Unsupported("the user's apps menu").into())
+}
+
+/// What became of the permissions the user granted, after [`reset_permissions`].
+#[derive(Debug)]
+pub enum PermissionsReset {
+    /// The system's tool says it took them back.
+    Done,
+    /// This system has none to reset by app, or this is a test build.
+    Unsupported,
+    /// The error is the reason the system gave. Some may be reset, and asking again is safe.
+    Failed(anyhow::Error),
+}
+
+/// Takes back everything the user allowed the app [`APP_ID`] in macOS's Privacy & Security, for
+/// this user and for every copy of the app with that id: Accessibility, the microphone, system
+/// audio, folders. The permission for notifications and the Login Items list are not among them.
+/// The app bundle must still be on the disk, or it fails. macOS only, never in a test build.
+/// Blocks for up to ten seconds.
+pub fn reset_permissions() -> PermissionsReset {
+    #[cfg(target_os = "macos")]
+    if !cfg!(any(test, feature = "test-support")) {
+        return match macos::permissions::reset(APP_ID) {
+            Ok(()) => PermissionsReset::Done,
+            Err(error) => PermissionsReset::Failed(error),
+        };
+    }
+    PermissionsReset::Unsupported
 }
 
 /// The system's audio processes (Core Audio on macOS, the PulseAudio protocol on Linux, the
@@ -3266,16 +3449,56 @@ pub fn system_audio_source() -> Result<Box<dyn AudioSource>> {
     Err(Unsupported("audio").into())
 }
 
-/// Gives back the per-app volumes an earlier run changed and could not put back, also while
-/// the Per-app audio module is off: Windows (it crashed, or a boosted app closed while
-/// playing) as soon as those apps play again, Linux (it crashed) on the streams still open;
-/// nothing elsewhere. Once at start, after the modules started.
-pub fn give_back_app_volumes() {
+/// What became of the volumes and output devices of other apps that an earlier run left changed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum VolumesBack {
+    /// No list of changes was left, or the audio of this run keeps it.
+    NothingLeft,
+    All,
+    /// All but those of these apps, by name: they are closed, or the change was refused.
+    Except(Vec<String>),
+}
+
+impl VolumesBack {
+    /// [`VolumesBack::Except`] the apps `names`, each once and sorted; without any
+    /// [`VolumesBack::All`].
+    pub fn except(names: impl IntoIterator<Item = String>) -> Self {
+        let names: std::collections::BTreeSet<String> = names.into_iter().collect();
+        if names.is_empty() {
+            VolumesBack::All
+        } else {
+            VolumesBack::Except(names.into_iter().collect())
+        }
+    }
+}
+
+/// Whether a list of changed volumes of other apps is there: this or an earlier run changed some
+/// and did not give all back. Always false on macOS, where a changed volume ends with its process.
+pub fn app_volumes_left() -> bool {
     #[cfg(target_os = "windows")]
-    windows::audio::give_back_at_start();
+    return windows::audio::volumes_left();
 
     #[cfg(target_os = "linux")]
-    linux::audio::system::give_back_at_start();
+    return linux::audio::system::volumes_left();
+
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+    false
+}
+
+/// Gives back the per-app volumes an earlier run changed and could not put back, also while the
+/// Per-app audio module is off: to the apps that have a sound stream open now. On Windows a running
+/// Toolcrab goes on with the others as they play again. An error when the sound system does not
+/// answer; the list stays then. Not before the modules started, and not beside another process that
+/// changes volumes. Blocking.
+pub fn give_back_app_volumes() -> Result<VolumesBack> {
+    #[cfg(target_os = "windows")]
+    return windows::audio::give_back_at_start();
+
+    #[cfg(target_os = "linux")]
+    return linux::audio::system::give_back_at_start();
+
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+    Ok(VolumesBack::NothingLeft)
 }
 
 /// What the checks of the undocumented sound interfaces found, by name, in words for a problem
@@ -3423,6 +3646,19 @@ pub fn process_args(pid: Pid) -> Option<Vec<String>> {
     }
 }
 
+/// The AppImage file this user's process `pid` runs from ([`appimage_program`]); `None` outside one,
+/// when it cannot be read and on other systems than Linux.
+pub fn process_appimage(pid: Pid) -> Option<std::path::PathBuf> {
+    #[cfg(target_os = "linux")]
+    return linux::processes::appimage(pid);
+
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = pid;
+        None
+    }
+}
+
 /// The current working directory of `pid`; `None` on Windows (only another process's memory
 /// holds it).
 pub fn working_dir(pid: Pid) -> Option<String> {
@@ -3439,9 +3675,9 @@ pub fn working_dir(pid: Pid) -> Option<String> {
     }
 }
 
-/// Ends `pid` the way `mode` says: on Unix SIGTERM or SIGKILL; on Windows `WM_CLOSE` to its
-/// windows (`ForceNeeded` when it has none) or TerminateProcess. Refuses pid 0 and 1 (Windows: 0
-/// and 4); every other check (owner, protected names, pid reuse) is the caller's.
+/// Ends `pid` the way `mode` says: on Unix SIGTERM or SIGKILL; on Windows `WM_CLOSE` to its windows
+/// ([`ForceNeeded`] when it has none) or TerminateProcess. Refuses pid 0 and 1 (Windows: 0 and 4);
+/// every other check (owner, protected names, pid reuse) is the caller's.
 pub fn stop_process(pid: Pid, mode: StopMode) -> Result<()> {
     #[cfg(unix)]
     if capabilities().processes.usable() {
@@ -3947,15 +4183,34 @@ mod tests {
             Ok(None),
             "a cancel is no failure"
         );
-        let failed = Err(anyhow::anyhow!("denied").context("the portal refused"));
+        let failure = |problem, detail: &str| {
+            Err(ColorPickFailure {
+                problem,
+                detail: detail.into(),
+            })
+        };
+        let failed = Err(anyhow::anyhow!("os error 5").context("no hook"));
         assert_eq!(
             pick_outcome(Ok(failed)),
-            Err("the portal refused: denied".into()),
+            failure(None, "no hook: os error 5"),
             "with its causes"
         );
+        for problem in [ColorPickProblem::NoPicker, ColorPickProblem::Refused] {
+            let over = anyhow::anyhow!("denied").context(problem);
+            assert_eq!(
+                pick_outcome(Ok(Err(over))),
+                failure(Some(problem), &format!("{problem}: denied"))
+            );
+            let under = anyhow::Error::from(problem).context("no colour");
+            assert_eq!(
+                pick_outcome(Ok(Err(under))),
+                failure(Some(problem), &format!("no colour: {problem}")),
+                "found under a context"
+            );
+        }
         let panicked =
             std::panic::catch_unwind(|| -> Result<Option<[f64; 3]>> { panic!("the loupe broke") });
-        assert_eq!(pick_outcome(panicked), Err("the loupe broke".into()));
+        assert_eq!(pick_outcome(panicked), failure(None, "the loupe broke"));
     }
 
     /// What `request_with` does for `pane` when the system answers `answer` and opening a pane

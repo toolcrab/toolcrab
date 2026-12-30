@@ -38,24 +38,24 @@ pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + S
 
 /// Finds speech in audio.
 pub trait Vad: Send {
-    /// The speech ranges in `audio` (mono, `SAMPLE_RATE`), as sample offsets into `audio`.
+    /// The speech ranges in `audio` (mono, [`crate::SAMPLE_RATE`]), as sample offsets into `audio`.
     fn speech(&mut self, audio: &[f32]) -> Result<Vec<Span>>;
 }
 
 /// Detects the language of speech and decodes it to text.
 pub trait Recognizer: Send {
-    /// The language of `audio` (mono, `SAMPLE_RATE`) among `among` and among all offered
+    /// The language of `audio` (mono, [`crate::SAMPLE_RATE`]) among `among` and among all offered
     /// languages, from one pass.
     fn detect(&mut self, audio: &[f32], among: &[LangCode]) -> Result<Detected>;
 
-    /// The text segments of `audio` (mono, `SAMPLE_RATE`) in `lang`. Returns early once `abort`
-    /// is set.
+    /// The text segments of `audio` (mono, [`crate::SAMPLE_RATE`]) in `lang`. Returns early once
+    /// `abort` is set.
     fn decode(&mut self, audio: &[f32], lang: LangCode, abort: &AtomicBool)
     -> Result<Vec<Segment>>;
 
-    /// A cheaper `decode` for a draft that a later `decode` replaces: its text may differ. In
-    /// `lang`, or else the language detected among `among`, `otherwise` when it cannot tell. It
-    /// must not change what later calls give.
+    /// A cheaper [`Recognizer::decode`] for a draft that a later [`Recognizer::decode`] replaces:
+    /// its text may differ. In `lang`, or else the language detected among `among`, `otherwise`
+    /// when it cannot tell. It must not change what later calls give.
     fn preview(
         &mut self,
         audio: &[f32],

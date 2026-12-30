@@ -1,10 +1,10 @@
 //! The pill: a small popup by a text selection made in any app, without taking the focus. A
-//! listener on the app's `SelectionHub` (the one copy on select listens to) and a worker thread
-//! find the gestures worth one (`trigger`); the main thread checks them once more, places the
-//! pill and hands it to a `PillSink`, and closes it by the rules of `close`. Every event reaches
-//! the main thread through one channel, in order. The quick action Read aloud reads such a
-//! selection by itself (`act::quick_read`), with or without the pill's window. The selected
-//! text is never logged.
+//! listener on the app's [`SelectionHub`] (the one copy on select listens to) and a worker thread
+//! find the gestures worth one ([`trigger`]); the main thread checks them once more, places the
+//! pill and hands it to a [`PillSink`], and closes it by the rules of [`close`]. Every event
+//! reaches the main thread through one channel, in order. The quick action Read aloud reads such a
+//! selection by itself ([`act::quick_read`]), with or without the pill's window. The selected text
+//! is never logged.
 
 mod act;
 mod close;
@@ -46,27 +46,27 @@ use trigger::{Candidate, NoPill, Trigger, decline, no_key_since, recheck};
 
 /// A pill to show.
 pub struct Shown {
-    /// The gesture count it is shown for (`Inbox::gestures`).
+    /// The gesture count it is shown for ([`Inbox::gestures`]).
     pub gestures: u64,
     pub source: PillSource,
-    /// Where it was selected (`Candidate::origin`); without the selection's rect the frame is
+    /// Where it was selected ([`Candidate::origin`]); without the selection's rect the frame is
     /// by the pointer.
     pub origin: Origin,
     /// Where it goes, in global points.
     pub frame: ScreenRect,
     /// The side away from the selection, where its tooltips go so as not to cover it.
     pub away: CaretSide,
-    /// The side all its menus open on while it is shown (`menus_side`).
+    /// The side all its menus open on while it is shown ([`menus_side`]).
     pub menus: CaretSide,
     /// What the hub keeps of a press of the app's Copy for the gesture now.
     pub copied: CopiedState,
-    /// When the worker got the gesture's end (`Candidate::came`).
+    /// When the worker got the gesture's end ([`Candidate::came`]).
     pub came: Instant,
 }
 
 /// `rect` when the pill at `frame` stands by it: wholly above it with its top edge within reach
 /// of `pointer`'s y, or wholly below it with its bottom edge within reach; `None` when it stands
-/// by `pointer` (`near_selection`).
+/// by `pointer` ([`toolcrab_platform::near_selection`]).
 fn by_rect(frame: ScreenRect, rect: Option<ScreenRect>, pointer: (f64, f64)) -> Option<ScreenRect> {
     rect.filter(|rect| {
         let bottom = rect.y + rect.height;
@@ -76,7 +76,7 @@ fn by_rect(frame: ScreenRect, rect: Option<ScreenRect>, pointer: (f64, f64)) -> 
 }
 
 /// The side of the pill at `frame` away from the selection at `rect` when it stands by it
-/// (`by_rect`), else away from `pointer`.
+/// ([`by_rect`]), else away from `pointer`.
 fn away(frame: ScreenRect, rect: Option<ScreenRect>, pointer: (f64, f64)) -> CaretSide {
     let mark = match by_rect(frame, rect, pointer) {
         Some(rect) => rect.y + rect.height / 2.0,
@@ -90,10 +90,10 @@ fn away(frame: ScreenRect, rect: Option<ScreenRect>, pointer: (f64, f64)) -> Car
 }
 
 /// The side all the menus of a pill whose row is at `row` in `visible` open on, `tallest` the
-/// height of its tallest menu: `away` where that one fits, else as `preferred_side` says. A
-/// menu no taller lands on this side too when `Placed::with_menu` gets it as `prefer`: it fits
-/// there when the tallest did, and when the tallest fitted on neither side this is the roomier
-/// one, which `preferred_side` gives again.
+/// height of its tallest menu: `away` where that one fits, else as
+/// [`toolcrab_platform::preferred_side`] says. A menu no taller lands on this side too when
+/// [`Placed::with_menu`] gets it as `prefer`: it fits there when the tallest did, and when the
+/// tallest fitted on neither side this is the roomier one.
 fn menus_side(row: ScreenRect, visible: ScreenRect, tallest: f64, away: CaretSide) -> CaretSide {
     toolcrab_platform::preferred_side(row, visible, tallest, menu::GAP, away)
 }
@@ -116,22 +116,22 @@ pub struct Reshaped {
     pub menu: Option<((f64, f64), (f64, f64))>,
 }
 
-/// Where the pill appears and goes: its window in the app, a log in tests.
+/// Where the pill appears and goes.
 pub trait PillSink {
-    /// The shape of the pill for `source` selected where it is `editability` now; the `show`
-    /// that follows in the same turn shows that pill at a frame of its size.
+    /// The shape of the pill for `source` selected where it is `editability` now; the
+    /// [`PillSink::show`] that follows in the same turn shows that pill at a frame of its size.
     fn shape(&mut self, source: &PillSource, editability: Editability, cx: &App) -> PillShape;
 
     /// The pill shown laid out again now, with `menu` open (`None`: no menu); `None` while no
-    /// pill is shown. The `place` that follows in the same turn shows it.
+    /// pill is shown. The [`PillSink::place`] that follows in the same turn shows it.
     fn reshape(&mut self, menu: Option<MenuKind>, cx: &App) -> Option<Reshaped>;
 
-    /// Shows the pill shown as `reshape` laid it out, at `placed`, its menu only with a menu
-    /// rect; its clicks and its countdown stay.
+    /// Shows the pill shown as [`PillSink::reshape`] laid it out, at `placed`, its menu only with a
+    /// menu rect; its clicks and its countdown stay.
     fn place(&mut self, placed: Placed, cx: &mut App);
 
     /// Shows `shown`, replacing a pill shown before. `engine` and `inbox` fetch the text of an
-    /// offered Copy for its gesture; `events` takes what the pill's window tells (`Msg`).
+    /// offered Copy for its gesture; `events` takes what the pill's window tells ([`Msg`]).
     fn show(
         &mut self,
         shown: Shown,
@@ -170,7 +170,7 @@ pub enum Msg {
     /// The shown pill's view asks for this menu open on it (`None`: none), laid out with the
     /// quick action now.
     Menu(Option<MenuKind>),
-    /// Whether the pill needs the Accessibility permission changed (`Denied`).
+    /// Whether the pill needs the Accessibility permission changed ([`Denied`]).
     NeedChanged,
 }
 
@@ -185,7 +185,7 @@ impl Events {
 }
 
 /// Whether the last read of a selection failed for want of the permission, or the listener
-/// could not start; shared by the pill and its worker. A change is told to the pill's loop.
+/// could not start. A change is told to the pill's loop.
 #[derive(Clone)]
 pub struct Denied {
     flag: Arc<AtomicBool>,
@@ -204,7 +204,7 @@ impl Denied {
         self.flag.load(Ordering::SeqCst)
     }
 
-    /// Sets it to `denied`, telling a change (`Msg::NeedChanged`); whether it was set before.
+    /// Sets it to `denied`, telling a change ([`Msg::NeedChanged`]); whether it was set before.
     pub fn set(&self, denied: bool) -> bool {
         let was = self.flag.swap(denied, Ordering::SeqCst);
         if was != denied {
@@ -233,23 +233,23 @@ pub struct Watches {
 /// first.
 pub type LastKey = Rc<Cell<Option<Instant>>>;
 
-/// What the pill asks of the system; fakes in tests.
+/// What the pill asks of the system.
 pub struct Platform {
-    /// The selection's rect at a point (`selection_bounds`); on the worker.
+    /// The selection's rect at a point ([`toolcrab_platform::selection_bounds`]); on the worker.
     pub bounds: fn(Option<(f64, f64)>) -> Option<ScreenRect>,
     pub displays: fn() -> Vec<Display>,
     /// Starts the pointer, app and key watches, which send to `events` while `shown` holds;
     /// the key watch also notes each key's time in `last_key`.
     pub watch: fn(&Events, &Arc<AtomicBool>, &LastKey) -> Watches,
     pub calm: Duration,
-    /// Starts the worker of run `run` on `inbox` (`spawn_worker`).
+    /// Starts the worker of run `run` on `inbox` ([`spawn_worker`]).
     pub worker: fn(Trigger, Inbox, Events, u64) -> std::io::Result<()>,
     /// The clipboard an offered Copy is pressed on for the quick action.
     pub board: OpenBoard,
-    /// Follows a change of `needs_accessibility`: the attention items and the windows.
+    /// Follows a change of [`needs_accessibility`]: the attention items and the windows.
     pub need_changed: fn(&mut App),
     /// Whether a failed read is for want of the Accessibility permission
-    /// (`selection_needs_accessibility`); elsewhere it is never asked for.
+    /// ([`toolcrab_platform::selection_needs_accessibility`]); elsewhere it is never asked for.
     pub needs_permission: bool,
 }
 
@@ -363,7 +363,7 @@ pub struct Pill {
     window: bool,
     /// The quick action Read aloud reads each selection: it is chosen and can run.
     reads: bool,
-    /// Read aloud's readiness at the last `apply`.
+    /// Read aloud's readiness at the last [`apply`].
     read_aloud: Readiness,
     /// The last gesture the quick action read, so it reads one at most once.
     read_at: Option<u64>,
@@ -389,7 +389,7 @@ pub fn start(hub: SelectionHub, engine: PressEngine, kept: Keeps, cx: &mut App) 
 
 /// Switches the pill as `[selection] buttons` (its window) and `quick_action` say, Read aloud
 /// only while it can run, after a change of one of them, of `button_size` (read at each show)
-/// or of Read aloud's readiness (`follow`); nothing where the pill was never started.
+/// or of Read aloud's readiness ([`follow`]); nothing where the pill was never started.
 pub fn apply(cx: &mut App) {
     if cx.has_global::<Pill>() {
         let window = settings::read(cx).buttons;
@@ -403,7 +403,7 @@ pub fn apply(cx: &mut App) {
     }
 }
 
-/// Applies again (`apply`) when Read aloud's readiness differs from the last `apply`'s; true
+/// Applies again ([`apply`]) when Read aloud's readiness differs from the last [`apply`]'s; true
 /// then. Nothing where the pill was never started.
 pub fn follow(cx: &mut App) -> bool {
     let changed = cx
@@ -563,6 +563,7 @@ impl Pill {
         }
     }
 
+    /// Decision record: `docs/adr/0056-deferred-window-updates.md`.
     fn handle(&mut self, msg: Msg, cx: &mut App) {
         match msg {
             Msg::Found { run, candidate } if run == self.run => self.found(candidate, cx),
@@ -576,7 +577,6 @@ impl Pill {
             Msg::Pointer(PointerEvent::Down { at, .. }) => {
                 self.pointer = Some(at);
                 self.close_with(Event::Pressed(at), cx);
-                // A press beside an open menu, inside the pill, closes the menu alone.
                 if let Some(ShownAt {
                     placed:
                         Placed {
@@ -601,13 +601,11 @@ impl Pill {
             Msg::AppSwitched => self.close_with(Event::AppSwitched, cx),
             Msg::KeyDown => self.close_with(Event::KeyDown, cx),
             Msg::Tick => {
-                // An early tick closes nothing; the next `schedule` arms a new one.
                 self.tick = None;
                 self.close_with(Event::Tick, cx);
             }
             Msg::Clicked => self.close_with(Event::Clicked, cx),
             Msg::Dismissed => self.close_with(Event::Dismissed, cx),
-            // Deferred: the need is read from the global, lent out to this call.
             Msg::NeedChanged => cx.defer(self.platform.need_changed),
         }
         self.schedule(cx);
@@ -713,8 +711,8 @@ impl Pill {
 
     /// Lays the pill shown out again with `menu` open: its row stays where it is but for a new
     /// width, which is pushed into its display sideways; the same menu still open keeps its
-    /// place (`Placed::kept`), a menu that opens goes beside the row on the pill's menus' side
-    /// (`Placed::with_menu`); the closer gets the new frame, its time kept.
+    /// place ([`Placed::kept`]), a menu that opens goes beside the row on the pill's menus' side
+    /// ([`Placed::with_menu`]); the closer gets the new frame, its time kept.
     fn relayout(&mut self, menu: Option<MenuKind>, cx: &mut App) {
         let Some(at) = self.placed else {
             return;
@@ -792,7 +790,6 @@ impl Pill {
     }
 }
 
-/// The debug line of a pill shown.
 fn log_shown(shown: &Shown) {
     log::debug!(
         "pill: gesture {} shown for {} in pid {}, {}, copied {}, {} ms after its end",
@@ -806,7 +803,7 @@ fn log_shown(shown: &Shown) {
 }
 
 /// Where a pill at `frame` stands, the selection's rect `rect` the app told and `pointer`, and
-/// which of them it stands by (`by_rect`): numbers in whole points only.
+/// which of them it stands by ([`by_rect`]): numbers in whole points only.
 fn place_text(frame: ScreenRect, rect: Option<ScreenRect>, pointer: (f64, f64)) -> String {
     let told = match rect {
         Some(rect) => format!(
@@ -826,7 +823,6 @@ fn place_text(frame: ScreenRect, rect: Option<ScreenRect>, pointer: (f64, f64)) 
     )
 }
 
-/// The debug line of a pill closed.
 fn log_closed(closed: &Closed) {
     log::debug!(
         "pill: gesture {} closed, {}, after {} ms",
@@ -1013,9 +1009,7 @@ mod tests {
         Rc<Cell<f64>>,
     );
 
-    /// The size every test pill is.
     const PILL_SIZE: (f64, f64) = (180.0, 36.0);
-    /// Every test pill's lead.
     const PILL_LEAD: f64 = 18.0;
 
     impl PillSink for Recorder {
@@ -1085,6 +1079,7 @@ mod tests {
         LIVE_WATCHES.with(Cell::get)
     }
 
+    /// Decision record: `docs/adr/0073-tests-on-every-system.md`.
     fn platform(board: OpenBoard) -> Platform {
         Platform {
             bounds: |_| None,
@@ -1108,7 +1103,6 @@ mod tests {
                 _keys: Some(FakeWatch::boxed()),
             },
             calm: Duration::ZERO,
-            // The test drives the worker's steps itself: the test scheduler allows one thread.
             worker: |_, _, _, _| Ok(()),
             board,
             need_changed: |cx| cx.default_global::<NeedTold>().0 += 1,
@@ -2477,7 +2471,7 @@ mod tests {
 
     #[gpui::test]
     fn each_gate_of_the_quick_action_keeps_a_selection_from_being_read(cx: &mut TestAppContext) {
-        const TOKEN: &str = "ghp_aBcDeFgHiJkLmNoPqRsTuVwXyZ0123456789";
+        let token = toolcrab_core::testing::fake_token(&["gh", "p_"], 36);
         toolcrab_core::testing::capture_logs();
         let skipped = |gestures: u64, why: &str| {
             let line = format!("pill: gesture {gestures} quick read aloud skipped {why}");
@@ -2498,7 +2492,7 @@ mod tests {
                 "hello world",
             ),
             ("as AppOff", app_off, Some(app.clone()), "hello world"),
-            ("as a likely password", no_detection, None, TOKEN),
+            ("as a likely password", no_detection, None, token.as_str()),
             (
                 "quick action copy",
                 selection(true, "copy"),
@@ -2693,7 +2687,6 @@ mod tests {
         );
         assert_eq!(rig.writes.written(), [("app words".into(), false, false)]);
 
-        // The clipboard's watcher records the pill's copy.
         rig.history.lock().unwrap().push("app words".into());
         let (_, candidate) = rig.gesture(cx);
         assert_eq!(rig.selection.presses(), 2);

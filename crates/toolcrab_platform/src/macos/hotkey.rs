@@ -136,7 +136,6 @@ extern "C" fn on_hotkey(
     if status != 0 || pressed.signature != SIGNATURE || pressed.id != callback.id {
         return EVENT_NOT_HANDLED;
     }
-    // A panic must not unwind into Carbon.
     if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| (callback.on_press)())).is_err() {
         log::error!("hotkey handler panicked");
     }
@@ -203,7 +202,7 @@ pub(crate) fn register_hotkey(
 const HOTKEY_EXISTS: i32 = -9878;
 
 /// The error of a `RegisterEventHotKey` that returned `status` (not 0); only a held
-/// combination is `HotkeyTaken`. The text is the same for every status.
+/// combination is [`crate::HotkeyTaken`]. The text is the same for every status.
 fn register_error(status: i32) -> anyhow::Error {
     if status == HOTKEY_EXISTS {
         crate::HotkeyTaken { status }.into()

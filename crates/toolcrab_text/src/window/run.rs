@@ -25,7 +25,7 @@ pub(super) enum Plan {
 
 /// The language Translate writes in; Summarize ignores it.
 pub(super) enum Target<'a> {
-    /// `prompt::target` of `prompt::target_candidates`: the language the user last translated
+    /// [`prompt::target`] of [`prompt::target_candidates`]: the language the user last translated
     /// into (`remembered`), then the OS's preferred languages (`languages`, OS tags, most
     /// preferred first), never the text's own.
     Rule {
@@ -38,16 +38,16 @@ pub(super) enum Target<'a> {
 
 /// What the rule says of a text.
 pub(super) struct Ruled {
-    /// The text's language, when sure (`toolcrab_tts::text_language`).
+    /// The text's language, when sure ([`toolcrab_tts::text_language`]).
     pub(super) detected: Option<&'static str>,
-    /// The languages Translate may write in, most wanted first (`prompt::target_candidates`).
+    /// The languages Translate may write in, most wanted first ([`prompt::target_candidates`]).
     pub(super) candidates: Vec<&'static str>,
-    /// The one it writes in (`prompt::target`); `None`: no language to translate into.
+    /// The one it writes in ([`prompt::target`]); `None`: no language to translate into.
     pub(super) target: Option<&'static str>,
 }
 
-/// The rule for `text` under `remembered` and the OS's `languages` (`Target::Rule`); the one
-/// place a target by the rule is computed, for the plan and for the Translate button.
+/// The rule for `text` under `remembered` and the OS's `languages` ([`Target::Rule`]); the one
+/// place a target by the rule is computed.
 pub(super) fn by_rule(text: &str, remembered: Option<&str>, languages: &[String]) -> Ruled {
     let detected = toolcrab_tts::text_language(text);
     let subtags: Vec<String> = languages.iter().map(|tag| primary_subtag(tag)).collect();
@@ -89,7 +89,7 @@ impl Languages {
     }
 }
 
-/// The plan of built-in action `action` (`actions::TRANSLATE` or `actions::SUMMARIZE`) on
+/// The plan of built-in action `action` ([`actions::TRANSLATE`] or [`actions::SUMMARIZE`]) on
 /// `text`, Translate writing in the language of `into`. The detected language of the text, when
 /// sure and in its script, is named in the instruction.
 pub(super) fn plan(action: &str, text: &str, into: Target) -> Plan {
@@ -147,10 +147,10 @@ struct Version {
 pub(super) struct Work {
     /// The text the window shows while nothing is at work: the selection, then each result.
     pub(super) text: String,
-    /// The run at work; only its `Event::End` ends it, so one run at a time keeps the events of
+    /// The run at work; only its [`Event::End`] ends it, so one run at a time keeps the events of
     /// an ended run from reaching the next.
     pub(super) at_work: Option<Running>,
-    /// Why the last run gave no text.
+    /// Why the last run gave no text, or only a cut one ([`RewriteError::Cut`]).
     pub(super) failure: Option<RewriteError>,
     /// The texts Undo steps back to, oldest first.
     versions: Vec<Version>,
@@ -229,7 +229,7 @@ impl Work {
 
     /// Takes an event of the run at work: a piece grows its answer; its end makes the whole
     /// answer the text, keeping the text it replaced as a version; an answer cut at its bound
-    /// (`RewriteError::Cut`) becomes the text the same way and stays as the failure, so the
+    /// ([`RewriteError::Cut`]) becomes the text the same way and stays as the failure, so the
     /// row says it is cut; any other failure but a cancel keeps the text and the failure. Any
     /// end of a cancelled run keeps the text and leaves no failure. An event with no run at
     /// work changes nothing.

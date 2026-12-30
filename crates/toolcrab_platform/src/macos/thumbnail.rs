@@ -25,8 +25,9 @@ const WAIT: Duration = Duration::from_secs(5);
 /// A PNG preview of `path` that fits in `width` × `height` points at `scale` pixels per point.
 /// Blocks while Quick Look works (it answers on its own queue): never call it on the main
 /// thread.
+///
+/// Decision record: `docs/adr/0004-background-thread-setup.md`.
 pub(crate) fn file_thumbnail(path: &Path, width: f64, height: f64, scale: f64) -> Result<Vec<u8>> {
-    // The caller's thread may live long and have no pool of its own.
     autoreleasepool(|_| {
         crate::thumbnail_with(
             path,
@@ -112,12 +113,21 @@ mod tests {
     }
 
     #[test]
-    fn a_text_file_and_a_png_get_a_preview_and_a_missing_file_does_not() {
+    fn a_missing_file_gets_no_preview_and_no_type_icon() {
+        let dir = temp_dir("thumbnail-missing");
+        let gone = dir.join("gone.pdf");
+        let error = file_thumbnail(&gone, 64.0, 64.0, 2.0).unwrap_err();
+        assert!(error.to_string().contains("does not exist"), "{error:#}");
+        let _ = std::fs::remove_dir(&dir);
+    }
+
+    #[test]
+    #[ignore = "asks the real Quick Look service, which a machine may lack"]
+    fn quick_look_itself_previews_a_text_file_and_a_png() {
         let dir = temp_dir("thumbnail");
         let text = dir.join("note.txt");
         std::fs::write(&text, "hello\nworld\n").unwrap();
         let png = dir.join("dot.png");
-        // A 1×1 red PNG.
         std::fs::write(
             &png,
             [
@@ -130,15 +140,10 @@ mod tests {
         )
         .unwrap();
         for file in [&text, &png] {
-            match file_thumbnail(file, 64.0, 64.0, 2.0) {
-                Ok(bytes) => assert!(is_png(&bytes), "{}", file.display()),
-                // A test process may have no thumbnail service and no icons: say so, not fail.
-                Err(error) => eprintln!("skipped {}: {error:#}", file.display()),
-            }
+            let preview = quick_look(file, 64.0, 64.0, 2.0, 128)
+                .unwrap_or_else(|error| panic!("{}: {error:#}", file.display()));
+            assert!(is_png(&preview), "{}", file.display());
         }
-        assert!(file_thumbnail(&dir.join("gone.pdf"), 64.0, 64.0, 2.0).is_err());
-        let _ = std::fs::remove_file(&text);
-        let _ = std::fs::remove_file(&png);
-        let _ = std::fs::remove_dir(&dir);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

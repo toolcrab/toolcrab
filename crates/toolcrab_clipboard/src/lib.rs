@@ -1,7 +1,8 @@
 //! Clipboard history feature: remembers copied text, links, images and files, saved under
 //! `<app data>/clipboard/`. It also owns a second section, `[selection]`, whose quick action Copy
-//! it runs, and gives `selection_groups` to the Selection page the binary declares. `service`
-//! holds the logic and must not import gpui or gpui-component; `ui` holds the popover section.
+//! it runs, and gives [`ui::contract::selection_groups`] to the Selection page the binary declares.
+//! [`service`] holds the logic and must not import gpui or gpui-component; [`ui`] holds the popover
+//! section.
 
 mod commands;
 pub mod service;
@@ -40,7 +41,7 @@ fn history_dir() -> Result<PathBuf> {
     Ok(toolcrab_platform::app_dirs()?.data.join("clipboard"))
 }
 
-/// Where the app stores the PNGs of image entries (what `is_stored_image` checks against).
+/// Where the app stores the PNGs of image entries (what [`is_stored_image`] checks against).
 pub fn images_dir() -> Result<PathBuf> {
     Ok(service::images_dir(&history_dir()?))
 }
@@ -50,14 +51,15 @@ pub fn images_dir() -> Result<PathBuf> {
 #[serde(default)]
 pub struct ClipboardSettings {
     /// System-wide hotkey that opens the popover, e.g. `"ctrl+opt+cmd+v"`; empty for none.
-    /// The default is the OS's (`OsWords::clipboard_hotkey`); on macOS it avoids ⌘⇧V, which many
-    /// apps use for "Paste and Match Style".
+    /// The default is the OS's ([`toolcrab_platform::OsWords::clipboard_hotkey`]); on macOS it
+    /// avoids ⌘⇧V, which many apps use for "Paste and Match Style".
     pub hotkey: String,
     /// After an entry is chosen in the popover, paste it into the active app (needs the
     /// Accessibility permission; without it the entry is only copied).
     pub paste_on_select: bool,
-    /// `"skip"`, `"expire"`, `"mark"` or `"off"` (`PasswordMode`); an unknown word reads as
-    /// `"skip"`. Absent: read from the keys of an earlier dev build (see `password_mode`).
+    /// `"skip"`, `"expire"`, `"mark"` or `"off"` ([`PasswordMode`]); an unknown word reads as
+    /// `"skip"`. Absent: read from the keys of an earlier dev build (see
+    /// [`ClipboardSettings::password_mode`]).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub passwords: Option<String>,
     /// An earlier dev build's key, read only while `passwords` is absent; never written. A
@@ -68,14 +70,15 @@ pub struct ClipboardSettings {
     #[serde(skip_serializing, deserialize_with = "lenient_bool")]
     pub password_auto_delete: Option<bool>,
     /// Island notices and the attention indicator for likely passwords
-    /// (`SecretSettings::signal`); the entries are highlighted either way.
+    /// ([`SecretSettings::signal`]); the entries are highlighted either way.
     pub password_signal: bool,
     /// Privacy mode: every history view hides the entries' content until the pointer is on
     /// one. Default off.
     pub privacy: bool,
-    /// `[clipboard.apps]`: app → rule word (`"never"`, `"passwords"`), keyed by `AppId` text
+    /// `[clipboard.apps]`: app → rule word (`"never"`, `"passwords"`), keyed by [`AppId`] text
     /// (a bare bundle id on macOS, `desktop:…` / `aumid:…` / `exe:…` for the other kinds). A
-    /// word this version does not know is kept here and ignored (see `app_rules`).
+    /// word this version does not know is kept here and ignored (see
+    /// [`ClipboardSettings::app_rules`]).
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub apps: BTreeMap<String, String>,
 }
@@ -91,7 +94,8 @@ pub enum QuickAction {
     Nothing,
     /// The selection goes to the clipboard, as if copied; runs while the clipboard runs.
     Copy,
-    /// Read aloud's action on a selection (`toolcrab_ui::feature::read_given`), which the app runs.
+    /// Read aloud's action on a selection ([`toolcrab_ui::feature::read_given`]), which the app
+    /// runs.
     ReadAloud,
 }
 
@@ -102,7 +106,6 @@ impl QuickAction {
         QuickAction::ReadAloud,
     ];
 
-    /// Its word in the config.
     pub fn as_config(self) -> &'static str {
         match self {
             QuickAction::Nothing => "nothing",
@@ -120,8 +123,9 @@ pub enum Readiness {
     ModuleOff,
     /// Its module is on but not ready to run it (Read aloud without its voice model).
     NotReady,
-    /// Its module is not offered on this computer (Read aloud without its `ModelGpu`): the
-    /// action is neither listed nor run, and a stored choice of it acts as `Nothing`.
+    /// Its module is not offered on this computer (Read aloud without its
+    /// [`Capability::ModelGpu`]): the action is neither listed nor run, and a stored choice of it
+    /// acts as [`QuickAction::Nothing`].
     Absent,
 }
 
@@ -136,7 +140,7 @@ pub struct SelectionSettings {
     /// With a quick action, text in text fields counts in every app. Default off.
     pub fields: bool,
     /// `[selection.apps]`: app → word (`"everywhere"`, `"off"`), keyed like `[clipboard.apps]`.
-    /// Absent: the terminals of this OS as `everywhere` (`select_copy::presets`). A word this
+    /// Absent: the terminals of this OS as `everywhere` ([`select_copy::presets`]). A word this
     /// version does not know is kept and ignored.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub apps: Option<BTreeMap<String, String>>,
@@ -205,8 +209,9 @@ impl ClipboardSettings {
         service::apps::rules_from_config(&self.apps)
     }
 
-    /// `passwords` when present, else the earlier keys: `detect_passwords = false` is `Off`,
-    /// `password_auto_delete = false` is `Mark`, anything else the default.
+    /// `passwords` when present, else the earlier keys: `detect_passwords = false` is
+    /// [`PasswordMode::Off`], `password_auto_delete = false` is [`PasswordMode::Mark`], anything
+    /// else the default.
     pub fn password_mode(&self) -> PasswordMode {
         match (
             &self.passwords,
@@ -240,8 +245,8 @@ impl ClipboardSettings {
         self
     }
 
-    /// Writes into `raw` the `privacy` that `private_unless_chosen(false, raw)` applies when
-    /// `raw` lacks it, so a file saved from `raw` keeps applying it once it loads.
+    /// Writes into `raw` the `privacy` that [`Self::private_unless_chosen`] applies after a failed
+    /// load when `raw` lacks it, so a file saved from `raw` keeps applying it once it loads.
     pub fn fill_unchosen(raw: &mut toolcrab_core::Settings) {
         raw.set_key_if_missing("clipboard", "privacy", true);
     }
@@ -404,7 +409,7 @@ pub fn save_select_app(
 /// How often the pasteboard is checked for a new copy.
 const POLL_INTERVAL: Duration = Duration::from_millis(800);
 
-/// The `Feature` that runs a `ClipboardService` while enabled. Constructing it starts nothing.
+/// The [`Feature`] that runs a [`ClipboardService`] while enabled. Constructing it starts nothing.
 #[derive(Default)]
 pub struct ClipboardFeature {
     shared: Arc<Shared>,
@@ -430,8 +435,8 @@ impl ClipboardFeature {
     }
 
     /// Copies selections from `hub` while running where the session offers it, pressing an
-    /// app's own Copy through `engine`, whose marks the watcher reads. Before `clipboard_handle`
-    /// and `kept_check`.
+    /// app's own Copy through `engine`, whose marks the watcher reads. Call it before
+    /// [`Self::clipboard_handle`] and [`Self::kept_check`].
     pub fn with_selection(mut self, hub: SelectionHub, engine: PressEngine) -> Self {
         Arc::get_mut(&mut self.shared)
             .expect("with_selection comes before any clipboard_handle")
@@ -440,7 +445,8 @@ impl ClipboardFeature {
         self
     }
 
-    /// The press engine copy on select presses an app's own Copy through (`with_selection`).
+    /// The press engine copy on select presses an app's own Copy through
+    /// ([`Self::with_selection`]).
     pub fn press_engine(&self) -> Option<&PressEngine> {
         self.selection.as_ref().map(|(_, engine)| engine)
     }
@@ -453,7 +459,7 @@ impl ClipboardFeature {
         }
     }
 
-    /// A read handle for the UI, valid whether or not the feature runs.
+    /// A handle for the UI, valid whether or not the feature runs.
     pub fn clipboard_handle(&self) -> ClipboardHandle {
         ClipboardHandle {
             shared: self.shared.clone(),
@@ -476,7 +482,7 @@ impl ClipboardFeature {
     }
 }
 
-/// Whether what the clipboard held at a `Prepared` is kept (`Shared::kept`): not lost when an
+/// Whether what the clipboard held at a [`Prepared`] is kept ([`Shared::kept`]): not lost when an
 /// app's pressed Copy leaves its copy on the clipboard. Cheap to clone; any thread.
 #[derive(Clone)]
 pub struct KeptCheck {
@@ -489,8 +495,8 @@ impl KeptCheck {
     }
 }
 
-/// Typed, cheap-to-clone read access to the history for the UI. Changes go through commands.
-/// Main thread only.
+/// Typed, cheap-to-clone access to the history for the UI. Copying, pinning, deleting and clearing
+/// go through commands. Main thread only.
 #[derive(Clone)]
 pub struct ClipboardHandle {
     shared: Arc<Shared>,
@@ -509,7 +515,7 @@ impl ClipboardHandle {
     }
 
     /// Tells the user, on the island, about a paste of a chosen entry that failed with `error`
-    /// when they can act on it (`service::paste_failed_notice`).
+    /// when they can act on it ([`service::paste_failed_notice`]).
     pub fn paste_failed(&self, error: &anyhow::Error) {
         if let Some(notice) = service::paste_failed_notice(error) {
             self.shared.notice(notice);
@@ -540,7 +546,7 @@ impl ClipboardHandle {
         self.shared.app_rules()
     }
 
-    /// See `Shared::set_paused`.
+    /// See [`Shared::set_paused`].
     pub fn set_paused(&self, paused: bool) {
         self.shared.set_paused(paused);
     }
@@ -572,14 +578,25 @@ impl ClipboardHandle {
     }
 
     /// Whether copy on select failed to read a selection for want of a permission (see
-    /// `Shared::selection_denied`).
+    /// [`Shared::selection_denied()`]).
     pub fn selection_denied(&self) -> bool {
         self.shared.selection_denied()
     }
 
-    /// What the last start could not load of the saved history (see `Shared::load_damage`).
+    /// What the last start could not load of the saved history (see [`Shared::load_damage()`]).
     pub fn load_damage(&self) -> Option<service::LoadDamage> {
         self.shared.load_damage()
+    }
+
+    /// How many damaged history files the user's clear would delete too (see
+    /// [`Shared::damaged_files`]).
+    pub fn damaged_files(&self) -> usize {
+        self.shared.damaged_files()
+    }
+
+    /// Whether deletes last only until a restart (see [`Shared::saving_off`]).
+    pub fn saving_off(&self) -> bool {
+        self.shared.saving_off()
     }
 
     /// The copy-on-select switches applied now.
@@ -613,22 +630,22 @@ impl ClipboardHandle {
         self.shared.set_on_select_rule_change(Arc::new(callback));
     }
 
-    /// "Never save from this entry's app": see `Shared::never_save`.
+    /// "Never save from this entry's app": see [`Shared::never_save`].
     pub fn never_save(&self, id: &str) -> Result<Option<AppId>> {
         self.shared.never_save(id)
     }
 
-    /// "Always delete passwords from this entry's app": see `Shared::delete_passwords_from`.
+    /// "Always delete passwords from this entry's app": see [`Shared::delete_passwords_from`].
     pub fn delete_passwords_from(&self, id: &str) -> Result<Option<AppId>> {
         self.shared.delete_passwords_from(id)
     }
 
-    /// Undoes the last `never_save`; see `Shared::undo_never_save`.
+    /// Undoes the last [`Self::never_save`]; see [`Shared::undo_never_save`].
     pub fn undo_never_save(&self) -> Result<bool> {
         self.shared.undo_never_save()
     }
 
-    /// Ends the undo window of the last `never_save`, deleting its files.
+    /// Ends the undo window of the last [`Self::never_save`], deleting its files.
     pub fn finish_never_save(&self) {
         self.shared.finish_never_save();
     }
@@ -643,28 +660,29 @@ impl ClipboardHandle {
         self.shared.secret_settings()
     }
 
-    /// "Keep" on a likely password: see `Shared::keep_secret`.
+    /// "Keep" on a likely password: see [`Shared::keep_secret`].
     pub fn keep_secret(&self, id: &str) -> Result<bool> {
         self.shared.keep_secret(id)
     }
 
-    /// The likely password held back now (for `service::PASSWORD_UNDO_WINDOW`): `keep_held`
-    /// stores it, `undo_never_save` brings back one held by a `Passwords` rule.
+    /// The likely password held back now (for [`service::PASSWORD_UNDO_WINDOW`]):
+    /// [`Self::keep_held`] stores it, [`Self::undo_never_save`] brings back one held by an
+    /// [`AppRule::Passwords`] rule.
     pub fn held_password(&self) -> Option<service::HeldCopy> {
         self.shared.held_password()
     }
 
-    /// "Keep" on a held password: see `Shared::keep_held`.
+    /// "Keep" on a held password: see [`Shared::keep_held`].
     pub fn keep_held(&self) -> Result<bool> {
         self.shared.keep_held()
     }
 
-    /// What an agent's deletes hold now (see `toolcrab_core::as_agent`).
+    /// What an agent's deletes hold now (see [`toolcrab_core::as_agent`]).
     pub fn agent_delete(&self) -> Option<service::AgentDelete> {
         self.shared.agent_delete()
     }
 
-    /// Brings back every entry an agent's deletes hold: see `Shared::undo_agent_delete`.
+    /// Brings back every entry an agent's deletes hold: see [`Shared::undo_agent_delete`].
     pub fn undo_agent_delete(&self) -> Result<usize> {
         self.shared.undo_agent_delete()
     }
@@ -1370,7 +1388,6 @@ mod tests {
         run(&mut registry, commands::PIN, json!({ "entry": "3" })).unwrap();
         let pinned_id = id_at(&mut registry, 1);
         run(&mut registry, commands::COPY, json!({ "entry": pinned_id })).unwrap();
-        // The copy comes back through the poll; once it was dealt with, nothing moved.
         assert!(pasteboard.wait_poll(), "the own write dealt with");
         let items = wait_list(&mut registry, |_| true);
         assert_eq!(
@@ -1511,25 +1528,21 @@ mod tests {
         );
         let items = wait_list(&mut registry, |_| true);
         assert_eq!(previews(&items), ["b", "d", "c", "a"]);
-        // Index 1 now means `b`.
         assert_eq!(
             run(&mut registry, commands::GET, json!({ "entry": "1" })).unwrap(),
             json!({ "type": "text", "text": "b" })
         );
-        // Pin by id, an entry from the end.
         let id_a = id_at(&mut registry, 4);
         run(&mut registry, commands::PIN, json!({ "entry": id_a })).unwrap();
         assert_eq!(
             previews(&wait_list(&mut registry, |_| true)),
             ["b", "a", "d", "c"]
         );
-        // Pinning twice changes nothing.
         run(&mut registry, commands::PIN, json!({ "entry": "1" })).unwrap();
         assert_eq!(
             previews(&wait_list(&mut registry, |_| true)),
             ["b", "a", "d", "c"]
         );
-        // Unpin `b`: it returns to its copy-order place among the unpinned.
         assert_eq!(
             run(&mut registry, commands::UNPIN, json!({ "entry": "1" })).unwrap(),
             json!({ "id": id_b, "pinned": false })
@@ -1701,8 +1714,8 @@ mod tests {
             &pasteboard,
             &[text("a"), text("b"), text("c"), text("d"), text("e")],
         );
-        run(&mut registry, commands::PIN, json!({ "entry": "4" })).unwrap(); // b
-        run(&mut registry, commands::DELETE, json!({ "entry": "3" })).unwrap(); // d
+        run(&mut registry, commands::PIN, json!({ "entry": "4" })).unwrap();
+        run(&mut registry, commands::DELETE, json!({ "entry": "3" })).unwrap();
         let before = summary(&wait_list(&mut registry, |_| true));
         assert_eq!(
             before
@@ -1723,7 +1736,6 @@ mod tests {
 
     #[test]
     fn a_change_listener_runs_after_the_copy_is_in_the_history() {
-        // Listening before the start makes the load's notification part of what is seen.
         let (mut registry, pasteboard, _dir, handle) = setup("feat-notify-order", false);
         let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
         let (reader, record) = (handle.shared.clone(), seen.clone());
@@ -1749,7 +1761,6 @@ mod tests {
 
     #[test]
     fn handle_reports_changes_and_is_empty_while_stopped() {
-        // Listening before the start, so every notification of this service is counted.
         let (mut registry, pasteboard, _dir, handle) = setup("feat-handle", false);
         let changes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let counter = changes.clone();
@@ -1776,7 +1787,6 @@ mod tests {
         );
         assert!(handle.entries()[0].pinned);
 
-        // A failed command changes nothing and does not notify.
         let _ = run(&mut registry, commands::DELETE, json!({ "entry": "nope" }));
         assert_eq!(
             changes.load(std::sync::atomic::Ordering::SeqCst),
@@ -2025,8 +2035,6 @@ mod tests {
     }
 
     fn settings_from(text: &str) -> toolcrab_core::Settings {
-        // A counter, not the text length: two texts of one length in parallel tests would share
-        // (and delete) one directory.
         static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let tmp = test_dir(&format!("cfg-{n}"));

@@ -1,5 +1,5 @@
 //! The current user's processes and their listening TCP ports, through libproc (no `ps` or
-//! `lsof`). Another user's processes cannot be read here.
+//! `lsof`). Of another user's process only the short record of [`process()`] can be read.
 
 use std::ffi::{CStr, c_int, c_void};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
@@ -127,7 +127,6 @@ fn pid_info<T: Copy>(pid: Pid, flavor: c_int) -> Option<T> {
     (filled == size).then(|| unsafe { value.assume_init() })
 }
 
-/// Every pid on the system.
 fn all_pids() -> Vec<Pid> {
     // SAFETY: a null buffer asks for the count only.
     let count = unsafe { libc::proc_listallpids(std::ptr::null_mut(), 0) };
@@ -146,7 +145,6 @@ fn all_pids() -> Vec<Pid> {
 }
 
 fn text(chars: &[libc::c_char]) -> String {
-    // The kernel NUL-terminates these fields inside their fixed size.
     let bytes: Vec<u8> = chars
         .iter()
         .take_while(|c| **c != 0)
@@ -300,7 +298,6 @@ fn procargs2(bytes: &[u8]) -> Option<Vec<String>> {
     (args.len() == count && (count == 0 || !rest.is_empty())).then_some(args)
 }
 
-/// The working directory of `pid`.
 pub(crate) fn working_dir(pid: Pid) -> Option<String> {
     let info: libc::proc_vnodepathinfo = pid_info(pid, libc::PROC_PIDVNODEPATHINFO)?;
     // SAFETY: `vip_path` is a NUL-terminated C string inside its fixed buffer.

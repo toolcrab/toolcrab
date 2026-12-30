@@ -8,6 +8,7 @@ use gpui::prelude::*;
 use gpui::{App, Context, ElementId, SharedString, Window, WindowTextSystem, div, px};
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::{ActiveTheme, v_flex};
+use toolcrab_ui::clicks::OnFirstClick;
 use toolcrab_ui::{i18n, key, tokens};
 
 use super::card::{self, BORDER, PADDING, TEXT_LINE};
@@ -45,7 +46,7 @@ fn height(content: Content) -> f32 {
         + buttons * (tokens::GAP + BUTTON_HEIGHT)
 }
 
-/// The names of `folders`, long ones cut, and how many more there are after `MAX_NAMES`.
+/// The names of `folders`, long ones cut, and how many more there are after [`MAX_NAMES`].
 pub(super) fn names(folders: &[PathBuf], locale: &str) -> String {
     let names: Vec<String> = folders.iter().map(|folder| short_name(folder)).collect();
     listed(&names, locale)
@@ -61,7 +62,7 @@ pub(super) fn short_name(folder: &Path) -> String {
     format!("{}…", start.trim_end())
 }
 
-/// The first `MAX_NAMES` of `names` and how many more there are.
+/// The first [`MAX_NAMES`] of `names` and how many more there are.
 pub(super) fn listed(names: &[String], locale: &str) -> String {
     let more = names.len().saturating_sub(MAX_NAMES);
     let names = names[..names.len() - more].join(", ");
@@ -121,7 +122,6 @@ impl LauncherModel {
         let font = gpui::font(cx.theme().font_family.clone());
         let (size, width) = (px(tokens::TEXT_BODY), width - 2.0 * (PADDING + BORDER));
         let lines = match toolcrab_ui::wrapped_lines_in(&text, font, size, width, text_system) {
-            // It cannot be shaped: nothing of it shows then.
             usize::MAX => 1,
             lines => lines,
         };
@@ -140,8 +140,10 @@ impl LauncherSection {
     }
 
     /// Measures the notice at the section's width. Holds the rows that it moves when other folders
-    /// are refused than at the last call or the second button came or went, unless the user did something since then
-    /// that shows or hides it (`refused_seen` is `None`).
+    /// are refused than at the last call or the second button came or went, unless the user did
+    /// something since then that shows or hides it (`refused_seen` is `None`).
+    ///
+    /// Decision record: `docs/adr/0049-launcher-render-follows-state.md`.
     pub(super) fn measure_refused(&mut self, window: &mut Window, cx: &App) {
         let model = self.model.read(cx);
         let (files, filter, width) = (self.file_state, self.filter, self.width.get());
@@ -159,7 +161,6 @@ impl LauncherSection {
             if is_by_itself && !self.tiles.is_empty() {
                 self.guard.hold_every(cx.background_executor().now());
             }
-            // For the island, which read this section's height before.
             window.request_animation_frame();
         }
     }
@@ -185,7 +186,7 @@ impl LauncherSection {
             .outline()
             .w_full()
             .h(px(BUTTON_HEIGHT))
-            .on_click(cx.listener(|this, _, _, cx| {
+            .on_first_click(cx.listener(|this, _, _, cx| {
                 // The panel may close as soon as the settings come to the front.
                 this.keep_search(cx);
                 this.model.read(cx).open_folder_access();
@@ -201,7 +202,7 @@ impl LauncherSection {
                 .ghost()
                 .w_full()
                 .h(px(BUTTON_HEIGHT))
-                .on_click(move |_, _, cx| {
+                .on_first_click(move |_, _, cx| {
                     let refused = model.read(cx).refused_themselves.clone();
                     remove_all(&refused, cx);
                 })

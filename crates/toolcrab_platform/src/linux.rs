@@ -8,12 +8,11 @@
 //! procfs gives the machine load, sysfs or `nvidia-smi` the GPU's;
 //! `xdg-open` and the file manager open and show files; file previews come from the shared
 //! thumbnail cache; processes come from procfs (its reader is plain Rust too); apps come from
-//! the desktop entries (`gio launch` starts them) and their icons from the icon theme; the Wayland
-//! module is an empty placeholder for a native Wayland backend not written yet.
+//! the desktop entries (`gio launch` starts them) and their icons from the icon theme.
 //! The portal's Settings give reduce motion; the password database the user's names; sysfs and
 //! procfs the machine facts; programs on `PATH` the terminal and the system sounds. Audio
 //! (devices, mutes, balance, per-app volume and level meters) goes over the PulseAudio
-//! native protocol (`pulse-native`); everything above the socket is plain Rust.
+//! native protocol; everything above the socket is plain Rust.
 
 use crate::PanelWindow;
 use session::Protocol;
@@ -43,12 +42,13 @@ pub(crate) mod paste;
 #[cfg(target_os = "linux")]
 pub(crate) mod portal;
 #[cfg(target_os = "linux")]
-pub(crate) mod primary;
-#[cfg(target_os = "linux")]
 pub(crate) mod processes;
 pub mod procfs;
 pub mod programs;
 pub mod remote_desktop;
+#[cfg(any(all(test, unix), target_os = "linux"))]
+pub(crate) mod removal_facts;
+pub mod removal_units;
 pub mod restart;
 pub mod screens;
 pub mod selection;
@@ -61,8 +61,6 @@ pub mod thumbnail_cache;
 #[cfg(target_os = "linux")]
 pub(crate) mod tray;
 pub mod user;
-#[cfg(target_os = "linux")]
-mod wayland;
 #[cfg(target_os = "linux")]
 mod x11;
 
@@ -130,7 +128,7 @@ pub(crate) fn launch(command: std::process::Command) -> anyhow::Result<()> {
 
 /// How the popover's window is made where the app's windows use `backend`: X11 window managers
 /// give an override-redirect pop-up no keyboard focus, so there it is a managed window that
-/// `finish_panel` makes a panel.
+/// [`crate::finish_panel`] makes a panel.
 pub fn panel_window_for(backend: Protocol) -> PanelWindow {
     match backend {
         Protocol::X11 => PanelWindow::Managed,
@@ -257,7 +255,7 @@ pub const BUS_PROBES_LATER: usize = 8;
 
 /// The tray's, the hotkeys', the paste keys', the media keys', keep awake's and the colour
 /// picker's support, asked on one session bus connection that must answer within
-/// `tray::PROBE_TIMEOUT` in all; `None` when it does not.
+/// [`tray::PROBE_TIMEOUT`] in all; `None` when it does not.
 #[cfg(target_os = "linux")]
 pub(crate) fn bus_support() -> Option<BusSupport> {
     let x11 = session::current().is_some_and(|session| x11_reachable(&session));
@@ -289,7 +287,7 @@ pub(crate) fn bus_support() -> Option<BusSupport> {
 }
 
 /// Asks the session bus again in the background, the pause growing, until it answers (the
-/// capabilities then take what it offers) or `BUS_PROBES_LATER` asks failed.
+/// capabilities then take what it offers) or [`BUS_PROBES_LATER`] asks failed.
 #[cfg(target_os = "linux")]
 pub(crate) fn probe_bus_later() {
     let spawned = std::thread::Builder::new()
@@ -319,7 +317,8 @@ pub fn x11_reachable(session: &session::Session) -> bool {
     session.protocol == Protocol::X11 || session.xwayland
 }
 
-/// The clipboard watch: an X server with XFIXES that answers within `clipboard::PROBE_TIMEOUT`.
+/// The clipboard watch: an X server with XFIXES that answers within
+/// [`clipboard::PROBE_TIMEOUT`].
 #[cfg(target_os = "linux")]
 pub(crate) fn pasteboard_support() -> crate::Support {
     if !session::current().is_some_and(|session| x11_reachable(&session)) {
@@ -328,20 +327,6 @@ pub(crate) fn pasteboard_support() -> crate::Support {
     match tray::within(clipboard::PROBE_TIMEOUT, clipboard::has_xfixes) {
         Some(true) => crate::Support::Available,
         Some(false) | None => crate::Support::Absent,
-    }
-}
-
-/// Copy on select where the clipboard watch has `pasteboard`: only in an X11 session, where
-/// every app's selection is the PRIMARY; XWayland sees only X11 apps' selections. Not used by
-/// `capabilities` for now, which holds copy on select to macOS.
-pub fn selection_copy_for(
-    session: &session::Session,
-    pasteboard: crate::Support,
-) -> crate::Support {
-    if session.protocol == Protocol::X11 && pasteboard.usable() {
-        crate::Support::Available
-    } else {
-        crate::Support::Absent
     }
 }
 
@@ -577,32 +562,6 @@ mod tests {
             "said to be X11; the probe still has to reach the server"
         );
         assert!(!x11_reachable(&session(&[])));
-    }
-
-    #[test]
-    fn copy_on_select_is_offered_only_in_an_x11_session_with_the_clipboard_watch() {
-        use crate::Support::{Absent, Available};
-        let session = |vars: &[(&str, &str)]| {
-            session::detect(|name| {
-                vars.iter()
-                    .find(|(key, _)| *key == name)
-                    .map(|(_, value)| value.to_string())
-            })
-        };
-        let x11 = session(&[("DISPLAY", ":0")]);
-        assert_eq!(selection_copy_for(&x11, Available), Available);
-        assert_eq!(
-            selection_copy_for(&x11, Absent),
-            Absent,
-            "no XFIXES or no server"
-        );
-        for other in [
-            session(&[("WAYLAND_DISPLAY", "wayland-0"), ("DISPLAY", ":0")]),
-            session(&[("WAYLAND_DISPLAY", "wayland-0")]),
-            session(&[]),
-        ] {
-            assert_eq!(selection_copy_for(&other, Available), Absent, "{other:?}");
-        }
     }
 
     #[test]

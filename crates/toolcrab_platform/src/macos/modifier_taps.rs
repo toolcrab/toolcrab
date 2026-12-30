@@ -1,11 +1,11 @@
-//! Double-tap hotkeys (`Key::Twice`) from AppKit's `flagsChanged` events: other apps' through
-//! a global monitor, ours through a local one, both on the main thread. A key typed between the
-//! taps is seen through the event source's time of the last key press, which needs no
-//! permission (a global key-down monitor would need Accessibility). Which of a modifier's two
-//! keys is held comes from the flags' device bits: a `flagsChanged`'s key code names the key
-//! that changed, not whether it went down while the other one is held. Key-downs, all or Escape
-//! only, are watched the same way, a global and a local monitor; that global key-down monitor
-//! needs Accessibility, and without it other apps' keys go unseen.
+//! Double-tap hotkeys ([`crate::hotkey::Key::Twice`]) from AppKit's `flagsChanged` events: other
+//! apps' through a global monitor, ours through a local one, both on the main thread. A key typed
+//! between the taps is seen through the event source's time of the last key press, which needs no
+//! permission (a global key-down monitor would need Accessibility). Which of a modifier's two keys
+//! is held comes from the flags' device bits: a `flagsChanged`'s key code names the key that
+//! changed, not whether it went down while the other one is held. Key-downs, all or Escape only,
+//! are watched the same way, a global and a local monitor; that global key-down monitor needs
+//! Accessibility, and without it other apps' keys go unseen.
 
 use std::cell::RefCell;
 use std::ptr::NonNull;

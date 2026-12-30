@@ -1,6 +1,6 @@
 //! Downloads over HTTPS: a file with resume, checked against its size and sha256 before it is
-//! installed, a model made of a set of such files (`set`), and a small text request
-//! (`Http::get_text`). Portable: no UI and no per-OS code outside the `testing` helpers
+//! installed, a model made of a set of such files ([`set`]), and a small text request
+//! ([`Http::get_text`]). Portable: no UI and no per-OS code outside the test helpers
 //! (feature `test-support`).
 
 mod http;
@@ -47,7 +47,7 @@ pub struct Model {
 }
 
 impl Model {
-    /// The file as `download` and `set` download, check and remove it.
+    /// The file as [`download`] and [`set`] download, check and remove it.
     pub const fn fetch_file(&self) -> File<'static> {
         File {
             name: self.file,
@@ -58,7 +58,7 @@ impl Model {
     }
 }
 
-/// `progress` is called each time this many more bytes are on disk, and at the end.
+/// Progress is reported each time this many more bytes are on disk, and at the end.
 pub const PROGRESS_STEP: u64 = 1 << 20;
 const BUF_SIZE: usize = 64 << 10;
 
@@ -73,7 +73,7 @@ pub enum DownloadError {
     Disk(io::Error),
     /// The file has the wrong size or sha256. The `.part` is removed.
     Corrupt,
-    /// `cancel` was set. The `.part` is kept for a resume.
+    /// The cancel flag was set. The `.part` is kept for a resume.
     Cancelled,
 }
 
@@ -95,11 +95,12 @@ impl std::error::Error for DownloadError {}
 ///
 /// The bytes go to `<file>.part`, which a later call resumes. The file is renamed to its final
 /// name only when its size is `file.bytes` and its sha256 is `file.sha256`. A file already
-/// installed passes the same check before it is returned without a request; one that fails it
-/// is removed and downloaded again. `cancel` is checked between reads, also while an installed
-/// file or a `.part` is hashed. `progress(done, total)` gets bytes on disk (while checking: bytes
-/// checked so far) and `file.bytes`, never decreasing except back to 0 when an installed file
-/// fails its check or the server ignores the resume and sends the whole file again.
+/// installed passes the same check before it is returned without a request; one with another
+/// sha256 is removed and downloaded again, one of another size stays until the download replaces
+/// it. `cancel` is checked between reads, also while an installed file or a `.part` is hashed.
+/// `progress(done, total)` gets bytes on disk (while checking: bytes checked so far) and
+/// `file.bytes`, never decreasing except back to 0 when an installed file fails its check or the
+/// server ignores the resume and sends the whole file again.
 pub fn download(
     file: &File,
     dir: &Path,
@@ -204,7 +205,7 @@ pub fn download(
     finish(file, &part_path, done, hasher, &target)
 }
 
-/// Where `download` keeps the bytes of file `name` in `dir` until they are checked.
+/// Where [`download`] keeps the bytes of file `name` in `dir` until they are checked.
 fn part_path(dir: &Path, name: &str) -> PathBuf {
     dir.join(format!("{name}.part"))
 }
@@ -253,8 +254,9 @@ fn hash_file(
     }
 }
 
-/// Hashes the file at `path`, reporting `progress(checked, total)` every `PROGRESS_STEP` and at
-/// its end; returns the hasher and the last value reported. `Cancelled` when `cancel` is set.
+/// Hashes the file at `path`, reporting `progress(checked, total)` every [`PROGRESS_STEP`] and at
+/// its end; returns the hasher and the last value reported. [`DownloadError::Cancelled`] when
+/// `cancel` is set.
 fn hash_checked(
     path: &Path,
     total: u64,

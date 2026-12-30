@@ -1,10 +1,10 @@
 //! The app's settings registry (each module's declarations, collected here), the
 //! `settings.list`, `settings.get`, `settings.set` and `settings.reset` commands and
 //! `toolcrab.capabilities` for the CLI and agents. A change is checked, stored and applied at
-//! once (`change`); the Settings window writes through the same path (`change_by_user`). Writes from
-//! an agent pass the guard of `toolcrab_core::setting::check_write`, also for the commands
+//! once ([`change`]); the Settings window writes through the same path ([`change_by_user`]). Writes
+//! from an agent pass the guard of [`toolcrab_core::setting::check_write`], also for the commands
 //! that edit a protected table; any other call of an agent needs the switches its command's
-//! spec declares (`CommandSpec::gated`, checked in `check_agent_call`).
+//! spec declares ([`CommandSpec::gated`], checked in [`check_agent_call`]).
 
 use std::time::Instant;
 
@@ -67,7 +67,6 @@ pub fn all(features: &[FeatureInfo]) -> Vec<SettingSpec> {
     specs.extend(crate::widgets::settings(crate::widgets::Place::Island));
     specs.extend(crate::widgets::settings(crate::widgets::Place::Home));
     let mut features = feature_settings(&crate::features::uis());
-    // The pill's keys follow the clipboard's in `[selection]`.
     let after_selection = features
         .iter()
         .rposition(|spec| spec.section == toolcrab_clipboard::SELECTION)
@@ -89,7 +88,9 @@ fn feature_settings(uis: &UiRegistry) -> Vec<SettingSpec> {
     uis.iter().flat_map(|ui| ui.settings()).collect()
 }
 
-/// The settings commands and `toolcrab.capabilities`, for the command list and the MCP tools.
+/// The settings commands and `toolcrab.capabilities`.
+///
+/// Decision record: `docs/adr/0051-agent-facing-commands.md`.
 pub fn specs() -> Vec<CommandSpec> {
     let name = json!({
         "type": "string",
@@ -138,7 +139,6 @@ pub fn specs() -> Vec<CommandSpec> {
                 "type": "object",
                 "properties": {
                     "key": name,
-                    // No `type`: an agent may send the JSON type itself (see the description).
                     "value": {
                         "description": "The new value, as the setting's type (see settings.list): \
                                         true or false, a whole number, a word, or a list of words or \
@@ -175,15 +175,12 @@ pub fn specs() -> Vec<CommandSpec> {
     ]
 }
 
-/// The commands the app itself runs, next to the features': the settings commands,
-/// `toolcrab.capabilities`, the commands for its windows (`ui_commands`), `agents.log`,
-/// `events.list` and `report.open`, whatever this system offers.
+/// The commands the app itself runs, next to the features', whatever this system offers.
 pub fn app_specs() -> Vec<CommandSpec> {
     app_specs_on(&toolcrab_platform::Capabilities::ALL)
 }
 
-/// `app_specs` where the session offers `capabilities` (`ui_commands::specs_on`): what the app
-/// offers the CLI and agents.
+/// [`app_specs`] where the session offers `capabilities`: what the app offers the CLI and agents.
 pub fn app_specs_on(capabilities: &toolcrab_platform::Capabilities) -> Vec<CommandSpec> {
     let mut all = specs();
     all.extend(crate::ui_commands::specs_on(capabilities));
@@ -195,9 +192,8 @@ pub fn app_specs_on(capabilities: &toolcrab_platform::Capabilities) -> Vec<Comma
     all
 }
 
-/// Runs a command that arrived over the socket: the settings and window commands here, every
-/// other one through the feature registry. `commands` lists both. The CLI's path; an allowed
-/// agent's call goes through [`dispatch_agent`].
+/// Runs a command that arrived over the socket, the app's or a feature's; an allowed agent's call
+/// goes through [`dispatch_agent`].
 pub fn dispatch(command: Command, caller: Caller, cx: &mut App) -> Result<Value, CommandError> {
     dispatch_as(command, caller, None, cx)
 }
@@ -221,6 +217,7 @@ fn dispatch_as(
     }
 }
 
+/// Decision record: `docs/adr/0051-agent-facing-commands.md`.
 fn run_as(
     command: Command,
     caller: Caller,
@@ -270,16 +267,18 @@ fn run_as(
     if command.name == crate::crash::agent_report::OPEN {
         return crate::crash::agent_report::run(&command, call.map(|call| call.key), cx);
     }
-    if crate::ui_commands::handles(&command.name) {
-        return crate::ui_commands::run(command, caller, cx);
-    }
-    if crate::update::handles(&command.name) {
+    let ui = crate::ui_commands::handles(&command.name);
+    if ui || crate::update::handles(&command.name) {
         if caller != Caller::Cli
             && let Some(refusal) = user_only_refusal(declared(&command.name), &command.args)
         {
             return Err(failed(refusal));
         }
-        return crate::update::run(&command, cx);
+        return if ui {
+            crate::ui_commands::run(command, caller, cx)
+        } else {
+            crate::update::run(&command, cx)
+        };
     }
     if let Some(error) = unsupported(&command.name, &toolcrab_platform::capabilities()) {
         return Err(error);
@@ -300,7 +299,6 @@ fn run_as(
     };
     let specs = all_now(cx);
     let Some(call) = call else {
-        // Only the CLI comes here today; the guard stays for any other caller.
         check_agent_command(
             &specs,
             spec,
@@ -349,8 +347,6 @@ fn run_as(
     if let Some(granted) = checked? {
         command.args = granted;
     }
-    // An agent's clipboard deletes are held so the user can bring them back; its dictation
-    // stops and retries never press Enter.
     toolcrab_core::as_agent(agent, || cx.global_mut::<Features>().0.dispatch(command))
 }
 
@@ -390,7 +386,7 @@ pub(crate) fn declared(name: &str) -> Option<&'static CommandSpec> {
     .find(|spec| spec.name == name)
 }
 
-/// The property of a command whose entry the guard judges (`When::NamesPrivate`).
+/// The property of a command whose entry the guard judges ([`When::NamesPrivate`]).
 fn names_entry(spec: Option<&CommandSpec>) -> Option<&'static str> {
     spec?.rules.gates.iter().find_map(|gate| match gate.when {
         When::NamesPrivate(arg) => Some(arg),
@@ -425,7 +421,7 @@ pub(crate) fn compared_entry(spec: Option<&CommandSpec>) -> Option<&'static str>
 
 /// `command`'s arguments as a grant is matched, over the clipboard `entries` (`None`: the
 /// clipboard is not running); `None` (nothing to ask) when its entry is gone or its feature is
-/// not `running`. `command` already names the entry `names_entry` judges by its lasting name.
+/// not `running`. `command` already names the entry [`names_entry`] judges by its lasting name.
 fn compared_args(
     spec: Option<&CommandSpec>,
     command: &Command,
@@ -446,9 +442,9 @@ fn compared_args(
 }
 
 /// The guard for an agent's call of a feature command (the CLI passes): every switch `spec`
-/// declares (`CommandSpec::gated`) that the call needs must be on, and a command that edits a
-/// protected table passes `check_write`. `names_private` says whether a text argument names
-/// something private (a likely password in the clipboard history). A refusal says what, why
+/// declares ([`CommandSpec::gated`]) that the call needs must be on, and a command that edits a
+/// protected table passes [`setting::check_write`]. `names_private` says whether a text argument
+/// names something private (a likely password in the clipboard history). A refusal says what, why
 /// and where the user allows it.
 fn check_agent_command(
     specs: &[SettingSpec],
@@ -478,9 +474,9 @@ fn check_agent_command(
     )
 }
 
-/// The refusal of an agent's call of a `user_only` feature command (`dictation.start`), or
-/// of one whose `args` make it the user's (`CommandSpec::user_only_in`): no switch and no grant
-/// lets it run.
+/// The refusal of an agent's call of a command only the user runs (`dictation.start`), or of one
+/// whose `args` make it the user's ([`CommandSpec::user_only_in`]): no switch and no grant lets it
+/// run.
 fn user_only_refusal(spec: Option<&CommandSpec>, args: &Value) -> Option<String> {
     let spec = spec.filter(|spec| spec.user_only_in(args))?;
     let what = match spec.rules.user_only_with {
@@ -525,7 +521,7 @@ fn refused_gates(
 /// What [`check_agent_call`] needs to allow a call once or ask the user to.
 struct Asking<'a> {
     call: Call,
-    /// The call's arguments as a grant is matched (`compared_args`); `None` asks nothing.
+    /// The call's arguments as a grant is matched ([`compared_args`]); `None` asks nothing.
     compared: &'a dyn Fn() -> Option<Value>,
     /// The agent log's line for the call, for a new request.
     summary: &'a dyn Fn() -> String,
@@ -682,7 +678,8 @@ fn run(command: Command, caller: Caller, cx: &mut App) -> Result<Value, CommandE
 }
 
 /// The value `settings.set` stores for `given`: text is read like the CLI's text, a boolean,
-/// number or list is taken as it is (then `validate` checks it). Null and objects are refused.
+/// number or list is taken as it is (then [`setting::validate`] checks it). Null and objects are
+/// refused.
 fn set_value(spec: &SettingSpec, given: &Value) -> Result<Value, String> {
     let name = spec.name();
     match given {
@@ -698,7 +695,8 @@ fn set_value(spec: &SettingSpec, given: &Value) -> Result<Value, String> {
     }
 }
 
-/// What a registry setting needs that this system lacks (`settings_window::setting_lacks`).
+/// What a registry setting needs that this system lacks
+/// ([`crate::settings_window::setting_lacks`]).
 type Lacks<'a> = &'a dyn Fn(&SettingSpec) -> Option<Capability>;
 
 /// Setting `name` among `specs`, if this system offers it (`lacks`): one it does not is
@@ -719,7 +717,7 @@ fn offered<'a>(
 }
 
 /// `settings.list`: every setting this system offers (`lacks`), or those of `section`, each as
-/// `shown` with `capabilities`. A section with none of them offered is `unsupported`.
+/// [`shown`] with `capabilities`. A section with none of them offered is `unsupported`.
 fn list(
     specs: &[SettingSpec],
     section: Option<&str>,
@@ -849,8 +847,8 @@ const NEVER_OFFERED: [&str; 1] = ["clipboard"];
 
 /// Adds to each saved list whose new defaults are offered once (`[island] sections`,
 /// `[island] quick`, `[popover] quick`) the defaults `capabilities` offers that it was not
-/// offered yet (`choice::with_new_defaults`), and records them in `<key>_offered` beside it.
-/// Whether a saved list changed.
+/// offered yet ([`toolcrab_core::choice::with_new_defaults`]), and records them in
+/// `<key>_offered` beside it. Whether a saved list changed.
 pub(crate) fn offer_new_defaults(
     settings: &mut Settings,
     capabilities: &toolcrab_platform::Capabilities,
@@ -928,8 +926,8 @@ fn shown(
 }
 
 /// The value `given` for `spec` checked as the caller sent it (a word of a list this system
-/// lacks is `unsupported`, then `validate`), with the words of `stored` this system lacks kept
-/// as they are, in their places (`merge_shown`).
+/// lacks is `unsupported`, then [`setting::validate`]), with the words of `stored` this system
+/// lacks kept as they are, in their places ([`merge_shown`]).
 fn with_hidden_words(
     spec: &SettingSpec,
     given: Value,
@@ -972,7 +970,7 @@ pub(crate) fn change(
     guarded_store(spec, value, caller, cx)
 }
 
-/// `change` of a value already checked: the agent guard, then `store`.
+/// [`change`] of a value already checked: the agent guard, then [`store`].
 fn guarded_store(
     spec: &SettingSpec,
     value: Value,
@@ -984,7 +982,7 @@ fn guarded_store(
     store(spec, value, cx)
 }
 
-/// The user's change of setting `name` in the Settings window: `change` without the agent
+/// The user's change of setting `name` in the Settings window: [`change`] without the agent
 /// guard, which is only for agents.
 pub(crate) fn change_by_user(
     name: &str,
@@ -1003,10 +1001,11 @@ fn store(spec: &SettingSpec, value: Value, cx: &mut App) -> Result<Value, Comman
     let previous = setting::read(settings::get(cx), spec);
     if spec.section == FEATURES {
         let on = value.as_bool().unwrap_or(true);
-        crate::set_feature_enabled(spec.key, on, cx).map_err(|detail| {
+        crate::set_feature_enabled(spec.key, on, cx).map_err(|fault| {
             failed(format!(
-                "`{}` did not start and stays off: {detail}",
-                spec.name()
+                "`{}` did not start and stays off: {}",
+                spec.name(),
+                fault.reason
             ))
         })?;
     } else {
@@ -1062,17 +1061,16 @@ fn note(restart: Option<&str>, saved: bool, held: Option<settings::Held>) -> Str
     }
 }
 
-/// What applies a stored change of `[section] key` live, for a command and the Settings window
-/// alike: the app's own sections here, a feature's sections by its `FeatureUi::live`. `None`: no
-/// apply function is known (a new setting without one; a test keeps this from happening).
-/// `[features]` goes through `set_feature_enabled` instead.
+/// What applies a stored change of `[section] key` live: the app's own sections here, a feature's
+/// sections by its [`toolcrab_ui::feature::FeatureUi::live`]. `None`: no apply function is known
+/// (a new setting without one; a test keeps this from happening). `[features]` goes through
+/// [`crate::set_feature_enabled`] instead.
+///
+/// Decision record: `docs/adr/0071-settings-and-log-writes.md`.
 pub(crate) fn live(section: &str, key: &str) -> Option<fn(&mut App)> {
     let nothing: fn(&mut App) = |_| {};
     Some(match (section, key) {
-        // `settings::update` applies a new theme; every window is redrawn after a change,
-        // which applies the capture mode and the tab order.
         ("", "theme") | ("general", "hide_from_capture" | "tab_order") => nothing,
-        // Read when the popover opens, at each notice, at each request, or at a (MCP) start.
         ("popover", "quick" | "section")
         | ("island", "notify_copy" | "notify_volume")
         | ("agents", _) => nothing,
@@ -1097,7 +1095,6 @@ pub(crate) fn live(section: &str, key: &str) -> Option<fn(&mut App)> {
             |cx| crate::widgets::apply(crate::widgets::Place::Home, cx)
         }
         (toolcrab_clipboard::SELECTION, "buttons" | "button_size" | "pinned") => crate::pill::apply,
-        // The clipboard runs the quick action Copy, the pill Read aloud.
         (toolcrab_clipboard::SELECTION, "quick_action") => |cx| {
             if let Some(apply) = crate::features::uis()
                 .get("clipboard")
@@ -1107,7 +1104,6 @@ pub(crate) fn live(section: &str, key: &str) -> Option<fn(&mut App)> {
             }
             crate::pill::apply(cx);
         },
-        // The clipboard owns the rest of `[selection]`: the quick action's gates.
         (toolcrab_clipboard::SELECTION, key) => {
             return crate::features::uis().get("clipboard")?.live(key);
         }
@@ -1593,7 +1589,6 @@ pub(crate) mod tests {
                         setting::write(&mut settings, &spec, &json!(word)).unwrap();
                         let chosen = crate::language::chosen_of(&settings);
                         let no_system: [&str; 0] = [];
-                        // A code must show that very language, whatever the Mac prefers.
                         (chosen == crate::language::SYSTEM
                             || resolve(chosen, &no_system, &available()) == chosen)
                             .then(|| chosen.to_string())
@@ -1606,7 +1601,6 @@ pub(crate) mod tests {
                             hover_modifier: word.to_string(),
                             ..Default::default()
                         };
-                        // Only "none" means no key; every other word must name one.
                         (settings.hover_modifier().is_some() != (*word == "none"))
                             .then(|| word.to_string())
                     }
@@ -1739,6 +1733,21 @@ pub(crate) mod tests {
                             settings
                                 .chosen_language()
                                 .unwrap_or(toolcrab_read_aloud::AUTO)
+                                .into(),
+                        )
+                    }
+                    "read_aloud.portuguese_numbers" => {
+                        let settings = toolcrab_read_aloud::ReadAloudSettings {
+                            portuguese_numbers: word.to_string(),
+                            ..Default::default()
+                        };
+                        Some(
+                            settings
+                                .chosen_portuguese()
+                                .map_or(
+                                    toolcrab_read_aloud::AUTO,
+                                    toolcrab_read_aloud::portuguese_word,
+                                )
                                 .into(),
                         )
                     }
@@ -1932,7 +1941,6 @@ pub(crate) mod tests {
             "rows of no registry setting: {unknown:?}"
         );
         let without: BTreeSet<String> = registry.difference(&shown).cloned().collect();
-        // Its row is left out where the system never tells it apart: no dead switch there.
         let hidden_here =
             (!toolcrab_platform::selection_tells_editability()).then_some("selection.read_only");
         assert_eq!(
@@ -2037,7 +2045,6 @@ pub(crate) mod tests {
                 "{open}: the agent notice shows whatever it says"
             );
         }
-        // That the agent notice shows with every switch off: agent_log's notice test.
     }
 
     #[test]
@@ -3607,7 +3614,6 @@ pub(crate) mod tests {
                     "{command} {section}"
                 );
             }
-            // The Agents tab shows what `agents.log` lists; connecting is the user's own act.
             let owner = match section {
                 crate::agent_hub::ID => "agents",
                 other => other,
@@ -3762,7 +3768,6 @@ pub(crate) mod tests {
             text.contains("com.example.Vault"),
             "the app rules are settings, not secrets"
         );
-        // No clipboard command runs: the answer has no entry, preview or text field.
         for command in shown["commands"].as_array().unwrap() {
             assert!(command.get("preview").is_none() && command.get("text").is_none());
         }
@@ -3812,7 +3817,10 @@ pub(crate) mod tests {
     }
 
     /// [`agent_call`] while the command's feature is `running` or not.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the call, the time, the permission, the config and the history are separate inputs of the decision, and each test varies its own"
+    )]
     fn agent_call_running(
         running: bool,
         once: &mut Once,

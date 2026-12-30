@@ -125,10 +125,9 @@ const PROTECTED_EXE_NAMES: &[&str] = &[
     "datagrip64.exe",
 ];
 
-/// Whether `app` is a browser, terminal or editor: true for an app in its kind's list or under
-/// its prefixes, by the exact id (of an exe, its file name), without regard to case: a helper
-/// such as `com.google.Chrome.helper` is not the browser. No AUMID is protected: no platform
-/// names an app by one.
+/// Whether `app` is a known browser, terminal or editor, by its exact id (of an exe, its file name;
+/// JetBrains IDEs by prefix), without regard to case: a helper such as `com.google.Chrome.helper`
+/// is not the browser. No AUMID is protected: no platform names an app by one.
 pub fn is_protected(app: &AppId) -> bool {
     let (apps, prefixes, id): (&[&str], &[&str], &str) = match app.kind {
         AppIdKind::Bundle => (PROTECTED_APPS, PROTECTED_PREFIXES, &app.value),
@@ -160,7 +159,7 @@ const OWN_APPS: [(AppIdKind, &str); 4] = [
     (AppIdKind::Desktop, "org.toolcrab.Toolcrab.dev"),
 ];
 
-/// Whether `app` is Toolcrab itself (`OWN_APPS`).
+/// Whether `app` is Toolcrab itself, the release or the dev build.
 pub fn is_own_app(app: &AppId) -> bool {
     OWN_APPS
         .iter()
@@ -171,8 +170,7 @@ pub fn is_own_app(app: &AppId) -> bool {
 const APPS_WITH_A_PANEL_ABOVE_SELECTION: [(AppIdKind, &str); 1] =
     [(AppIdKind::Bundle, "com.anthropic.claudefordesktop")];
 
-/// Whether `app` shows a panel of its own above a text selection
-/// (`APPS_WITH_A_PANEL_ABOVE_SELECTION`, exact kind and id).
+/// Whether `app` shows a panel of its own above a text selection, by its exact kind and id.
 pub fn shows_a_panel_above_selection(app: &AppId) -> bool {
     APPS_WITH_A_PANEL_ABOVE_SELECTION
         .iter()

@@ -367,7 +367,6 @@ fn the_second_button_takes_the_refused_folders_out_of_the_setting(cx: &mut TestA
         assert_eq!(rig.stored_folders(), (2, paths(&dir, &["Downloads"])));
         rig.apply();
         rig.wait("the notice goes", |rig| rig.lines() == 0);
-        // The second click of a double click must not open what moved under the pointer.
         assert!(rig.holds_every());
         rig.redraw();
         assert_eq!((rig.notice(), rig.bounds(NOTICE)), (None, None));
@@ -375,6 +374,30 @@ fn the_second_button_takes_the_refused_folders_out_of_the_setting(cx: &mut TestA
         assert_eq!(rig.titles(), ["Report Downloads.txt"]);
         assert_eq!(rig.rig.system.get(|world| world.folder_access_opened), 0);
     }
+}
+
+#[gpui::test]
+fn both_buttons_take_the_first_click_of_a_row(cx: &mut TestAppContext) {
+    let (mut rig, dir) = FileRig::choose_own("launcher-refused-row", &["Desktop"], cx);
+    let opened = |rig: &FileRig| rig.rig.system.get(|world| world.folder_access_opened);
+    let [open, skip] = [OPEN, SKIP].map(|id| rig.bounds(id).expect(id).center());
+    let click = |rig: &mut FileRig, at: Point<Pixels>, click_count| {
+        rig.rig.click_number(click_count, at.x.into(), at.y.into());
+    };
+    for click_count in [2, 3, 1, 2, 3] {
+        click(&mut rig, open, click_count);
+    }
+    wait_for("the first click", || opened(&rig) > 0);
+    for click_count in [2, 3] {
+        click(&mut rig, skip, click_count);
+        assert_eq!(rig.stored_folders().0, 1, "{click_count}");
+    }
+    let left = (2, paths(&dir, &["Documents", "Downloads"]));
+    for click_count in [1, 2] {
+        click(&mut rig, skip, click_count);
+        assert_eq!(rig.stored_folders(), left, "{click_count}");
+    }
+    assert_eq!(opened(&rig), 1);
 }
 
 #[gpui::test]
@@ -397,7 +420,6 @@ fn a_list_that_the_second_button_empties_is_not_filled_again(cx: &mut TestAppCon
         assert_eq!(rig.file_state(), FileState::NoFolders);
     }
     assert_eq!(stored(&mut rig.rig).len(), count, "nothing is stored");
-    // What the openings did not take was there to take.
     let model = rig.rig.model.clone();
     let offered = (rig.rig.window).read(|cx| model.read(cx).offered.clone());
     assert_eq!(json!(offered), paths(&dir, &card::NAMES));
@@ -433,7 +455,6 @@ fn only_a_refused_folder_that_is_chosen_itself_brings_the_second_button(cx: &mut
         rig.assert_first_height_counts(shown, width);
         let lines = rig.lines();
 
-        // The same folder, now chosen itself: the text stays as it is.
         let (home, docs) = (rig.dir.join("home"), rig.dir.join("docs"));
         rig.set_refused(&["Desktop"]);
         rig.rig.advance(OPEN_GUARD);
@@ -447,7 +468,6 @@ fn only_a_refused_folder_that_is_chosen_itself_brings_the_second_button(cx: &mut
         rig.assert_height_counts(two);
         rig.assert_first_height_counts(shown, width);
 
-        // Next to one that is refused below its chosen folder, which the button leaves.
         rig.refuse(&["Pictures"]);
         rig.set(true, &[&home, &docs, &rig.dir.join("Pictures")]);
         rig.wait("both", |rig| {
@@ -527,7 +547,6 @@ fn a_return_during_the_first_reading_reads_a_folder_with_a_new_access_again(
         let is_first = (rig.rig.window).read(|cx| model.read(cx).is_first_reading(&home));
         is_first && rig.disk.get(|world| world.standing == ["home"])
     });
-    // The walk meets the refusal and ends; its result waits for the time.
     let reads = rig.disk.get(|world| world.clock_reads);
     rig.disk.set(|world| {
         world.stuck_clock = true;
@@ -564,7 +583,6 @@ fn the_button_opens_the_settings_by_a_click_and_by_the_keyboard(cx: &mut TestApp
     rig.rig.click(button.x.into(), button.y.into());
     wait_for("the click", || opened(&rig) == 1);
     assert!(rig.rig.field_focused());
-    // After the chips and the refresh button.
     let to_button = "tab ".repeat(Filter::ALL.len() + 2);
     rig.rig.keys(&format!("{to_button}enter"));
     wait_for("Enter", || opened(&rig) == 2);
@@ -582,7 +600,6 @@ fn it_fits_in_every_language_width_and_layout(cx: &mut TestAppContext) {
         let mut rig = FileRig::open_as(&name, &[("a", "Mail")], true, false, shown, cx);
         rig.refuse(&["Desktop", "Documents", LONG, "Downloads"]);
         rig.rig.click_chip(Filter::Files);
-        // With the strip of times and a file under the notice.
         rig.rig.window.simulate_input("report");
         rig.wait("the files", |rig| rig.titles().len() == 2);
         for width in widths {
@@ -592,7 +609,6 @@ fn it_fits_in_every_language_width_and_layout(cx: &mut TestAppContext) {
                 window.update(|_, cx| cx.set_global(ShownLocale(locale)));
                 window.simulate_resize(size(px(width), px(800.0)));
                 window.run_until_parked();
-                // The rows follow the width one frame later.
                 rig.redraw();
 
                 let text = rig.notice().expect(&why);
@@ -699,7 +715,6 @@ fn no_row_is_held_when_the_user_shows_hides_or_wraps_the_notice(cx: &mut TestApp
         (wide, false),
         "an opening"
     );
-    // The access came while the section was away.
     rig.rig.click_chip(Filter::Files);
     rig.surface_away(|rig| {
         rig.disk.set(|world| world.unusable.clear());
@@ -725,11 +740,9 @@ fn under_all_it_stands_above_the_list_and_the_height_counts_it(cx: &mut TestAppC
         rig.assert_height_counts(blank);
         let chip_rows = rig.view(|view| view.chip_rows);
         rig.assert_first_height_counts(shown, width);
-        // It came by itself a moment ago.
         rig.rig.advance(OPEN_GUARD);
 
         rig.rig.click_chip(Filter::Files);
-        // The refresh button after the chips takes a row of its own in the narrow section.
         let rows = rig.view(|view| view.chip_rows) - chip_rows;
         assert_eq!(rows, usize::from(shown == Presentation::Popover));
         let mut under_files = blank;
@@ -841,7 +854,6 @@ impl FileRig {
             ("a refresh", Self::refresh_folders),
             ("a return", Self::leave_and_return),
         ];
-        // Only a refusal by privacy rules has a return read the folder.
         let is_private = self.refused() > 0;
         for (way, read) in ways.into_iter().take(if is_private { 3 } else { 2 }) {
             let at = format!("{at}: {way}");

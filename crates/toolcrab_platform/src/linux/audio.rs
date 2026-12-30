@@ -1,8 +1,8 @@
 //! Audio over the PulseAudio native protocol (real PulseAudio or pipewire-pulse): devices,
 //! mutes, balance, the default output and the playing processes. Everything but the socket
-//! (`system`) is plain Rust behind the [`server::Server`] seam, so it is tested on every OS
-//! with a fake. Volume taps and level meters (`tap`) change and record the apps' streams;
-//! what they changed is given back when they end (`restore`).
+//! ([`system`]) is plain Rust behind the [`server::Server`] seam, so it is tested on every OS
+//! with a fake. Volume taps and level meters ([`tap`]) change and record the apps' streams;
+//! what they changed is given back when they end ([`restore`]).
 
 pub mod balance;
 pub mod meter;

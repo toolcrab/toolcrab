@@ -8,6 +8,8 @@ use std::rc::Rc;
 use gpui::prelude::*;
 use gpui::{App, Div, ElementId, MouseButton, Stateful, Window, canvas, div};
 
+use crate::clicks::OnEachPress;
+
 /// The track's left edge in the window and its width, in points, as last laid out; the width is
 /// 0 until then.
 #[derive(Clone, Default)]
@@ -22,7 +24,7 @@ impl SeekTrack {
     /// The track, element `id`: a relative flex row centred on the cross axis, for the caller to
     /// size and fill. When `seekable`, a left mouse-down calls `on_x(x, width, window, cx)` with
     /// `x` from the track's left edge. A changed width draws the window again, so content that
-    /// depends on `width` follows.
+    /// depends on [`SeekTrack::width`] follows.
     pub fn element(
         &self,
         id: impl Into<ElementId>,
@@ -50,12 +52,13 @@ impl SeekTrack {
             .items_center()
             .child(measure)
             .when(seekable, |track| {
-                track
-                    .cursor_pointer()
-                    .on_mouse_down(MouseButton::Left, move |event, window, cx| {
+                track.cursor_pointer().on_each_press(
+                    Some(MouseButton::Left),
+                    move |event, window, cx| {
                         let (left, width) = bounds.get();
                         on_x(f32::from(event.position.x) - left, width, window, cx);
-                    })
+                    },
+                )
             })
     }
 }

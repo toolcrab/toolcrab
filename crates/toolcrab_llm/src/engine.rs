@@ -14,12 +14,12 @@ pub const CONTEXT: usize = 8192;
 /// The answer may run this many tokens past twice the user text (a prompt action writes headings
 /// and lists around a short text).
 pub const ANSWER_BASE: usize = 256;
-/// An answer that does not restate the text (`Options::restates`) never runs longer, in tokens.
+/// An answer that does not restate the text ([`Options::restates`]) never runs longer, in tokens.
 pub const ANSWER_CAP: usize = 2048;
 const _: () = assert!(ANSWER_CAP * 2 < CONTEXT, "the cap leaves room for a prompt");
 
 /// The most tokens an answer to a user text of `user_tokens` may take when it does not restate
-/// the text: twice the text plus `ANSWER_BASE`, at most `ANSWER_CAP`.
+/// the text: twice the text plus [`ANSWER_BASE`], at most [`ANSWER_CAP`].
 pub fn answer_bound(user_tokens: usize) -> usize {
     grown(user_tokens).min(ANSWER_CAP)
 }
@@ -29,10 +29,10 @@ fn grown(user_tokens: usize) -> usize {
 }
 
 /// The answer bound of a prompt of `prompt_tokens` holding a user text of `user_tokens`, in a
-/// context of `window` tokens; `Error::TooLong` when they do not fit. `opts.max_tokens` wins;
-/// else an answer that restates the text (`Options::restates`) may take twice the text plus
-/// `ANSWER_BASE`, at most the room the prompt leaves in the window, and the text is refused
-/// when that room is smaller than the text; any other answer takes `answer_bound`.
+/// context of `window` tokens; [`Error::TooLong`] when they do not fit. `opts.max_tokens` wins;
+/// else an answer that restates the text ([`Options::restates`]) may take twice the text plus
+/// [`ANSWER_BASE`], at most the room the prompt leaves in the window, and the text is refused
+/// when that room is smaller than the text; any other answer takes [`answer_bound`].
 pub fn fit(
     prompt_tokens: usize,
     user_tokens: usize,
@@ -54,7 +54,7 @@ pub fn fit(
     Ok(bound)
 }
 
-/// `Error::TooLong` unless a prompt of `prompt_tokens` and an answer of `bound` fit in `window`.
+/// [`Error::TooLong`] unless a prompt of `prompt_tokens` and an answer of `bound` fit in `window`.
 pub(crate) fn check_fits(prompt_tokens: usize, bound: usize, window: usize) -> Result<()> {
     let tokens = prompt_tokens.saturating_add(bound);
     if tokens > window {
@@ -74,11 +74,11 @@ pub struct Options {
     pub temperature: f32,
     /// The seed of the sampling; unused when greedy.
     pub seed: u32,
-    /// The answer bound in tokens; `None` takes the bound `fit` gives the user text.
+    /// The answer bound in tokens; `None` takes the bound [`fit`] gives the user text.
     pub max_tokens: Option<usize>,
     /// The answer restates the whole text (a translation, a clean-up), so it is about as long as
-    /// the text: its bound is the room the window has, not `ANSWER_CAP`, and a text longer than
-    /// that room is refused (`Error::TooLong`) before anything is generated.
+    /// the text: its bound is the room the window has, not [`ANSWER_CAP`], and a text longer than
+    /// that room is refused ([`Error::TooLong`]) before anything is generated.
     pub restates: bool,
 }
 
@@ -101,9 +101,10 @@ pub enum Error {
     /// The file is there but is no model the engine can load: unreadable, damaged, or of another
     /// format.
     ModelUnreadable { path: PathBuf, reason: String },
-    /// Not enough memory for the model or its context.
+    /// Not enough memory for the model's context. A model that does not fit itself may be
+    /// [`Error::ModelUnreadable`]: llama.cpp does not tell why a load failed.
     OutOfMemory,
-    /// The shared memory budget refused the load (`toolcrab_engine_kit::budget`).
+    /// The shared memory budget refused the load ([`toolcrab_engine_kit::budget`]).
     NoRoom(toolcrab_engine_kit::NoRoom),
     /// The prompt and its answer bound need `tokens` of context; the window holds `limit`.
     TooLong { tokens: usize, limit: usize },
@@ -145,12 +146,11 @@ pub trait Engine: Send + Sync {
     /// A loaded model; dropping it unloads the model.
     type Loaded: Send + Sync;
 
-    /// Loads the model file at `path`, a model of `kind`.
     fn load(&self, path: &Path, kind: ModelKind) -> Result<Self::Loaded>;
 
-    /// The answer to `user` under the instruction `system`, cleaned (see `clean`). Calls
-    /// `on_token` with each piece the answer grows by, as it is generated. Returns
-    /// `Error::Cancelled` soon after `cancel` is set.
+    /// The answer to `user` under the instruction `system`, cleaned (see
+    /// [`crate::clean::clean`]). Calls `on_token` with each piece the answer grows by, as it is
+    /// generated. Returns [`Error::Cancelled`] soon after `cancel` is set.
     fn generate(
         &self,
         model: &Self::Loaded,
@@ -209,7 +209,6 @@ mod tests {
     #[test]
     fn a_restated_text_fits_while_the_room_holds_the_text() {
         let system = 300;
-        // The prompt holds the instruction and the text, so the room is the window less both.
         let at_limit = (CONTEXT - system) / 2;
         let fits = |user: usize| fit(system + user, user, CONTEXT, &RESTATES);
         let cases = [

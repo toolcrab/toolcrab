@@ -3,7 +3,7 @@
 
 use super::{EqSetting, SavedEq};
 
-/// Names one waiting change for `settle`.
+/// Names one waiting change for [`Master::settle`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Ticket(u64);
 
@@ -36,7 +36,7 @@ impl Master {
         self.waiting.clear();
     }
 
-    /// Sets a value that holds only once `settle` says its taps run.
+    /// Sets a value that holds only once [`Self::settle`] says its taps run.
     pub fn set_waiting(&mut self, setting: EqSetting) -> Ticket {
         self.tickets += 1;
         let ticket = Ticket(self.tickets);
@@ -51,8 +51,8 @@ impl Master {
         self.map(|eq| eq.with_replaced_preset(saved));
     }
 
-    /// The saved preset `id` was deleted: its sound stays (`EqSetting::without_preset`), also in
-    /// what a refused change goes back to.
+    /// The saved preset `id` was deleted: its sound stays ([`EqSetting::without_preset`]), also
+    /// in what a refused change goes back to.
     pub fn remove_preset(&mut self, id: u32) {
         self.map(|eq| eq.without_preset(id));
     }
@@ -175,7 +175,6 @@ mod tests {
             curve: SavedCurve::Bands([db; BANDS]),
         };
         let plays = |saved: SavedEq| EqSetting::default().with_choice(saved);
-        // Goes back through: 2, then 1, then the preset 1 that held.
         let start = || {
             let mut master = Master::default();
             master.set(plays(bands(1, 3)));

@@ -112,8 +112,8 @@ impl MotionCache {
         }
     }
 
-    /// The value to use now, and whether the caller is to start a refresh (then `store` must
-    /// follow).
+    /// The value to use now, and whether the caller is to start a refresh (then
+    /// [`MotionCache::store`] must follow).
     pub fn get(&mut self, now: Instant) -> (bool, bool) {
         let stale = self
             .read_at

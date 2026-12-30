@@ -1,8 +1,9 @@
-//! What the update worker needs of the world besides HTTP (`System`), the saved state file
-//! `update.json` and the real `System`.
+//! What the update worker needs of the world besides HTTP ([`System`]), the saved state file
+//! `update.json` and the real [`System`].
 
 use std::ffi::OsString;
 use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
@@ -10,6 +11,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::Context;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use toolcrab_core::VersionedFile;
 
 use super::Message;
@@ -17,14 +19,27 @@ use crate::bundle::{RealTools, Tools};
 use crate::release::{Asset, Release};
 use crate::version::Version;
 
-/// A file's identity: replacing or rewriting the file changes it.
+/// A file's identity: its content. Two files with the same bytes have the same identity, whatever
+/// their name, times and mode.
+///
+/// Decision record: `docs/adr/0120-appimage-identity-content-hash.md`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FileId {
+    pub sha256: [u8; 32],
+}
+
+/// What a file's metadata tells about a write to it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Stamp {
     /// 0 where the OS has no device and inode numbers to give (Windows).
     pub device: u64,
     pub inode: u64,
     /// In bytes.
     pub len: u64,
+    /// `None` where the file system keeps none.
+    pub modified: Option<SystemTime>,
+    /// The inode change time of Unix, in seconds and nanoseconds; `None` on Windows.
+    pub changed: Option<(i64, i64)>,
 }
 
 /// The update worker's access to the clock, its files and other programs.
@@ -37,8 +52,10 @@ pub trait System: Send {
     fn save(&self, saved: &Saved);
     /// `<cache>/updates`: where downloads that are run (the Windows installer) wait.
     fn updates_dir(&self) -> PathBuf;
-    /// `None` when `path` cannot be read.
+    /// Reads the whole file. `None` when `path` is no file, cannot be read or changes meanwhile.
     fn identity(&self, path: &Path) -> Option<FileId>;
+    /// Renames `from` to `to` on the same volume, replacing a file at `to`.
+    fn rename(&self, from: &Path, to: &Path) -> io::Result<()>;
     /// A file can be created in `dir`.
     fn writable(&self, dir: &Path) -> bool;
     /// The macOS tools that unpack and check an app bundle.
@@ -69,6 +86,13 @@ pub struct Saved {
     pub snoozed: Option<Snooze>,
     /// The version being installed when the program quit for it.
     pub pending: Option<String>,
+    /// The program that saved `pending` moves the installed macOS app aside to
+    /// [`hidden`](crate::bundle::hidden). False: a release up to 0.5.0, which uses
+    /// [`SHARED_HIDDEN_NAME`](crate::bundle::SHARED_HIDDEN_NAME).
+    ///
+    /// Decision record: `docs/adr/0119-stranded-app-never-deleted.md`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub own_hidden_name: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -151,7 +175,7 @@ struct SavedFile {
 }
 
 /// Reads `path`: missing is empty; a broken file or one of another version is moved aside
-/// (`VersionedFile`), logged, and empty.
+/// ([`VersionedFile`]), logged, and empty.
 pub fn load_file(path: &Path) -> Saved {
     match FILE.load(path, |file: SavedFile| Ok(file.saved)) {
         Ok(saved) => saved.unwrap_or_default(),
@@ -172,7 +196,7 @@ pub fn save_file(path: &Path, saved: &Saved) -> anyhow::Result<()> {
         .with_context(|| format!("cannot save {}", path.display()))
 }
 
-/// The `System` of the running program.
+/// The [`System`] of the running program.
 pub struct RealSystem {
     state_file: PathBuf,
     updates: PathBuf,
@@ -210,19 +234,11 @@ impl System for RealSystem {
     }
 
     fn identity(&self, path: &Path) -> Option<FileId> {
-        let meta = fs::metadata(path).ok()?;
-        #[cfg(unix)]
-        let (device, inode) = {
-            use std::os::unix::fs::MetadataExt;
-            (meta.dev(), meta.ino())
-        };
-        #[cfg(not(unix))]
-        let (device, inode) = (0, 0);
-        Some(FileId {
-            device,
-            inode,
-            len: meta.len(),
-        })
+        file_id(path)
+    }
+
+    fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
+        fs::rename(from, to)
     }
 
     fn writable(&self, dir: &Path) -> bool {
@@ -249,6 +265,67 @@ impl System for RealSystem {
             None => messages.recv().map_err(|_| RecvTimeoutError::Disconnected),
         }
     }
+}
+
+/// The [`FileId`] of the file at `path`; `None` as for [`System::identity`].
+pub(super) fn file_id(path: &Path) -> Option<FileId> {
+    steady(|| stamp(path), || hash(path).ok())
+}
+
+/// What `read` gives, if `stamp` gives the same before and after it.
+///
+/// Decision record: `docs/adr/0120-appimage-identity-content-hash.md`.
+pub(super) fn steady(
+    mut stamp: impl FnMut() -> Option<Stamp>,
+    read: impl FnOnce() -> Option<FileId>,
+) -> Option<FileId> {
+    let before = stamp()?;
+    let id = read()?;
+    (stamp()? == before).then_some(id)
+}
+
+/// `None` when `path` is no file.
+fn stamp(path: &Path) -> Option<Stamp> {
+    let meta = fs::metadata(path).ok().filter(fs::Metadata::is_file)?;
+    #[cfg(unix)]
+    let (device, inode, changed) = {
+        use std::os::unix::fs::MetadataExt;
+        (
+            meta.dev(),
+            meta.ino(),
+            Some((meta.ctime(), meta.ctime_nsec())),
+        )
+    };
+    #[cfg(not(unix))]
+    let (device, inode, changed) = (0, 0, None);
+    Some(Stamp {
+        device,
+        inode,
+        len: meta.len(),
+        modified: meta.modified().ok(),
+        changed,
+    })
+}
+
+struct Hashing(Sha256);
+
+impl io::Write for Hashing {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0.update(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+fn hash(path: &Path) -> io::Result<FileId> {
+    let mut hashing = Hashing(Sha256::new());
+    io::copy(&mut fs::File::open(path)?, &mut hashing)?;
+    Ok(FileId {
+        sha256: hashing.0.finalize().into(),
+    })
 }
 
 /// A probe file can be created in `dir` and removed again.

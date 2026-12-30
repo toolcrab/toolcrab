@@ -105,26 +105,28 @@ impl Disk for RealDisk {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FolderStatus {
     pub chosen: PathBuf,
-    /// `Waiting` and `Reading` only for a reading the user waits for: the first one, also when the
-    /// path leads elsewhere now or other rules apply, one after a failure, one of
-    /// [`Files::refresh_now`]. A refresh of a `Ready` folder does not show.
+    /// [`FolderState::Waiting`] and [`FolderState::Reading`] only for a reading the user waits for:
+    /// the first one, also when the path leads elsewhere now or other rules apply, one after a
+    /// failure, one of [`Files::refresh_now`]. A refresh of a [`FolderState::Ready`] folder does
+    /// not show.
     pub state: FolderState,
-    /// While `Reading` the entries found so far, else those in the index. A folder that failed
-    /// can still have entries, from the last time it was read. 0 for `SameAs` and `Inside`.
+    /// While [`FolderState::Reading`] the entries found so far, else those in the index. A folder
+    /// that failed can still have entries, from the last time it was read. 0 for
+    /// [`FolderState::SameAs`] and [`FolderState::Inside`].
     pub entries: usize,
-    /// Files are missing because all folders together have more than `MAX_ENTRIES`.
+    /// Files are missing because all folders together have more than [`MAX_ENTRIES`].
     pub cut: bool,
     /// Another number each time the folder is chosen anew, without the files of an earlier time.
     pub added: u64,
     /// The index holds what a reading of it found, which may be nothing.
     pub is_in_index: bool,
-    /// `Waiting` or `Reading` again after the system refused its listing, and no look has found
-    /// since that it can be listed.
+    /// [`FolderState::Waiting`] or [`FolderState::Reading`] again after the system refused its
+    /// listing, and no look has found since that it can be listed.
     pub is_still_refused: bool,
-    /// The guarded folders below this one that the privacy rules of the system did not let the
-    /// last ended reading list, spelled as the files of the index are. A reading that fails keeps
-    /// them, as it keeps the files. Empty for a folder that is itself `PrivacyRefused`, `SameAs`
-    /// or `Inside`, and always on Linux and Windows.
+    /// The guarded folders below this one that the privacy rules of the system did not let the last
+    /// ended reading list, spelled as the files of the index are. A reading that fails keeps them,
+    /// as it keeps the files. Empty for a folder that is itself [`FolderState::PrivacyRefused`],
+    /// [`FolderState::SameAs`] or [`FolderState::Inside`], and always on Linux and Windows.
     pub refused: Vec<PathBuf>,
 }
 
@@ -140,15 +142,16 @@ struct Folder {
     state: FolderState,
     /// The user stopped its first reading and did not ask for another, whatever `state` shows.
     is_stopped: bool,
-    /// The user stopped a reading of it after the last [`Files::look_again`], which reads it no
-    /// more.
+    /// The user stopped a reading of it after the last [`Files::look_again`] or
+    /// [`Files::refresh_now`], which reads it no more.
     is_held_back: bool,
     /// The last look or reading was refused, and no look has found since that it can be listed.
     is_refused: bool,
-    /// What is walked for it, and whose part of the index it owns. It stays while the folder
-    /// cannot be used, and while it is `SameAs` or `Inside` one that has no part yet.
+    /// What is walked for it, and whose part of the index it owns. It stays while the folder cannot
+    /// be used, and while it is [`FolderState::SameAs`] or [`FolderState::Inside`] one that has no
+    /// part yet.
     root: Option<Root>,
-    /// `Look::Folder::real` of `root`.
+    /// [`Look::Folder::real`] of `root`.
     real: PathBuf,
     /// The last walk of `root` that was read to its end; one that fails or is cancelled leaves it.
     walked: Option<Walked>,
@@ -213,8 +216,10 @@ impl Folder {
         self.device = None;
     }
 
-    /// Whether to read it now that it can be used. One that is `Ready` is when it was read longer
-    /// than `fresh` ago or that took less than `quick`.
+    /// Whether to read it now that it can be used. One that is [`FolderState::Ready`] is when it
+    /// was read longer than `fresh` ago, when that took less than `quick`, when it was cut and
+    /// `room` is for more now, or when a folder below that was refused can be read now. A time of
+    /// reading in the future counts as old: the clock was moved back.
     fn is_due(
         &self,
         index: &FileIndex,
@@ -234,7 +239,6 @@ impl Folder {
         let has_new_room = index
             .part(&root.path)
             .is_some_and(|part| part.is_cut() && room > part.len());
-        // From the future: the clock was moved back, so the age is unknown.
         let is_old = now
             .duration_since(walked.at)
             .map_or(true, |age| age > fresh);
@@ -247,7 +251,8 @@ impl Folder {
 enum Ask {
     /// [`Files::refresh`], and what else is not for `Again` alone.
     Refresh,
-    /// [`Files::look_again`]: that a folder is quick to read is no reason to read it.
+    /// [`Files::look_again`] and [`Files::refresh_now`]: that a folder is quick to read is no reason
+    /// to read it, and one that the user stopped since is not read.
     Again,
 }
 
@@ -302,8 +307,8 @@ struct Inner {
     wanted: (bool, Vec<PathBuf>),
     /// Gone from `wanted`, but [`Files::with_on_removed`] was not told yet: the feature is off.
     removed: Vec<PathBuf>,
-    /// `Look::Folder::path` of the last look that found the folder, by chosen path. It stays while
-    /// the folder is in `wanted` or `removed`, also when the search is off.
+    /// [`Look::Folder::path`] of the last look that found the folder, by chosen path. It stays
+    /// while the folder is in `wanted` or `removed`, also when the search is off.
     places: HashMap<PathBuf, PathBuf>,
     /// Raised by every start, stop and change of the folders: a plan made before is void.
     version: u64,
@@ -323,7 +328,7 @@ struct Inner {
     looks: HashMap<PathBuf, Looking>,
     /// The last plan asked for; one without an answer stays here over a stop.
     planning: Option<Planning>,
-    /// The walks whose threads may still run, by `Root::path`; they stay here over a stop.
+    /// The walks whose threads may still run, by [`Root::path`]; they stay here over a stop.
     walks: HashMap<PathBuf, WalkControl>,
 }
 
@@ -404,6 +409,7 @@ struct Reading {
 struct Worker(Arc<Files>);
 
 impl Drop for Worker {
+    /// Decision record: `docs/adr/0042-launcher-file-threads-survive.md`.
     fn drop(&mut self) {
         if !thread::panicking() {
             return;
@@ -412,7 +418,6 @@ impl Drop for Worker {
         inner.working = false;
         if let Some(current) = inner.current.take() {
             current.control.cancel();
-            // Not read again at once: a callback that always panics would never let it end.
             if let Some(folder) = inner.folder(&current.chosen)
                 && folder.state == FolderState::Reading
             {
@@ -424,7 +429,6 @@ impl Drop for Worker {
         let has_looked = was_looking_again && !inner.is_looking_again;
         drop(inner);
         if has_looked {
-            // The callback may panic again, and a panic that leaves `drop` now ends the app.
             let _ = panic::catch_unwind(AssertUnwindSafe(|| self.0.notify()));
         }
     }
@@ -515,10 +519,10 @@ impl Files {
 
     /// The part of the index that holds the files at and under `path`, weak as in
     /// [`Seen::index`]; one without a part when no folder that was read is around it.
+    ///
+    /// Decision record: `docs/adr/0044-launcher-index-parts.md`.
     pub(crate) fn part_around(&self, path: &Path) -> Weak<RootFiles> {
         let inner = lock(&self.inner);
-        // A chosen folder inside another one has a part of its own only when the walk of the
-        // outer one does not enter it.
         let parts = inner.index.parts().iter();
         let part = parts
             .filter(|part| path.starts_with(part.root()))
@@ -531,7 +535,6 @@ impl Files {
         Self::statuses(&lock(&self.inner))
     }
 
-    /// The folders, the index and whether a second look runs, taken under one lock.
     pub fn seen(&self) -> Seen {
         let inner = lock(&self.inner);
         Seen {
@@ -577,7 +580,6 @@ impl Files {
     /// time after which a folder counts as not answering.
     pub(crate) fn is_deleted(self: &Arc<Self>, file: &Path) -> bool {
         let holders: Option<Vec<_>> = (lock(&self.inner).folders.iter())
-            // The files of one read with another are in the part of the other.
             .filter(|folder| folder.read_with().is_none())
             .filter(|folder| {
                 let root = folder.root.as_ref().map(|root| &root.path);
@@ -607,9 +609,9 @@ impl Files {
         answered.recv_timeout(self.silence).unwrap_or(false)
     }
 
-    /// Sets the one callback that runs when a part of [`Files::seen`] changed, on the worker thread or
-    /// on that of the caller who changed it. While a folder shows as `Reading`, at most four times a
-    /// second for its count.
+    /// Sets the one callback that runs when a part of [`Files::seen`] changed, on the worker thread
+    /// or on that of the caller who changed it. While a folder shows as [`FolderState::Reading`],
+    /// at most four times a second for its count.
     pub fn on_change(&self, callback: impl Fn() + Send + Sync + 'static) {
         *lock(&self.on_change) = Some(Arc::new(callback));
     }
@@ -706,17 +708,19 @@ impl Files {
     }
 
     /// For when the launcher was opened: reads again the folders that are old, quick to read or
-    /// failed the last time, and those with a folder below that the user has allowed since. One
-    /// whose reading the user stopped stays as it is.
+    /// failed the last time, those that were cut and have room for more now, and those with a
+    /// folder below that the user has allowed since. One whose reading the user stopped stays as it
+    /// is.
     pub fn refresh(self: &Arc<Self>) {
         let mut inner = lock(&self.inner);
         inner.asked = (!inner.folders.is_empty()).then_some(Ask::Refresh);
         self.wake(&mut inner);
     }
 
-    /// For when a search found nothing: as [`Files::refresh`], but a `Ready` folder is read when its
-    /// last reading is older than [`JUST_READ`], whatever that took. False when there is nothing to
-    /// look at; else [`Seen::is_looking_again`] holds until all is read, also when nothing was due.
+    /// For when a search found nothing: as [`Files::refresh`], but a [`FolderState::Ready`] folder
+    /// is read when its last reading is older than [`JUST_READ`], whatever that took. False when
+    /// there is nothing to look at; else [`Seen::is_looking_again`] holds until all is read, also
+    /// when nothing was due.
     pub fn look_again(self: &Arc<Self>) -> bool {
         let mut inner = lock(&self.inner);
         if inner.folders.is_empty() {
@@ -741,23 +745,24 @@ impl Files {
             }
             let current = inner.current.as_ref().map(|current| &current.chosen);
             for folder in &mut inner.folders {
-                folder.is_stopped = false;
+                (folder.is_stopped, folder.is_held_back) = (false, false);
                 folder.state = match &folder.state {
                     state @ (FolderState::SameAs(_) | FolderState::Inside(_)) => state.clone(),
                     _ if current == Some(&folder.chosen) => FolderState::Reading,
                     _ => FolderState::Waiting,
                 };
             }
-            inner.asked = Some(Ask::Refresh);
+            inner.asked.get_or_insert(Ask::Again);
             self.wake(inner);
         }
         self.notify();
     }
 
-    /// Stops the reading of this chosen folder, if it is `Waiting` or `Reading`. What was found so
-    /// far is dropped. With files from an earlier time it is `Ready` again, else `Stopped`, and
-    /// then only [`Files::refresh_now`] reads it. A [`Files::look_again`] from before does not read
-    /// it either.
+    /// Stops the reading of this chosen folder, if it is [`FolderState::Waiting`] or
+    /// [`FolderState::Reading`]. What was found so far is dropped. With files from an earlier time
+    /// it is [`FolderState::Ready`] again, else [`FolderState::Stopped`], and then only
+    /// [`Files::refresh_now`] reads it. A [`Files::look_again`] or [`Files::refresh_now`] from
+    /// before does not read it either.
     pub fn stop_reading(&self, chosen: &Path) {
         {
             let mut inner = lock(&self.inner);
@@ -865,7 +870,6 @@ impl Files {
 
     fn work(self: &Arc<Self>) {
         let _worker = Worker(self.clone());
-        // Since when only folders are left whose earlier walk has not ended.
         let mut held_up: Option<Instant> = None;
         loop {
             let mut inner = lock(&self.inner);
@@ -910,6 +914,7 @@ impl Files {
         }
     }
 
+    /// Decision record: `docs/adr/0044-launcher-index-parts.md`.
     fn look_and_plan(self: &Arc<Self>, version: u64, chosen: Vec<PathBuf>, ask: Ask) {
         let Some(looks) = self.look_at(version, &chosen) else {
             return;
@@ -942,8 +947,6 @@ impl Files {
                 None => {
                     inner.queue.clear();
                     for folder in &mut inner.folders {
-                        // One read with another keeps its state: that is how it is known that its
-                        // files are in the part of the other.
                         if folder.state != FolderState::Ready && folder.read_with().is_none() {
                             folder.state = FolderState::NotAnswering;
                         }
@@ -989,7 +992,6 @@ impl Files {
             }
         }
         inner = self.wait_for_plan(inner, version, since);
-        // As a whole: its thread may need a moment more to end.
         inner
             .planning
             .take_if(|planning| !planning.is_under_way())?
@@ -1020,11 +1022,10 @@ impl Files {
     }
 
     /// Looks at all these folders at the same time, each on a thread of its own. One that does not
-    /// answer in time is `NotAnswering`, and until its thread ends it gets no second one. `None`
-    /// when `version` is over.
+    /// answer in time is [`FolderState::NotAnswering`], and until its thread ends it gets no second
+    /// one. `None` when `version` is over.
     fn look_at(self: &Arc<Self>, version: u64, chosen: &[PathBuf]) -> Option<Vec<Look>> {
         let mut inner = lock(&self.inner);
-        // Answers nobody took are of an earlier time.
         inner.looks.retain(|_, look| look.answer.is_none());
         for path in chosen {
             if inner.looks.contains_key(path) {
@@ -1109,6 +1110,8 @@ impl Files {
     }
 
     /// Takes over a plan for exactly `inner.folders` and queues what is to be read.
+    ///
+    /// Decision record: `docs/adr/0044-launcher-index-parts.md`.
     fn apply(
         &self,
         inner: &mut Inner,
@@ -1126,7 +1129,6 @@ impl Files {
             }
         };
         let index = inner.index.clone();
-        // Those that keep their part although they cannot be used now.
         let kept: Vec<PathBuf> = inner
             .folders
             .iter()
@@ -1136,7 +1138,6 @@ impl Files {
 
         for (folder, state) in inner.folders.iter_mut().zip(plan.states) {
             let Some(real) = real_of(&folder.chosen) else {
-                // Now read under another chosen path: its files would be there twice.
                 if (plan.roots.iter()).any(|root| real_of(&root.chosen) == Some(&folder.real)) {
                     folder.root = None;
                     folder.walked = None;
@@ -1147,14 +1148,12 @@ impl Files {
             };
             let root = plan.roots.iter().find(|root| root.chosen == folder.chosen);
             let Some(root) = root else {
-                // It leads elsewhere now, so its part is not in the other folder.
                 if folder.real != *real {
                     folder.forget_files();
                 }
                 folder.state = state;
                 continue;
             };
-            // Its files are still in the part of the outer folder.
             if matches!(&folder.state, FolderState::Inside(outer) if kept.contains(outer)) {
                 continue;
             }
@@ -1191,7 +1190,6 @@ impl Files {
             let is_silent =
                 folder.state == FolderState::NotAnswering && inner.walks.contains_key(&root.path);
             let room = self.room_for(&inner.index, &root.path);
-            // Due by an earlier look, whatever that was for.
             let is_queued = folder.state == FolderState::Ready
                 && queued.iter().any(|queued| queued.chosen == root.chosen);
             let is_due = is_queued || folder.is_due(&inner.index, room, now, fresh, quick);
@@ -1259,6 +1257,9 @@ impl Files {
     }
 
     /// Waits for the walk and takes its result over.
+    ///
+    /// Decision record: `docs/adr/0047-launcher-macos-folder-question.md`.
+    /// Decision record: `docs/adr/0048-launcher-no-paths-in-log.md`.
     fn read(self: &Arc<Self>, reading: Reading) {
         let Reading {
             walk,
@@ -1267,7 +1268,6 @@ impl Files {
             queued,
             is_first,
         } = reading;
-        // The dialog can come for a folder deep below the root, after many signs of life.
         let (first_sign, silence) = match is_first && queued.may_ask {
             true => (None, Duration::MAX),
             false => (Some(self.silence), self.silence),
@@ -1334,7 +1334,6 @@ impl Files {
                     inner.drop_parts();
                 }
                 Outcome::Failed(state) => {
-                    // `state` is one of a walk, and those hold no path.
                     log::warn!("a chosen folder could not be read: {state:?}");
                     folder.is_refused = state.is_refusal();
                     folder.state = state;

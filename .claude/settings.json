@@ -1,0 +1,17 @@
+{
+  "hooks": {
+    "PostToolUse": [
+      {
+        "matcher": "Edit|Write|MultiEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "f=\"$CLAUDE_PROJECT_DIR/.claude/hooks/comment_check.py\"; [ ! -f \"$f\" ] || python3 \"$f\"",
+            "timeout": 30,
+            "statusMessage": "Checking for new plain comments…"
+          }
+        ]
+      }
+    ]
+  }
+}

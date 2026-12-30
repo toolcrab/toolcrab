@@ -1,10 +1,10 @@
 //! Toolcrab entry. Without arguments: starts GPUI as a normal Dock app with a menu bar, loads
-//! settings, starts features, the IPC socket and the update service, keeps the login entry in
-//! step, opens the main window (with `--background`, the start at login, only when no tray icon
-//! came: `tray::open_window_without_icon`), and toggles a
-//! popover under the tray icon on left click. `--after-update` (the new version started by the
-//! old one) first waits for the old instance to quit. With other arguments: a CLI client of the
-//! running app (no GPUI, no tray icon).
+//! settings, starts features, the IPC socket and the update service, keeps the login entry in step,
+//! opens the main window (with `--background`, the start at login, only when no tray icon came:
+//! [`tray::open_window_without_icon`]), and toggles a popover under the tray icon on left click.
+//! `--after-update` (the new version started by the old one) first waits for the old instance to
+//! quit. `watch-removal` (macOS and Linux) is the removal watcher, which the system starts. With
+//! other arguments: a CLI client of the running app (no GPUI, no tray icon).
 
 #![cfg_attr(all(target_os = "windows", not(test)), windows_subsystem = "windows")]
 
@@ -39,6 +39,8 @@ mod pill;
 mod poll;
 mod popover;
 mod quick;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+mod removal_watcher;
 mod settings;
 mod settings_commands;
 mod settings_window;
@@ -52,6 +54,7 @@ mod tray;
 mod ui_commands;
 #[cfg(test)]
 mod ui_contract;
+mod uninstall;
 mod update;
 mod widgets;
 
@@ -73,10 +76,11 @@ pub fn app_runs() -> bool {
     APP_RUNS.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+/// Decision record: `docs/adr/0072-start-and-quit-order.md`.
+/// Decision record: `docs/adr/0075-windows-program-identity.md`.
 fn main() {
     crash::install_hook();
     let args: Vec<String> = std::env::args().skip(1).collect();
-    // Before any log or GUI set-up: Claude Code runs these on every status line and hook.
     if let Some(arg) = args.first().filter(|arg| claude_bridge::handles(arg)) {
         std::process::exit(claude_bridge::run(arg));
     }
@@ -84,6 +88,12 @@ fn main() {
         app_log::init_file();
         app_log::log_start(true);
         std::process::exit(mcp::run(&args[1..]));
+    }
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    if removal_watcher::handles(&args) {
+        app_log::init_file();
+        removal_watcher::watch();
+        std::process::exit(cli::EXIT_OK);
     }
     let Some(start) = cli::app_start(&args) else {
         app_log::init_stderr();
@@ -98,17 +108,13 @@ fn main() {
     toolcrab_platform::choose_display_backend();
     gpui_platform::application()
         .with_assets(toolcrab_ui::Assets)
-        // Closing the main window leaves the app running with its tray icon and island.
         .with_quit_mode(QuitMode::Explicit)
         .run(move |cx: &mut App| {
             APP_RUNS.store(true, std::sync::atomic::Ordering::Relaxed);
             toolcrab_ui::i18n::init();
-            // Names the app on its system notifications (else the program name). Not on Windows,
-            // where it would also set the process's AppUserModelID.
             #[cfg(target_os = "linux")]
             cx.set_app_identity(APP_ID, main_window::APP_NAME);
             gpui_component::init(cx);
-            // After gpui-component, so the features' key bindings win over the search field's.
             for ui in features::uis().iter() {
                 ui.init(cx);
             }
@@ -119,9 +125,6 @@ fn main() {
             main_window::init(cx);
             settings::init(cx);
             agent_log::init(cx);
-            // The socket goes first: it is how a second instance notices the first one, before
-            // it starts a second clipboard watcher. Commands are only handled once this
-            // callback returns, when the features below exist.
             let listening = ipc::start_when_free(
                 || ipc::start(cx),
                 std::time::Instant::now,
@@ -133,20 +136,18 @@ fn main() {
                     cli::Start::Window | cli::Start::AfterUpdate => {
                         ipc::second_start_exit(&error, ipc::raise_running)
                     }
-                    // A login start while Toolcrab runs (started by hand first) changes nothing.
                     cli::Start::Background => ipc::second_start_exit(&error, || Ok(())),
                 };
                 if let Some(message) = message {
                     log::error!("{message}");
                 }
-                // Nothing is started yet, so a plain exit is clean and gives scripts a status.
                 std::process::exit(code);
             }
             settings::finish_start(cx);
             let seen = toolcrab_platform::capabilities();
             start_features(cx);
             events::follow(cx);
-            toolcrab_platform::give_back_app_volumes();
+            give_back_app_volumes();
             tray::start(seen, cx);
             attention::watch_permission(cx);
             attention::watch(cx);
@@ -154,6 +155,7 @@ fn main() {
             start_reopen(cx);
             login_item::apply_at_start(cx);
             login_item::watch(cx);
+            keep_removal_watcher();
             update::start(cx);
             app_log::log_session(cx);
             if start == cli::Start::Background {
@@ -163,6 +165,43 @@ fn main() {
                 move_app::offer_at_start(cx);
             }
         });
+}
+
+/// Gives back the volumes of other apps that an earlier run left changed, on a thread of its own.
+fn give_back_app_volumes() {
+    if !toolcrab_platform::app_volumes_left() {
+        return;
+    }
+    let spawned = std::thread::Builder::new()
+        .name("toolcrab-volumes-back".into())
+        .spawn(|| {
+            if let Err(error) = toolcrab_platform::give_back_app_volumes() {
+                log::error!("cannot give back the changed app volumes: {error:#}");
+            }
+        });
+    if let Err(error) = spawned {
+        log::error!("cannot give back the changed app volumes: {error}");
+    }
+}
+
+/// Brings the removal watcher in line with this copy of Toolcrab, on a thread of its own. A failure
+/// is only logged. Nothing on Windows, which has no watcher.
+///
+/// Decision record: `docs/adr/0139-removal-watcher-asks-never-acts-alone.md`.
+fn keep_removal_watcher() {
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    {
+        let spawned = std::thread::Builder::new()
+            .name("toolcrab-removal-watcher".into())
+            .spawn(|| {
+                if let Err(error) = removal_watcher::upkeep::renew() {
+                    log::error!("removal watcher: not brought up to date: {error:#}");
+                }
+            });
+        if let Err(error) = spawned {
+            log::error!("removal watcher: not brought up to date: {error}");
+        }
+    }
 }
 
 actions!(

@@ -2,9 +2,10 @@
 //! (<https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.GlobalShortcuts.html>),
 //! as plain Rust so they are tested on every OS.
 
+use super::awake::InterfaceSeen;
 use crate::{Hotkey, HotkeyBinding, HotkeyRequest, HotkeysState, Key, Support};
 
-/// Why a double-tap hotkey (`Key::Twice`) has no key here.
+/// Why a double-tap hotkey ([`Key::Twice`]) has no key here.
 pub const NO_DOUBLE_TAP: &str = "the desktop has no double-tap hotkeys";
 
 /// `hotkey` as a `preferred_trigger`: upper-case modifiers, then an xkb keysym name, joined by
@@ -34,7 +35,7 @@ pub fn preferred_trigger(hotkey: &Hotkey) -> Option<String> {
 }
 
 /// `bindings` with each request that asks for a double tap and got no key from the desktop
-/// failed with `NO_DOUBLE_TAP`; a key the user picked in the desktop's dialog stays.
+/// failed with [`NO_DOUBLE_TAP`]; a key the user picked in the desktop's dialog stays.
 pub fn refuse_double_taps(
     requests: &[HotkeyRequest],
     bindings: Vec<(&'static str, HotkeyBinding)>,
@@ -167,7 +168,6 @@ pub enum Failure<'a> {
     Error(&'a str),
 }
 
-/// The state after `failure`.
 pub fn state_after(failure: Failure) -> HotkeysState {
     match failure {
         Failure::NoInterface => HotkeysState::Unsupported,
@@ -181,29 +181,12 @@ pub fn state_after(failure: Failure) -> HotkeysState {
     }
 }
 
-/// What the session bus says of the portal, asked without starting it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PortalSeen {
-    /// Running; the version of its GlobalShortcuts interface, `None` when it has none.
-    Running {
-        shortcuts_version: Option<u32>,
-    },
-    /// Not running, but the bus starts it on the first call.
-    Startable,
-    Missing,
-}
-
-/// Whether hotkeys are offered. A portal not running yet counts: the registration starts it
-/// and finds out (`HotkeysState::Unsupported` then), so a portal that starts late at login is
-/// not missed for the whole run.
-pub fn hotkeys_support(seen: PortalSeen) -> Support {
-    match seen {
-        PortalSeen::Running {
-            shortcuts_version: Some(version),
-        } if version >= 1 => Support::Available,
-        PortalSeen::Startable => Support::Available,
-        PortalSeen::Running { .. } | PortalSeen::Missing => Support::Absent,
-    }
+/// Whether hotkeys are offered, told from what the bus says of the portal's GlobalShortcuts: the
+/// rule of [`super::awake::support`] with nothing to fall back to. A portal not running yet, or
+/// one of which nothing certain is known, counts: the registration then says why it fails
+/// ([`HotkeysState::Unsupported`], [`HotkeysState::Failed`]).
+pub fn hotkeys_support(seen: InterfaceSeen) -> Support {
+    super::awake::support(seen, false)
 }
 
 /// Whether a connection that ended in `state` is tried once more after a pause: a portal that
@@ -238,10 +221,11 @@ pub enum AfterSign {
 /// What `sign` does to the hotkeys of the current connection. `current`: the sign came from
 /// the current connection, not one already replaced; `owner`: the portal that connection talks
 /// to; `last_bind`: the state its last bind ended in. A restarted portal forgets every session,
-/// so any other owner counts. A new connection binds by itself after bound hotkeys (`Ready`)
-/// stopped, and after a `Failed` bind once the portal restarted or the connection broke (a
-/// portal still starting at login fails a bind). A user's Cancel never binds again by itself,
-/// nor does a session closed after a failed bind: either would reopen the dialog without end.
+/// so any other owner counts. A new connection binds by itself after bound hotkeys
+/// ([`HotkeysState::Ready`]) stopped, and after a [`HotkeysState::Failed`] bind once the portal
+/// restarted or the connection broke (a portal still starting at login fails a bind). A user's
+/// Cancel never binds again by itself, nor does a session closed after a failed bind: either
+/// would reopen the dialog without end.
 pub fn after_sign(
     sign: &PortalSign,
     current: bool,
@@ -667,24 +651,40 @@ mod tests {
     }
 
     #[test]
-    fn hotkeys_are_offered_by_a_running_portal_with_the_interface_or_one_the_bus_starts() {
-        let running = |version| PortalSeen::Running {
-            shortcuts_version: version,
+    fn hotkeys_are_absent_only_when_an_answer_says_so() {
+        use crate::linux::awake::VersionUnread;
+        use InterfaceSeen::*;
+
+        const SHORTCUTS: &str = "org.freedesktop.portal.GlobalShortcuts";
+        let unread = |name: Option<&str>, detail: &str| {
+            let name = name.map(|name| format!("org.freedesktop.DBus.Error.{name}"));
+            Running(Err(VersionUnread::told(
+                SHORTCUTS,
+                name.as_deref(),
+                detail.into(),
+            )))
         };
-        assert_eq!(hotkeys_support(running(Some(1))), Support::Available);
-        assert_eq!(hotkeys_support(running(Some(2))), Support::Available);
-        assert_eq!(
-            hotkeys_support(running(Some(0))),
-            Support::Absent,
-            "version 0 is no interface"
-        );
-        assert_eq!(hotkeys_support(running(None)), Support::Absent);
-        assert_eq!(
-            hotkeys_support(PortalSeen::Startable),
-            Support::Available,
-            "not started yet: the registration finds out"
-        );
-        assert_eq!(hotkeys_support(PortalSeen::Missing), Support::Absent);
+        let gone = "No such interface “org.freedesktop.portal.GlobalShortcuts”";
+        for (seen, expected) in [
+            (Missing, Support::Absent),
+            (Startable, Support::Available),
+            (Unknown, Support::Available),
+            (Running(Ok(0)), Support::Absent),
+            (Running(Ok(1)), Support::Available),
+            (Running(Ok(2)), Support::Available),
+            (unread(Some("ServiceUnknown"), "no name"), Support::Absent),
+            (unread(Some("UnknownInterface"), "none"), Support::Absent),
+            (unread(Some("InvalidArgs"), gone), Support::Absent),
+            (
+                unread(Some("InvalidArgs"), "a bad call"),
+                Support::Available,
+            ),
+            (unread(Some("NoReply"), "it took long"), Support::Available),
+            (unread(Some("AccessDenied"), gone), Support::Available),
+            (unread(None, "not a number"), Support::Available),
+        ] {
+            assert_eq!(hotkeys_support(seen.clone()), expected, "{seen:?}");
+        }
     }
 
     #[test]

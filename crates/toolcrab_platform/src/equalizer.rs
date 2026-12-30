@@ -1,7 +1,6 @@
-//! A 10-band equalizer for an app's sound: the curve it plays (`EqCurve`), the gains of the ten
-//! fixed sliders and their named presets, and the processor (one biquad per band and channel).
-//! Pure sample math, no OS calls; a tap's realtime audio thread owns the `Equalizer` and reads
-//! the wanted curve from `TapMeter`.
+//! A 10-band equalizer for an app's sound: the curve it plays ([`EqCurve`]), the gains of the ten
+//! fixed sliders and their named presets, and the processor (one biquad per band and channel). Pure
+//! sample math, no OS calls.
 
 use biquad::{Biquad, Coefficients, DirectForm2Transposed, Hertz, Type};
 
@@ -18,8 +17,8 @@ pub const MAX_BAND_DB: f32 = 12.0;
 /// The lowest and the highest centre or corner frequency of a band, in Hz.
 pub const MIN_HZ: f32 = 20.0;
 pub const MAX_HZ: f32 = 20_000.0;
-/// The widest (about four octaves) and the narrowest (about a quarter of an octave) band.
-/// Narrower ones ring, and near `MIN_HZ` single-precision coefficients no longer hold them.
+/// The widest (about four octaves) and the narrowest (about a quarter of an octave) band. Narrower
+/// ones ring, and near [`MIN_HZ`] single-precision coefficients no longer hold them.
 pub const MIN_Q: f32 = 0.3;
 pub const MAX_Q: f32 = 6.0;
 /// The steepest shelf: above it the response passes the shelf's gain next to the corner.
@@ -33,14 +32,14 @@ const MAX_CENTRE_SHARE: f32 = 0.45;
 /// The filtered channels (left and right); further ones only get the preamp.
 const FILTERED: usize = 2;
 /// The band of frequencies the preamp keeps within full scale, in Hz (the top also at most
-/// `MAX_CENTRE_SHARE` of the sample rate).
+/// [`MAX_CENTRE_SHARE`] of the sample rate).
 const AUDIBLE_HZ: (f64, f64) = (MIN_HZ as f64, MAX_HZ as f64);
 /// Points per octave of the grid the curve's peak is searched on.
 const GRID_PER_OCTAVE: f64 = 12.0;
 /// Extra points on each side of a sharp band's resonance, within one step of the grid.
 const SHARP_POINTS: i32 = 8;
 
-/// The gain of each band in dB (`BAND_HZ` order); the default is flat.
+/// The gain of each band in dB ([`BAND_HZ`] order); the default is flat.
 #[derive(Copy, Clone, PartialEq, Debug, Default)]
 pub struct EqGains(pub [f32; BANDS]);
 
@@ -53,7 +52,7 @@ impl EqGains {
         self.0.iter().all(|&db| db == 0.0)
     }
 
-    /// Each band within ±`MAX_BAND_DB`; NaN is 0.
+    /// Each band within ±[`MAX_BAND_DB`]; NaN is 0.
     pub fn clamped(self) -> Self {
         Self(self.0.map(|db| {
             if db.is_nan() {
@@ -68,24 +67,24 @@ impl EqGains {
 /// The shape of one band.
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
 pub enum BandKind {
-    /// Raises or cuts around `EqBand::hz`.
+    /// Raises or cuts around [`EqBand::hz`].
     Peak,
-    /// Raises or cuts everything below `EqBand::hz`, where it reaches half its gain.
+    /// Raises or cuts everything below [`EqBand::hz`], where it reaches half its gain.
     LowShelf,
-    /// Raises or cuts everything above `EqBand::hz`, where it reaches half its gain.
+    /// Raises or cuts everything above [`EqBand::hz`], where it reaches half its gain.
     HighShelf,
 }
 
-/// One band of an `EqCurve`.
+/// One band of an [`EqCurve`].
 #[derive(Copy, Clone, PartialEq, Debug)]
 pub struct EqBand {
     pub kind: BandKind,
-    /// The centre of a peak or the corner of a shelf, `MIN_HZ`..=`MAX_HZ`.
+    /// The centre of a peak or the corner of a shelf, [`MIN_HZ`]..=[`MAX_HZ`].
     pub hz: f32,
-    /// The gain, within ±`MAX_BAND_DB`; at 0 the band changes nothing.
+    /// The gain, within ±[`MAX_BAND_DB`]; at 0 the band changes nothing.
     pub db: f32,
-    /// The quality factor: higher is narrower, for a shelf steeper. `MIN_Q`..=`MAX_Q` for a
-    /// peak, `MIN_Q`..=`MAX_SHELF_Q` for a shelf.
+    /// The quality factor: higher is narrower, for a shelf steeper. [`MIN_Q`]..=[`MAX_Q`] for a
+    /// peak, [`MIN_Q`]..=[`MAX_SHELF_Q`] for a shelf.
     pub q: f32,
 }
 
@@ -107,16 +106,15 @@ impl EqBand {
             })
     }
 
-    /// True when an `Equalizer` at `sample_rate` Hz has a filter for this band; it leaves out
-    /// one too close to Nyquist, and every band at an invalid rate.
+    /// True when an [`Equalizer`] at `sample_rate` Hz has a filter for this band; it leaves out one
+    /// too close to Nyquist, and every band at an invalid rate.
     pub fn plays_at(&self, sample_rate: f32) -> bool {
         is_valid_rate(sample_rate) && band_coefficients(self, sample_rate).is_some()
     }
 }
 
-/// What the audio thread plays: up to `BANDS` bands in any order, `None` for an unused slot.
-/// The default is flat. A band that keeps its slot from one curve to the next glides to its
-/// new values.
+/// What the audio thread plays: up to [`BANDS`] bands in any order, `None` for an unused slot. The
+/// default is flat. A band that keeps its slot from one curve to the next glides to its new values.
 #[derive(Copy, Clone, PartialEq, Debug, Default)]
 pub struct EqCurve {
     pub bands: [Option<EqBand>; BANDS],
@@ -132,7 +130,7 @@ impl EqCurve {
         self.bands.iter().flatten().all(|band| band.db == 0.0)
     }
 
-    /// Each band clamped (`EqBand::clamped`); one with a non-finite value is dropped.
+    /// Each band clamped ([`EqBand::clamped`]); one with a non-finite value is dropped.
     pub fn clamped(self) -> Self {
         Self {
             bands: self.bands.map(|band| band.and_then(EqBand::clamped)),
@@ -145,7 +143,7 @@ impl EqCurve {
     }
 }
 
-/// The ten sliders (clamped) as ten peaks at `BAND_HZ`; one at 0 dB keeps its slot.
+/// The ten sliders (clamped) as ten peaks at [`BAND_HZ`]; one at 0 dB keeps its slot.
 impl From<EqGains> for EqCurve {
     fn from(gains: EqGains) -> Self {
         let gains = gains.clamped();
@@ -220,22 +218,22 @@ impl EqPreset {
     }
 }
 
-/// The filters of one stream, owned by one thread (the audio thread). `set` and `process`
-/// never allocate. A change glides over a `TAP_FADE` (`fade_frames`), across buffers: the
-/// preamp and each band's coefficients move to their new values, and turning the equalizer on
-/// or off crossfades between the input and the filtered sound.
+/// The filters of one stream, owned by one thread (the audio thread). [`Self::set`] and
+/// [`Self::process`] never allocate. A change glides over a [`TAP_FADE`](crate::TAP_FADE)
+/// ([`fade_frames`]), across buffers: the preamp and each band's coefficients move to their new
+/// values, and turning the equalizer on or off crossfades between the input and the filtered sound.
 pub struct Equalizer {
     filters: [[DirectForm2Transposed<f32>; BANDS]; FILTERED],
-    /// The bands that run; none: bypassed, `process` copies.
+    /// The bands that run; none: bypassed, [`Equalizer::process`] copies.
     active: [bool; BANDS],
-    /// The active bands the curve no longer has: they glide to `UNITY`, then stop.
+    /// The active bands the curve no longer has: they glide to [`UNITY`], then stop.
     leaving: [bool; BANDS],
     /// What each band plays now (both channels), gliding to `coefficients_to`.
     coefficients: [Coefficients<f32>; BANDS],
     coefficients_to: [Coefficients<f32>; BANDS],
-    /// Linear gain before the bands: the inverse of the bands' highest gain (see
-    /// `cascade_peak`), 1 when nothing raises the curve (a cutting shelf can, slightly, at a high
-    /// rate); gliding to `preamp_to`.
+    /// Linear gain before the bands: the inverse of the bands' highest gain (see [`cascade_peak`]),
+    /// 1 when nothing raises the curve (a cutting shelf can, slightly, at a high rate); gliding to
+    /// `preamp_to`.
     preamp: f32,
     preamp_to: f32,
     /// The filtered sound's share of the output (0: the input as it is), gliding to `wet_to`.
@@ -281,7 +279,7 @@ impl Equalizer {
         }
     }
 
-    /// Tuned to `curve` at `sample_rate` Hz (as `set`) from the first sample on, without a
+    /// Tuned to `curve` at `sample_rate` Hz (as [`Self::set`]) from the first sample on, without a
     /// fade.
     pub fn tuned(curve: EqCurve, sample_rate: f32) -> Self {
         let mut equalizer = Self::new();
@@ -297,6 +295,8 @@ impl Equalizer {
     /// it stops at once); with no band left the equalizer fades out on the curve it played,
     /// then copies. An invalid rate leaves all out at once. A band that keeps playing keeps its
     /// state, so a new curve does not restart the sound.
+    ///
+    /// Decision record: `docs/adr/0006-equalizer-changes.md`.
     pub fn set(&mut self, curve: EqCurve, sample_rate: f32) {
         let curve = curve.clamped();
         let same_rate = sample_rate.to_bits() == self.sample_rate.to_bits();
@@ -312,8 +312,6 @@ impl Equalizer {
         let bypassed = self.is_flat();
         let mut tuned = [None; BANDS];
         let mut audible = false;
-        // Only these bands can raise the curve: a boost, or a shelf, whose rounded coefficients
-        // are slightly off at a high rate.
         let mut raises = false;
         for (index, slot) in curve.bands.iter().enumerate() {
             let Some(band) = slot.filter(|band| band.db != 0.0 || self.active[index]) else {
@@ -341,7 +339,6 @@ impl Equalizer {
             };
             self.coefficients_to[band] = coefficients;
             if !was_active {
-                // A band coming in while others play glides from passing its input as it is.
                 self.coefficients[band] = if bypassed { coefficients } else { UNITY };
                 for channel in &mut self.filters {
                     channel[band].reset_state();
@@ -355,7 +352,6 @@ impl Equalizer {
             1.0
         };
         if bypassed {
-            // Nothing filtered is heard yet: the crossfade alone brings the curve in.
             self.preamp = preamp;
         }
         self.glide(preamp, 1.0);
@@ -406,7 +402,7 @@ impl Equalizer {
         self.left -= 1;
     }
 
-    /// True when bypassed: `process` copies.
+    /// True when bypassed: [`Self::process`] copies.
     pub fn is_flat(&self) -> bool {
         !self.active.contains(&true)
     }
@@ -415,6 +411,8 @@ impl Equalizer {
     /// layout, `min(input.len(), output.len())` samples. Channels 0 and 1 go through the
     /// bands, the others only through the preamp. A non-finite filter output resets that
     /// filter and counts as 0, so one bad sample does not silence the stream.
+    ///
+    /// Decision record: `docs/adr/0006-equalizer-changes.md`.
     pub fn process(&mut self, input: &[f32], channels: usize, output: &mut [f32]) {
         let count = input.len().min(output.len());
         if self.is_flat() {
@@ -449,7 +447,6 @@ impl Equalizer {
         if self.left == 0 && self.wet_to == 0.0 {
             self.bypass();
         } else if settled {
-            // One buffer after the glide, so that the filter's state has run out.
             for (active, leaving) in self.active.iter_mut().zip(&mut self.leaving) {
                 *active &= !std::mem::take(leaving);
             }
@@ -462,8 +459,8 @@ fn is_valid_rate(sample_rate: f32) -> bool {
 }
 
 /// The filter of `band` at `sample_rate` Hz (a valid one); `None` when the band is too close to
-/// Nyquist (`MAX_CENTRE_SHARE`) or, at a very high rate, too low for a stable
-/// single-precision filter.
+/// Nyquist ([`MAX_CENTRE_SHARE`]) or, at a very high rate, too low for a stable single-precision
+/// filter.
 fn band_coefficients(band: &EqBand, sample_rate: f32) -> Option<Coefficients<f32>> {
     if band.hz >= MAX_CENTRE_SHARE * sample_rate {
         return None;
@@ -496,16 +493,15 @@ fn cascade_gain(bands: &[Option<Coefficients<f32>>; BANDS], hz: f64, sample_rate
     })
 }
 
-/// Where `band` (clamped) resonates, in Hz: a peak at its centre. `None` for a shelf and for a
-/// peak wide enough for the plain grid of `cascade_peak`.
+/// Where `band` (clamped) resonates, in Hz: a peak at its centre. `None` for a shelf and for a peak
+/// wide enough for the plain grid of [`cascade_peak`].
 fn resonance_hz(band: &EqBand) -> Option<f64> {
     (band.kind == BandKind::Peak && band.q > SLIDER_Q).then(|| f64::from(band.hz))
 }
 
 /// The highest amplitude gain of `curve`, whose filters are `bands` (`None`: left out), at
-/// `sample_rate` Hz: on a log grid of `GRID_PER_OCTAVE` points per octave over `AUDIBLE_HZ`,
-/// at the bands' frequencies and, closer together, around a sharp band's resonance.
-/// Fixed-size arithmetic only, so the audio thread can call it.
+/// `sample_rate` Hz, over [`AUDIBLE_HZ`]. Fixed-size arithmetic only, so the audio thread can call
+/// it.
 fn cascade_peak(
     curve: &EqCurve,
     bands: &[Option<Coefficients<f32>>; BANDS],
@@ -542,7 +538,7 @@ fn cascade_peak(
         .fold(0.0, f64::max)
 }
 
-/// The gain of `curve` (clamped) at `hz` in dB, as an `Equalizer` at `sample_rate` Hz plays it
+/// The gain of `curve` (clamped) at `hz` in dB, as an [`Equalizer`] at `sample_rate` Hz plays it
 /// without its preamp: the sum of the bands, without those it leaves out. A `hz` above Nyquist
 /// counts as Nyquist; 0 when `hz` or `sample_rate` is not a positive finite number.
 pub fn response_db(curve: &EqCurve, hz: f32, sample_rate: f32) -> f32 {
@@ -644,7 +640,6 @@ mod tests {
         output.into_iter().step_by(67).collect()
     }
 
-    /// What the sliders played before `EqCurve` existed, for three curves.
     #[test]
     fn the_sliders_play_the_same_samples_as_before_the_curve_type() {
         let extreme = EqGains(std::array::from_fn(|band| {
@@ -837,7 +832,6 @@ mod tests {
 
     #[test]
     fn a_single_band_changes_its_centre_and_little_two_octaves_away() {
-        // (band, a frequency two octaves away)
         for (band, far) in [(1, 250.0), (5, 4000.0), (5, 250.0), (9, 4000.0)] {
             for db in [6.0, -6.0] {
                 let gains = one_band(band, db);
@@ -1319,7 +1313,6 @@ mod tests {
     #[test]
     fn a_band_is_clamped_at_each_limit_and_dropped_when_not_finite() {
         let good = band(Peak, 1000.0, 3.0, 1.0);
-        // (set, value, clamped value)
         let hz: fn(&mut EqBand) -> &mut f32 = |band| &mut band.hz;
         let db: fn(&mut EqBand) -> &mut f32 = |band| &mut band.db;
         let q: fn(&mut EqBand) -> &mut f32 = |band| &mut band.q;
@@ -1426,7 +1419,6 @@ mod tests {
                 assert!(!plays(guard.next_up()), "{kind:?} above {guard}");
             }
         }
-        // At 44.1 kHz the guard is within a band's range, at 48 kHz it is above it.
         for (hz, rate, plays) in [
             (19_840.0, 44_100.0, true),
             (19_850.0, 44_100.0, false),
@@ -1666,8 +1658,6 @@ mod tests {
                 let (fs, f0) = (Hertz::from_hz(rate).unwrap(), Hertz::from_hz(hz).unwrap());
                 let raw = Coefficients::<f32>::from_params(Type::PeakingEQ(db), fs, f0, 1.0);
                 let raw = raw.unwrap();
-                // The denominator at 0 Hz: 0 with a pole on the circle, where a constant input
-                // grows without end, and negative with a pole outside it.
                 let at_dc = 1.0 + f64::from(raw.a1) + f64::from(raw.a2);
                 let plays = band_coefficients(&band(Peak, hz, db, 1.0), rate).is_some();
                 assert_eq!(plays, at_dc > 0.0, "{hz} Hz, {db} dB: {at_dc}");
@@ -1714,7 +1704,6 @@ mod tests {
 
     #[test]
     fn the_preamp_follows_the_curve_up_to_the_nyquist_guard_only() {
-        // Rising past the guard (7200 Hz): what lies above it is left to the limiter.
         let rate = 16_000.0;
         let guard = MAX_CENTRE_SHARE * rate;
         for corner in [4000.0, 7000.0, guard.next_down()] {

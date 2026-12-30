@@ -74,7 +74,6 @@ pub enum Place {
     ConfigFile,
 }
 
-/// One setting.
 #[derive(Debug, Clone)]
 pub struct SettingSpec {
     /// Its `[section]` in `config.toml`; empty for a top-level key (`theme`).
@@ -94,8 +93,8 @@ pub struct SettingSpec {
 }
 
 impl SettingSpec {
-    /// An `Open` setting that applies at once and lives only in `config.toml`; the builder
-    /// methods below change that.
+    /// An [`Protection::Open`] setting that applies at once and lives only in `config.toml`; the
+    /// builder methods change that.
     pub fn new(
         section: &'static str,
         key: &'static str,
@@ -180,7 +179,7 @@ pub const PERMIT: &str = "agents.permit";
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(default)]
 pub struct AgentsSettings {
-    /// Agents may change `Privacy` settings.
+    /// Agents may change [`Protection::Privacy`] settings.
     pub privacy_write: bool,
     /// Agents may read likely passwords in full (`clipboard.get` with `reveal`).
     pub reveal_passwords: bool,
@@ -234,7 +233,7 @@ pub fn agent_permission(settings: &Settings, key: &str) -> AgentPermission {
 }
 
 /// Stores `permission` as agent `key`'s record, replacing whatever the key held, or removes the
-/// record (`None`), keeping every other key of `[agents]`. Not guarded: only the user's paths call it.
+/// record (`None`), keeping every other key of `[agents]`. Not guarded: call it only for the user.
 pub fn set_agent_permission(
     settings: &mut Settings,
     key: &str,
@@ -499,10 +498,10 @@ fn check_range(name: &str, number: i64, min: i64, max: i64) -> Result<(), String
     Ok(())
 }
 
-/// Reads a value typed as text (the CLI, `settings.set`) as the spec's JSON type: `true` /
-/// `false` (or `on` / `off`), a whole number, a word, or a list as comma-separated words or
-/// JSON (`["a", "b"]`). For [`Kind::Paths`] text that is not JSON is one path, whatever
-/// characters it holds. The result still has to pass `validate`.
+/// Reads a value typed as text (the CLI, `settings.set`) as the spec's JSON type: `true` / `false`
+/// (or `on` / `off`), a whole number, a word, or a list as comma-separated words or JSON
+/// (`["a", "b"]`). For [`Kind::Paths`] text that is not JSON is one path, whatever characters it
+/// holds. The result still has to pass [`validate`].
 pub fn parse_text(spec: &SettingSpec, text: &str) -> Result<Value, String> {
     let name = spec.name();
     match &spec.kind {
@@ -606,8 +605,8 @@ pub fn agent_writable(spec: &SettingSpec, privacy_write: bool) -> bool {
     }
 }
 
-/// The guard: the CLI may write everything; an agent (`Caller::Mcp`) only what
-/// `agent_writable` allows. A refusal says what, why and where the user changes it.
+/// The guard: the CLI may write everything; an agent ([`Caller::Mcp`]) only what [`agent_writable`]
+/// allows. A refusal says what, why and where the user changes it.
 pub fn check_write(spec: &SettingSpec, caller: Caller, privacy_write: bool) -> Result<(), String> {
     if caller == Caller::Cli || agent_writable(spec, privacy_write) {
         return Ok(());

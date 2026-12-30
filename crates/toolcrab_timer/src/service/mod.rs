@@ -6,8 +6,10 @@ pub mod retention;
 pub mod store;
 pub mod timers;
 
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+#[cfg(test)]
+use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, LockResult, Mutex, MutexGuard, WaitTimeoutResult};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, SystemTime};
 
@@ -31,7 +33,7 @@ const NAMED_AT_MOST: usize = 3;
 
 /// The notice for the timers that ended together: "Timer done" for one, "N timers done" for
 /// several, with each timer as "label · set time" (an unlabeled one as its set time alone),
-/// joined, at most `NAMED_AT_MOST`, then "+N more". `None` without any.
+/// joined, at most [`NAMED_AT_MOST`], then "+N more". `None` without any.
 fn done_notice(ended: &[Timer]) -> Option<Notice> {
     let labels: Vec<String> = ended
         .iter()
@@ -100,15 +102,54 @@ struct Inner {
 /// What the waiter, the UI and the commands share; lives as long as the feature.
 pub struct Shared {
     inner: Mutex<Inner>,
-    wake: Condvar,
+    wake: Wake,
     clock: Box<dyn Clock>,
     sounder: Box<dyn Sounder>,
     sound: AtomicBool,
     notifier: Mutex<Notifier>,
     on_change: Mutex<Option<OnChange>>,
     on_unshown: Mutex<Option<OnUnshown>>,
-    /// How often the waiter went round (for the "no wake-ups" check).
+    /// The number of the round the waiter is in; 0 before the first one.
+    #[cfg(test)]
     rounds: AtomicUsize,
+    /// The number of the round the waiter last went to sleep in; 0 before the first sleep.
+    #[cfg(test)]
+    slept_in: AtomicUsize,
+}
+
+/// Wakes the waiter: a [`Condvar`] that in tests also tells how it was last waited on.
+///
+/// Decision record: `docs/adr/0131-tests-wait-on-state.md`.
+#[derive(Default)]
+struct Wake {
+    condvar: Condvar,
+    /// The timeout of the latest wait (inner `None`: without one); `None` before the first wait.
+    #[cfg(test)]
+    last_wait: Mutex<Option<Option<Duration>>>,
+}
+
+impl Wake {
+    fn notify_all(&self) {
+        self.condvar.notify_all();
+    }
+
+    /// [`Condvar::wait`].
+    fn wait<'a>(&self, inner: MutexGuard<'a, Inner>) -> LockResult<MutexGuard<'a, Inner>> {
+        #[cfg(test)]
+        lock(&self.last_wait).replace(None);
+        self.condvar.wait(inner)
+    }
+
+    /// [`Condvar::wait_timeout`].
+    fn wait_timeout<'a>(
+        &self,
+        inner: MutexGuard<'a, Inner>,
+        timeout: Duration,
+    ) -> LockResult<(MutexGuard<'a, Inner>, WaitTimeoutResult)> {
+        #[cfg(test)]
+        lock(&self.last_wait).replace(Some(timeout));
+        self.condvar.wait_timeout(inner, timeout)
+    }
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -121,14 +162,17 @@ impl Shared {
     pub fn new(clock: Box<dyn Clock>, sounder: Box<dyn Sounder>) -> Self {
         Self {
             inner: Mutex::default(),
-            wake: Condvar::new(),
+            wake: Wake::default(),
             clock,
             sounder,
             sound: AtomicBool::new(true),
             notifier: Mutex::default(),
             on_change: Mutex::new(None),
             on_unshown: Mutex::new(None),
+            #[cfg(test)]
             rounds: AtomicUsize::new(0),
+            #[cfg(test)]
+            slept_in: AtomicUsize::new(0),
         }
     }
 
@@ -153,7 +197,7 @@ impl Shared {
         lock(&self.notifier).notice(notice)
     }
 
-    /// Whether an island shows the notices (`show_notice` would answer true).
+    /// Whether an island shows the notices ([`Self::show_notice`] would answer true).
     pub fn island_connected(&self) -> bool {
         lock(&self.notifier).connected()
     }
@@ -176,7 +220,7 @@ impl Shared {
         }
     }
 
-    /// The timers as shown (see `Timers::sorted`).
+    /// The timers as shown (see [`Timers::sorted`]).
     pub fn timers(&self) -> Vec<Timer> {
         lock(&self.inner).timers.sorted()
     }
@@ -211,7 +255,7 @@ impl Shared {
         }
     }
 
-    /// The tray mark of `Timers::next_up`; `None` with no such timer.
+    /// The tray mark of [`Timers::next_up`]; `None` with no such timer.
     pub fn tray_mark(&self) -> Option<TrayMark> {
         let now = self.now();
         let timer = lock(&self.inner).timers.next_up().cloned()?;
@@ -250,7 +294,8 @@ impl Shared {
         result
     }
 
-    /// Loads the saved timers; the ones that ended meanwhile become done and signal once.
+    /// Loads the saved timers, none from a broken file. The ones that ended meanwhile still count
+    /// as running: the waiter or the next [`Self::change`] ends them, and they signal once.
     pub(crate) fn load(&self, store: Store) {
         let timers = store.load().unwrap_or_else(|error| {
             log::warn!("the timers start empty: {error:#}");
@@ -262,7 +307,7 @@ impl Shared {
         inner.stopping = false;
     }
 
-    /// Ends the timers whose time is over: done, saved, a notice and the sound for each.
+    /// Ends the timers whose time is over: done, saved, one notice and one sound for all.
     fn end_due(&self) {
         let ended = {
             let mut inner = lock(&self.inner);
@@ -292,7 +337,7 @@ impl Shared {
         self.notify();
     }
 
-    /// One notice for the timers that ended together (`done_notice`) and one sound; nothing
+    /// One notice for the timers that ended together ([`done_notice`]) and one sound; nothing
     /// without any. A notice no island showed goes to `on_unshown`.
     fn announce(&self, ended: &[Timer]) {
         let Some(notice) = done_notice(ended) else {
@@ -310,10 +355,11 @@ impl Shared {
     }
 
     /// The waiter: ends due timers and removes old done ones, then sleeps until the nearest
-    /// end (at most `MAX_WAIT`) or removal (at most `SWEEP_WAIT`), or until a change; with
+    /// end (at most [`MAX_WAIT`]) or removal (at most [`SWEEP_WAIT`]), or until a change; with
     /// neither it sleeps until a change.
     fn run(&self) {
         loop {
+            #[cfg(test)]
             self.rounds.fetch_add(1, Ordering::SeqCst);
             self.end_due();
             self.sweep();
@@ -330,7 +376,11 @@ impl Shared {
                 .keep
                 .and_then(|keep| inner.timers.next_expiry(keep))
                 .map(|at| until(at, SWEEP_WAIT));
-            match end.into_iter().chain(expiry).min() {
+            let wait = end.into_iter().chain(expiry).min();
+            #[cfg(test)]
+            self.slept_in
+                .store(self.rounds.load(Ordering::SeqCst), Ordering::SeqCst);
+            match wait {
                 None => drop(self.wake.wait(inner)),
                 Some(wait) => drop(self.wake.wait_timeout(inner, wait)),
             }
@@ -594,7 +644,8 @@ pub(crate) mod tests {
         }
     }
 
-    fn wait_for(what: &str, done: impl Fn() -> bool) {
+    /// Polls `done`; panics with `what` when it does not hold within 3 s.
+    pub(crate) fn wait_for(what: &str, done: impl Fn() -> bool) {
         let deadline = Instant::now() + Duration::from_secs(3);
         while !done() {
             assert!(Instant::now() < deadline, "timed out waiting for {what}");
@@ -602,33 +653,54 @@ pub(crate) mod tests {
         }
     }
 
+    /// Returns once the waiter has done a whole round that began after this call, and sleeps with no
+    /// wake pending: only a later change, or the end of its wait, makes it go round again. It wakes
+    /// the waiter itself, so it does not show that a change made before it did.
+    ///
+    /// Decision record: `docs/adr/0131-tests-wait-on-state.md`.
+    pub(crate) fn settle(shared: &Shared) {
+        let before = shared.rounds.load(Ordering::SeqCst);
+        wait_for("a whole round of the waiter", || {
+            let _inner = lock(&shared.inner);
+            let slept = shared.slept_in.load(Ordering::SeqCst) > before;
+            if !slept {
+                shared.wake.notify_all();
+            }
+            slept
+        });
+    }
+
+    /// The timeout of the waiter's latest wait (see `Wake::last_wait`).
+    fn last_wait(rig: &Rig) -> Option<Option<Duration>> {
+        *lock(&rig.shared.wake.last_wait)
+    }
+
     #[test]
-    fn without_running_timers_the_waiter_does_not_wake() {
+    fn without_running_timers_the_waiter_sleeps_until_a_change() {
         let rig = rig();
         let dir = TempDir::new("timer-idle");
         let _waiter =
             Waiter::start(rig.shared.clone(), Store::new(dir.path().to_path_buf())).unwrap();
-        wait_for("the first round", || {
-            rig.shared.rounds.load(Ordering::SeqCst) == 1
-        });
-        thread::sleep(Duration::from_millis(100));
-        assert_eq!(rig.shared.rounds.load(Ordering::SeqCst), 1, "no wake-ups");
+        let sleeps = |what: &str, wait: Option<Duration>| {
+            wait_for(what, || last_wait(&rig) == Some(wait));
+        };
+        sleeps("a sleep without a timeout, with no timer", None);
         let id = rig
             .shared
-            .change(|timers, now| timers.start(Duration::from_secs(60), None, now))
+            .change(|timers, now| timers.start(Duration::from_secs(5), None, now))
             .unwrap();
+        sleeps(
+            "a sleep until the running timer ends",
+            Some(Duration::from_secs(5)),
+        );
         rig.shared
             .change(|timers, now| timers.pause(id, now))
             .unwrap();
-        // Each change wakes the waiter once; let it take that round first.
-        thread::sleep(Duration::from_millis(50));
-        let rounds = rig.shared.rounds.load(Ordering::SeqCst);
-        thread::sleep(Duration::from_millis(100));
-        assert_eq!(
-            rig.shared.rounds.load(Ordering::SeqCst),
-            rounds,
-            "a paused timer does not wake it"
-        );
+        sleeps("a sleep without a timeout, with a paused timer", None);
+        rig.shared
+            .change(|timers, now| timers.start(MAX_WAIT * 6, None, now))
+            .unwrap();
+        sleeps("a sleep of at most MAX_WAIT", Some(MAX_WAIT));
     }
 
     #[test]
@@ -640,14 +712,9 @@ pub(crate) mod tests {
         rig.shared
             .change(|timers, now| timers.start(Duration::from_secs(5), Some("tea".into()), now))
             .unwrap();
-        // Under the lock the waiter is either parked (and woken) or has not read the clock yet.
-        {
-            let _inner = lock(&rig.shared.inner);
-            rig.clock.set(at(5));
-            rig.shared.wake.notify_all();
-        }
+        move_clock(&rig, at(5));
         wait_for("the end", || !rig.notices.lock().unwrap().is_empty());
-        thread::sleep(Duration::from_millis(50));
+        settle(&rig.shared);
         let notices = rig.notices.lock().unwrap();
         assert_eq!(notices.len(), 1);
         assert_eq!(
@@ -679,7 +746,7 @@ pub(crate) mod tests {
         wait_for("the end at launch", || {
             !rig.notices.lock().unwrap().is_empty()
         });
-        thread::sleep(Duration::from_millis(50));
+        settle(&rig.shared);
         assert_eq!(
             rig.notices.lock().unwrap().len(),
             1,
@@ -690,7 +757,7 @@ pub(crate) mod tests {
         let next = super::tests::rig();
         next.clock.set(at(600));
         let _waiter = Waiter::start(next.shared.clone(), store).unwrap();
-        thread::sleep(Duration::from_millis(50));
+        settle(&next.shared);
         assert!(
             next.notices.lock().unwrap().is_empty(),
             "never again after the next launch"
@@ -777,7 +844,6 @@ pub(crate) mod tests {
         let rig = rig();
         let dir = TempDir::new("timer-due-change");
         let store = Store::new(dir.path().to_path_buf());
-        // No waiter: only `change` can find the end.
         rig.shared.load(store.clone());
         let start = |seconds, label: &str| {
             rig.shared
@@ -1012,10 +1078,7 @@ pub(crate) mod tests {
         let rig = rig();
         rig.clock.set(at(1 + 3600));
         let _waiter = Waiter::start(rig.shared.clone(), store.clone()).unwrap();
-        wait_for("the first round", || {
-            rig.shared.rounds.load(Ordering::SeqCst) >= 1
-        });
-        thread::sleep(Duration::from_millis(50));
+        settle(&rig.shared);
         assert_eq!(
             ids(&rig.shared.timers()),
             [done, paused],
@@ -1058,7 +1121,7 @@ pub(crate) mod tests {
         }));
         for keep in [KeepDone::Forever, KeepDone::Day, KeepDone::Week] {
             rig.shared.set_keep(keep);
-            thread::sleep(Duration::from_millis(50));
+            settle(&rig.shared);
             assert_eq!(ids(&rig.shared.timers()), [done, paused], "{keep:?}");
         }
         assert_eq!(changes.load(Ordering::SeqCst), 0, "nothing changed");
@@ -1078,26 +1141,20 @@ pub(crate) mod tests {
         rig.shared
             .change(|timers, now| timers.start(Duration::from_secs(5), None, now))
             .unwrap();
-        {
-            let _inner = lock(&rig.shared.inner);
-            rig.clock.set(at(5));
-            rig.shared.wake.notify_all();
-        }
+        move_clock(&rig, at(5));
         wait_for("the end", || !rig.notices.lock().unwrap().is_empty());
-        thread::sleep(Duration::from_millis(50));
+        settle(&rig.shared);
         assert_eq!(rig.shared.timers().len(), 1, "just ended: kept");
-        {
-            let _inner = lock(&rig.shared.inner);
-            rig.clock.set(at(5 + 3599));
-            rig.shared.wake.notify_all();
-        }
-        thread::sleep(Duration::from_millis(50));
+        assert_eq!(last_wait(&rig), Some(Some(SWEEP_WAIT)), "looks again");
+        move_clock(&rig, at(5 + 3599));
+        settle(&rig.shared);
         assert_eq!(rig.shared.timers().len(), 1, "1 s before the hour");
-        {
-            let _inner = lock(&rig.shared.inner);
-            rig.clock.set(at(5 + 3600));
-            rig.shared.wake.notify_all();
-        }
+        assert_eq!(
+            last_wait(&rig),
+            Some(Some(Duration::from_secs(1))),
+            "wakes by itself at the hour"
+        );
+        move_clock(&rig, at(5 + 3600));
         wait_for("the sweep", || rig.shared.timers().is_empty());
         assert!(store.load().unwrap().timers.is_empty());
         assert_eq!(rig.notices.lock().unwrap().len(), 1, "no second sign");
@@ -1122,11 +1179,10 @@ pub(crate) mod tests {
             .shared
             .change(|timers, now| timers.start(Duration::from_secs(5), None, now))
             .unwrap();
-        // The Mac slept two hours past the end: the end and its hour both passed unseen.
         let announced = 5 + 2 * 3600;
         move_clock(&rig, at(announced));
         wait_for("the end", || !rig.notices.lock().unwrap().is_empty());
-        thread::sleep(Duration::from_millis(50));
+        settle(&rig.shared);
         assert_eq!(
             ids(&rig.shared.timers()),
             [id],
@@ -1139,7 +1195,7 @@ pub(crate) mod tests {
             Some(timers::millis(at(announced)))
         );
         move_clock(&rig, at(announced + 3599));
-        thread::sleep(Duration::from_millis(50));
+        settle(&rig.shared);
         assert_eq!(ids(&rig.shared.timers()), [id], "1 s before the hour");
         move_clock(&rig, at(announced + 3600));
         wait_for("the sweep", || rig.shared.timers().is_empty());
@@ -1161,7 +1217,7 @@ pub(crate) mod tests {
         wait_for("the end at launch", || {
             !first.notices.lock().unwrap().is_empty()
         });
-        thread::sleep(Duration::from_millis(50));
+        settle(&first.shared);
         assert_eq!(
             ids(&first.shared.timers()),
             [id],
@@ -1172,7 +1228,7 @@ pub(crate) mod tests {
         next.shared.set_keep(KeepDone::Day);
         next.clock.set(at(launch + 86_399));
         let waiter = Waiter::start(next.shared.clone(), store.clone()).unwrap();
-        thread::sleep(Duration::from_millis(50));
+        settle(&next.shared);
         assert_eq!(
             ids(&next.shared.timers()),
             [id],
@@ -1200,12 +1256,12 @@ pub(crate) mod tests {
         let unpinned = 1 + 7 * 86_400;
         rig.clock.set(at(unpinned));
         let _waiter = Waiter::start(rig.shared.clone(), store.clone()).unwrap();
-        thread::sleep(Duration::from_millis(50));
+        settle(&rig.shared);
         assert_eq!(ids(&rig.shared.timers()), [done, paused], "pinned");
         rig.shared
             .change(|timers, now| timers.set_pinned(done, false, now))
             .unwrap();
-        thread::sleep(Duration::from_millis(50));
+        settle(&rig.shared);
         assert_eq!(
             ids(&rig.shared.timers()),
             [done, paused],
@@ -1213,7 +1269,7 @@ pub(crate) mod tests {
         );
         assert_eq!(ids(&store.load().unwrap().timers), [paused, done], "saved");
         move_clock(&rig, at(unpinned + 3599));
-        thread::sleep(Duration::from_millis(50));
+        settle(&rig.shared);
         assert_eq!(ids(&rig.shared.timers()), [done, paused], "1 s before");
         move_clock(&rig, at(unpinned + 3600));
         wait_for("the sweep", || rig.shared.timers().len() == 1);
@@ -1228,7 +1284,7 @@ pub(crate) mod tests {
         rig.shared.set_keep(KeepDone::Hour);
         rig.clock.set(at(0));
         let _waiter = Waiter::start(rig.shared.clone(), store).unwrap();
-        thread::sleep(Duration::from_millis(50));
+        settle(&rig.shared);
         assert_eq!(ids(&rig.shared.timers()), [done, paused]);
     }
 

@@ -47,18 +47,18 @@ pub struct Screen {
     /// The closed island's place lies over other programs' content (a desktop panel's clock, the
     /// menus of a Mac screen without a notch).
     pub over_foreign_content: bool,
-    /// The strip's thickness in points (`clamp_strip_thickness`).
+    /// The strip's thickness in points ([`clamp_strip_thickness`]).
     pub strip_thickness: f32,
 }
 
 impl Screen {
-    /// The closed island is a thin strip (`is_strip`).
+    /// The closed island is a thin strip ([`is_strip`]).
     pub fn strip(&self) -> bool {
         is_strip(self.notch.is_some(), self.over_foreign_content)
     }
 
-    /// The height of the band at the screen's top that the capsule and the open island's top
-    /// strip take: the menu bar's or panel's, `STRIP_BAND` where a strip has no panel above it.
+    /// The height of the band at the screen's top that the capsule and the open island's top strip
+    /// take: the menu bar's or panel's, [`STRIP_BAND`] where a strip has no panel above it.
     pub fn band(&self) -> f32 {
         if self.strip() && self.menu_bar_height <= 0.0 {
             STRIP_BAND
@@ -67,8 +67,8 @@ impl Screen {
         }
     }
 
-    /// The strip's width: `STRIP_WIDTH_SHARE` of the screen's, a whole number of points
-    /// between `MIN_STRIP_WIDTH` and `MAX_STRIP_WIDTH`, never wider than the screen.
+    /// The strip's width: [`STRIP_WIDTH_SHARE`] of the screen's, a whole number of points between
+    /// [`MIN_STRIP_WIDTH`] and [`MAX_STRIP_WIDTH`], never wider than the screen.
     pub fn strip_width(&self) -> f32 {
         let width = self.frame.width.max(0.0);
         (width * STRIP_WIDTH_SHARE)
@@ -94,8 +94,8 @@ pub struct Shape {
 }
 
 impl Shape {
-    /// The closed shape: exactly the notch, a thin strip at the top edge (see
-    /// `Screen::strip`), or a capsule inside the menu bar.
+    /// The closed shape: exactly the notch, a thin strip at the top edge (see [`Screen::strip`]),
+    /// or a capsule inside the menu bar.
     pub fn closed(screen: &Screen) -> Shape {
         match screen.notch {
             Some((width, height)) => Shape {
@@ -160,8 +160,8 @@ impl Shape {
         }
     }
 
-    /// The closed island with an item `out` of the way (0 … 1) from the strip into its eared
-    /// shape; elsewhere the item lives in the closed shape and this is `eared`.
+    /// The closed island with an item `out` of the way (0 … 1) from the strip into its eared shape;
+    /// elsewhere the item lives in the closed shape and this is [`Shape::eared`].
     pub fn with_item(screen: &Screen, peek: f32, sides: Sides, out: f32) -> Shape {
         let eared = Shape::eared(screen, peek, sides);
         if screen.strip() {
@@ -171,8 +171,8 @@ impl Shape {
         }
     }
 
-    /// The open shape `width` wide (see `expanded_width`) for content `content_height` tall
-    /// (see `expanded_height`).
+    /// The open shape `width` wide (see [`expanded_width`]) for content `content_height` tall (see
+    /// [`expanded_height`]).
     pub fn expanded(screen: &Screen, width: f32, content_height: f32) -> Shape {
         Shape {
             top: 0.0,
@@ -233,8 +233,9 @@ pub fn top_clearance(screen: &Screen) -> f32 {
     screen.notch.map_or(screen.band(), |(_, height)| height)
 }
 
-/// The open island's height for content `content_height` tall: clearance and content,
-/// between `MIN_EXPANDED_HEIGHT` and `MAX_EXPANDED_HEIGHT`.
+/// The open island's height for content `content_height` tall: clearance and content, between
+/// [`MIN_EXPANDED_HEIGHT`] and [`MAX_EXPANDED_HEIGHT`] and, above that minimum, at most the
+/// screen's height less [`SCREEN_EDGE_MARGIN`].
 pub fn expanded_height(screen: &Screen, content_height: f32) -> f32 {
     let wanted = top_clearance(screen) + content_height.max(0.0);
     let most = MAX_EXPANDED_HEIGHT
@@ -243,8 +244,8 @@ pub fn expanded_height(screen: &Screen, content_height: f32) -> f32 {
     wanted.clamp(MIN_EXPANDED_HEIGHT, most)
 }
 
-/// The open island's width for the width its sections prefer (`None`: `EXPANDED_WIDTH`),
-/// between `MIN_EXPANDED_WIDTH` and `MAX_EXPANDED_WIDTH`, and never wider than the screen.
+/// The open island's width for the width its sections prefer (`None`: [`EXPANDED_WIDTH`]), between
+/// [`MIN_EXPANDED_WIDTH`] and [`MAX_EXPANDED_WIDTH`], and never wider than the screen.
 pub fn expanded_width(screen: &Screen, preferred: Option<f32>) -> f32 {
     let most = MAX_EXPANDED_WIDTH
         .min(screen.frame.width - 2.0 * SCREEN_EDGE_MARGIN)
@@ -293,15 +294,15 @@ pub fn card_outline(card: Rect, shape: &Shape, top_radius: f32) -> Vec<PathStep>
     path
 }
 
-/// The card's (bottom corner, top corner) radii, as `card_outline` draws them.
+/// The card's (bottom corner, top corner) radii, as [`card_outline`] draws them.
 fn card_radii(card: Rect, shape: &Shape, top_radius: f32) -> (f32, f32) {
     let half = (card.width / 2.0).min(card.height / 2.0);
     (shape.corner_radius().min(half), top_radius.min(half))
 }
 
-/// The centre line of a `line`-wide stroke along the card's outer edge, inside the card: an
-/// open path from where the left top corner starts, down, along the bottom and its corners, and
-/// up the right side, `line / 2` in from `card_outline`. Empty when the card is too small.
+/// The centre line of a `line`-wide stroke along the card's outer edge, inside the card: an open
+/// path from where the left top corner starts, down, along the bottom and its corners, and up the
+/// right side, `line / 2` in from [`card_outline`]. Empty when the card is too small.
 pub fn card_edge(card: Rect, shape: &Shape, top_radius: f32, line: f32) -> Vec<PathStep> {
     if card.width <= 2.0 * line || card.height <= line {
         return Vec::new();
@@ -321,7 +322,7 @@ pub fn card_edge(card: Rect, shape: &Shape, top_radius: f32, line: f32) -> Vec<P
     ]
 }
 
-/// The dark edge around the strip `line`: `STRIP_EDGE` outside it on the sides and the bottom
+/// The dark edge around the strip `line`: [`STRIP_EDGE`] outside it on the sides and the bottom
 /// (the top lies on the screen's edge).
 pub fn strip_edge(line: Rect) -> Rect {
     Rect {
@@ -332,9 +333,9 @@ pub fn strip_edge(line: Rect) -> Rect {
     }
 }
 
-/// The fixed window: wide and tall enough for the open shape, its ears and an overshoot,
-/// centred on `Screen::centre_x` at the top of the screen (global top-left coordinates), moved
-/// only as far as keeps the widest open shape its edge margin from the screen's sides.
+/// The fixed window: wide and tall enough for the open shape, its ears and an overshoot, centred on
+/// [`Screen::centre_x`] at the top of the screen (global top-left coordinates), moved only as far
+/// as keeps the widest open shape its edge margin from the screen's sides.
 pub fn window_frame(screen: &Screen) -> Rect {
     let widest = expanded_width(screen, Some(MAX_EXPANDED_WIDTH));
     let width = widest + 2.0 * (EXPANDED_EAR + OVERSHOOT_ROOM);
@@ -382,7 +383,7 @@ pub enum Place {
 }
 
 /// Where a press at window-local `(x, y)` lands, `zone` being the pointer zone of the shape the
-/// island heads to. The top strip ends where the content begins (`top_clearance`).
+/// island heads to. The top strip ends where the content begins ([`top_clearance`]).
 pub fn press_place(screen: &Screen, zone: &Rect, x: f32, y: f32) -> Place {
     if !zone.contains(x, y) {
         Place::Outside
@@ -404,8 +405,9 @@ pub fn content_opacity(progress: f32, target: f32) -> f32 {
     opacity.clamp(0.0, 1.0)
 }
 
-/// The outline of `shape` in a window `window_width` wide, as path steps: `Move`, `Line` and
-/// `Quad` (to, control) points in window-local coordinates, clockwise from the left ear.
+/// The outline of `shape` in a window `window_width` wide, as path steps ([`PathStep::Move`],
+/// [`PathStep::Line`] and [`PathStep::Quad`]) in window-local coordinates, clockwise from the left
+/// ear.
 pub fn outline(shape: &Shape, window_width: f32) -> Vec<PathStep> {
     let body = shape.body(window_width);
     let (left, right) = (body.x, body.x + body.width);
@@ -516,7 +518,7 @@ pub struct EarsTarget {
     pub sides: Sides,
     /// 1 while an item shows, 0 when it goes (its content fades).
     pub alpha: f32,
-    /// How far the item's shape is out of a strip (see `Shape::with_item`).
+    /// How far the item's shape is out of a strip (see [`Shape::with_item`]).
     pub out: f32,
     /// Set the side and `out` at once instead of with the spring (Reduce Motion: only a
     /// cross-fade).
@@ -554,9 +556,9 @@ pub fn ears_target(
     }
 }
 
-/// The closed island's pointer zone (window-local) with `peek`, and with an item of `sides`
-/// and `out` (see `EarsTarget`) while one shows. On a strip it reaches from the top edge to
-/// `HOVER_MARGIN` below the strip, so the pointer pressed against the edge is on it.
+/// The closed island's pointer zone (window-local) with `peek`, and with an item of `sides` and
+/// `out` (see [`EarsTarget`]) while one shows. On a strip it reaches from the top edge to
+/// [`HOVER_MARGIN`] below the strip, so the pointer pressed against the edge is on it.
 pub fn closed_zone(
     screen: &Screen,
     peek: f32,
@@ -574,8 +576,8 @@ pub fn closed_zone(
 /// What one frame paints: the strip, the black shape(s) and the content card.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Paint {
-    /// The visible strip (see `Screen::strip`) and its opacity; it gives way to the black
-    /// shape as the island peeks or opens.
+    /// The visible strip (see [`Screen::strip`]) and its opacity; it gives way to the black shape
+    /// as the island peeks or opens.
     pub strip: Option<(Rect, f32)>,
     /// With Reduce Motion the closed shape stays and the open one fades over it; with its
     /// opacity (on a strip it fades in with the peek).
@@ -599,15 +601,15 @@ pub struct FrameState {
     pub progress: f32,
     pub target: f32,
     pub peek: f32,
-    /// The open shape's width (see `expanded_width`) and content height now.
+    /// The open shape's width (see [`expanded_width`]) and content height now.
     pub content_width: f32,
     pub content_height: f32,
     pub reduce_motion: bool,
     /// This opening has content (sections or the empty-state text).
     pub has_content: bool,
-    /// How much the ears widen the closed shape on each side now (see `ear_side`).
+    /// How much the ears widen the closed shape on each side now (see [`ear_side`]).
     pub ears: Sides,
-    /// How far the item's shape is out of a strip now (see `Shape::with_item`).
+    /// How far the item's shape is out of a strip now (see [`Shape::with_item`]).
     pub ears_out: f32,
     /// The item's opacity now: it fades in and out; with Reduce Motion the ears' shape too.
     pub ears_alpha: f32,
@@ -615,12 +617,13 @@ pub struct FrameState {
 
 /// What to paint for `state` in a window `window_width` wide. Everything outside the result
 /// stays fully transparent.
+///
+/// Decision record: `docs/adr/0074-theme-and-translucent-windows.md`.
 pub fn paint(screen: &Screen, window_width: f32, state: FrameState) -> Paint {
     let peek = state.peek.max(0.0);
     let closed = Shape::peeked(screen, peek);
     let open = Shape::expanded(screen, state.content_width, state.content_height);
     let strip = screen.strip();
-    // On a strip the black shape exists only as far as the island peeks or opens.
     let presence = if strip {
         peek.max(state.progress).clamp(0.0, 1.0)
     } else {
@@ -646,9 +649,7 @@ pub fn paint(screen: &Screen, window_width: f32, state: FrameState) -> Paint {
         .then(|| (content_rect(screen, &shape, window_width), opacity))
         .filter(|(rect, _)| rect.width > 0.0 && rect.height > 0.0);
     let ears_alpha = state.ears_alpha.clamp(0.0, 1.0);
-    // Elsewhere an item that fits inline needs no shape of its own.
     let grown = if screen.strip() {
-        // A shape barely out is the strip's size and would paint black over it.
         state.ears_out > SETTLE_DISTANCE
     } else {
         state.ears.left > 0.0 || state.ears.right > 0.0
@@ -664,7 +665,6 @@ pub fn paint(screen: &Screen, window_width: f32, state: FrameState) -> Paint {
             ears_shape_alpha,
         )
     });
-    // The item gives way while the island opens, and on a strip shows as its shape comes out.
     let out = if screen.strip() {
         state.ears_out.clamp(0.0, 1.0)
     } else {
@@ -688,8 +688,7 @@ pub fn paint(screen: &Screen, window_width: f32, state: FrameState) -> Paint {
     }
 }
 
-/// The rectangles `paint` covers (strip, item ears, shape bounds with ears, then the card), for
-/// the debug dump and the tests.
+/// The rectangles `paint` covers (strip, item ears, shape bounds with ears, then the card).
 pub fn painted_bounds(paint: &Paint, window_width: f32) -> Vec<Rect> {
     let mut bounds: Vec<Rect> = paint
         .strip
@@ -724,7 +723,7 @@ pub fn black_shapes(paint: &Paint) -> Vec<(Shape, f32)> {
         .collect()
 }
 
-/// Where the activities show on a strip `line` (see `strip_marks`).
+/// Where the activities show on a strip `line` (see [`strip_marks`]).
 #[derive(Debug, Clone, PartialEq)]
 pub struct StripMarks {
     /// One segment per activity that just holds (keep awake), from the right end inwards.
@@ -1035,7 +1034,6 @@ mod tests {
 
     #[test]
     fn every_shape_the_window_and_its_zone_follow_the_work_area_centre() {
-        // 1728 wide; a 67-point dock on the left, on the right, none.
         for centre in [67.0 + (1728.0 - 67.0) / 2.0, (1728.0 - 67.0) / 2.0, 864.0] {
             for at in shape_centres(&centred_on(centre)) {
                 assert_eq!(at, centre);
@@ -1108,10 +1106,8 @@ mod tests {
 
     #[test]
     fn on_a_narrow_screen_a_moved_centre_falls_back_to_the_screen_centre() {
-        // The open island fills the screen but its margins: no room to move.
         let fits = sized(centred_on(150.0), 500.0);
         assert_eq!(window_frame(&fits), window_frame(&sized(panel(), 500.0)));
-        // Narrower than the smallest open island: centred as before.
         let tiny = sized(centred_on(50.0), 300.0);
         assert_eq!(window_frame(&tiny), window_frame(&sized(panel(), 300.0)));
         let window = window_frame(&tiny);
@@ -1649,7 +1645,6 @@ mod tests {
         assert_eq!(card[0], PathStep::Move(left, content.y + 9.0));
         assert_eq!(card[1], PathStep::Arc((left + 9.0, content.y), 9.0));
         assert_eq!(card[3], PathStep::Arc((right, content.y + 9.0), 9.0));
-        // Early in an opening the card is short: no corner passes its middle.
         let short = Rect {
             height: 10.0,
             ..content
@@ -1690,8 +1685,6 @@ mod tests {
                 let bottom = body.y + body.height - 0.5;
                 let r = shape.corner_radius();
                 let edge = card_edge(card, &shape, 9.0, 1.0);
-                // A 1 px line half a pixel in: its outer side lies on the shell's left, bottom
-                // and right edges, its inner side on the card.
                 assert_eq!(
                     edge,
                     vec![
@@ -1703,8 +1696,6 @@ mod tests {
                         PathStep::Line(right, card.y + 9.0),
                     ]
                 );
-                // The bottom corners span the same points as the shell's, moved in by half the
-                // line on the side each one ends at.
                 let shell = outline(&shape, window.width);
                 let PathStep::Quad((sx, sy), _) = shell[4] else {
                     panic!("the shell's bottom right corner is a curve")
@@ -1714,7 +1705,6 @@ mod tests {
                     panic!("the shell's bottom left corner is a curve")
                 };
                 assert_eq!((sx + 0.5, sy), (left, body.y + body.height - r));
-                // Never above where the top corners begin: the band keeps its look.
                 assert!(edge.iter().all(|step| match *step {
                     PathStep::Move(_, y) | PathStep::Line(_, y) => y >= card.y + 9.0,
                     PathStep::Quad((_, y), (_, cy)) => y >= card.y && cy >= card.y,
@@ -1737,7 +1727,6 @@ mod tests {
         let edge = card_edge(short, &shape, 9.0, 1.0);
         assert_eq!(edge[0], PathStep::Move(short.x + 0.5, short.y + 5.0));
         assert_eq!(edge[1], PathStep::Line(short.x + 0.5, short.y + 5.0));
-        // One pixel tall or less is all line: nothing is drawn.
         for height in [0.0, 0.5, 1.0] {
             assert!(card_edge(Rect { height, ..content }, &shape, 9.0, 1.0).is_empty());
         }

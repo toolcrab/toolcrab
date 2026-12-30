@@ -20,7 +20,6 @@ pub(super) struct Ch {
     pub escaped: bool,
 }
 
-/// The characters of `chars` as a string.
 pub(super) fn text(chars: &[Ch]) -> String {
     chars.iter().map(|ch| ch.c).collect()
 }
@@ -797,7 +796,6 @@ mod tests {
     #[test]
     fn a_short_line_before_a_capital_ends_the_paragraph() {
         let long = "w".repeat(100);
-        // The longest line has 100 characters: under 60 ends the paragraph, 60 and more do not.
         for (width, split) in [(1, true), (59, true), (60, false), (61, false), (99, false)] {
             let above = "a".repeat(width);
             let expected = if split {
@@ -811,7 +809,6 @@ mod tests {
                 "{width}"
             );
         }
-        // A text whose longest line is under 60 characters is not wrapped at all.
         for (width, split) in [(1, true), (59, true), (60, false), (61, false)] {
             let above = "a".repeat(width);
             let expected = if split {

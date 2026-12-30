@@ -1,9 +1,8 @@
-//! The text actions of the review panel (`panel::Phase::Review`) and of the list's open row
-//! (`logic::row_actions`): the dictation's side of the shared row (`toolcrab_ui::action_row`).
-//! What a snapshot says of the actions of one dictation (`ReviewActions`) and the row view of
-//! it, the line over the row, when the field takes the text again, the review's width and the
-//! commands the row sends. Pure; `panel` and `section` have the row measured and painted
-//! (`action_row::action_group`).
+//! The text actions of the review panel ([`super::panel::Phase::Review`]) and of the list's open
+//! row ([`super::logic::row_actions`]): the dictation's side of the shared row
+//! ([`toolcrab_ui::action_row`]). What a snapshot says of the actions of one dictation
+//! ([`ReviewActions`]) and the row view of it, the line over the row, when the field takes the text
+//! again, the review's width and the commands the row sends. Pure but for [`open_text_settings`].
 
 use serde_json::json;
 use toolcrab_core::Command;
@@ -19,11 +18,12 @@ use crate::DictationSettings;
 use crate::commands::{ACTION_CANCEL, ACTION_RUN, REVIEW_CLOSE, UNDO};
 use crate::service::actions::TRANSLATE;
 use crate::service::rewrite::{source_language, tagged_language};
-use crate::service::{ActionFailure, Dictation, RewriteError, RewriterState, Running, Snapshot};
+use crate::service::{
+    ActionFailure, Dictation, ReviewState, RewriteError, RewriterState, Running, Snapshot,
+};
 
-/// What the click of the line's `action_row::GET_MODEL_SETTINGS` does: open the settings page of
-/// the module that owns the text model, with the dictation panel aside while a session runs
-/// (`panel::step_aside`).
+/// Opens the settings page of the module that owns the text model, with the dictation panel aside
+/// while a session runs.
 pub fn open_text_settings(cx: &mut gpui::App) {
     host::show_settings(toolcrab_text_service::MODULE_ID, cx);
     super::panel::step_aside(cx);
@@ -34,7 +34,7 @@ pub fn open_text_settings(cx: &mut gpui::App) {
 pub struct UndoStep {
     /// The action whose result it undoes; `None`: an edit after one.
     pub action: Option<String>,
-    /// `Dictation::versions` in all.
+    /// [`Dictation::versions`] in all.
     pub depth: usize,
     /// When the step was made, unix ms.
     pub at: u64,
@@ -44,7 +44,7 @@ pub struct UndoStep {
 /// versions; `None` without any.
 pub type Stamp = Option<(usize, u64)>;
 
-/// What a snapshot says of the text actions, for any dictation (`ReviewActions::of_dictation`).
+/// What a snapshot says of the text actions, for any dictation ([`ReviewActions::of_dictation`]).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ActionsState {
     /// Every action, the built-in ones first.
@@ -77,15 +77,15 @@ impl ActionsState {
 /// The text actions of one dictation: the one in review, or an open row of the list.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ReviewActions {
-    /// The actions that are buttons or go into "More": every action but `TRANSLATE`, the
+    /// The actions that are buttons or go into "More": every action but [`TRANSLATE`], the
     /// built-in ones first.
     pub actions: Vec<Named>,
-    /// The service offers `TRANSLATE`: the Translate button shows.
+    /// The service offers [`TRANSLATE`]: the Translate button shows.
     pub translate: bool,
-    /// The language of the dictation's text (`rewrite::source_language`); `None` when the
+    /// The language of the dictation's text ([`source_language`]); `None` when the
     /// dictation is not known.
     pub source: Option<String>,
-    /// The language the dictation's text is tagged with (`rewrite::tagged_language`), whether
+    /// The language the dictation's text is tagged with ([`tagged_language`]), whether
     /// or not the text matches it; `None` when the dictation is not known.
     pub tagged: Option<String>,
     pub rewriter: RewriterState,
@@ -99,7 +99,6 @@ pub struct ReviewActions {
 }
 
 impl ReviewActions {
-    /// The text actions of `snapshot` for dictation `id`.
     pub fn of(snapshot: &Snapshot, id: &str) -> Self {
         let dictation = snapshot.dictations.iter().find(|d| d.id == id);
         Self::of_dictation(&ActionsState::of(snapshot), id, dictation)
@@ -147,7 +146,6 @@ impl ReviewActions {
         self.running.is_some()
     }
 
-    /// The row's view of these actions (`action_row::Row`).
     pub fn row(&self) -> Row<'_> {
         Row {
             actions: &self.actions,
@@ -165,7 +163,7 @@ impl ReviewActions {
 }
 
 /// The Translate button of a dictation whose text is in `source` and tagged `tagged` (see
-/// `ReviewActions`), under `settings`: the default target leaves the language `source`, else
+/// [`ReviewActions`]), under `settings`: the default target leaves the language `source`, else
 /// `tagged`; the menu leaves out `source` only.
 pub fn translate(
     source: Option<&str>,
@@ -183,8 +181,8 @@ pub fn translate(
 /// The review panel's width in whole points for the action buttons `widths`, the first
 /// `builtins` of them built in, "More" `more` wide and the widest right group `right`: room
 /// for the built-in ones, Undo's slot, `right` and the Translate button `translate` wide (0:
-/// none), and for "More" too when the user's own do not all fit; at least `REVIEW_WIDTH`, at
-/// most `MAX_REVIEW_WIDTH`.
+/// none), and for "More" too when the user's own do not all fit; at least [`REVIEW_WIDTH`], at
+/// most [`MAX_REVIEW_WIDTH`].
 pub fn review_width(
     widths: &[f64],
     builtins: usize,
@@ -203,15 +201,15 @@ pub fn review_width(
     needed.ceil().clamp(REVIEW_WIDTH, MAX_REVIEW_WIDTH)
 }
 
-/// The left group for `actions` with the field holding `field` (`None` before it is filled),
-/// a paste (or a continuation) under way or not, and `fit` action buttons fitting (`fitting`):
-/// the buttons take a click with a final text and nothing pasted.
+/// The left group for `actions` with the field holding `field` (`None` before it is filled), a
+/// paste (or a continuation) under way or not, and `fit` action buttons fitting
+/// ([`action_row::fitting`]): the buttons take a click with a final text and nothing pasted.
 pub fn left(actions: &ReviewActions, field: Option<&str>, pasting: bool, fit: usize) -> Left {
     let ready = field.is_some_and(|f| !f.trim().is_empty()) && !pasting;
     action_row::left(&actions.row(), ready, fit)
 }
 
-/// The line over the row for `actions` (`action_row::line`).
+/// The line over the row for `actions` ([`action_row::line`]).
 pub fn action_line(actions: &ReviewActions) -> Option<Line> {
     action_row::line(&actions.row(), actions.failure.as_ref())
 }
@@ -224,6 +222,17 @@ pub fn field_shows(actions: &ReviewActions) -> FieldShows {
 /// undo changed it, and no action runs.
 pub fn refills(filled: Stamp, reviewed: &Reviewed) -> bool {
     reviewed.text.is_some() && refreshed(filled, &reviewed.actions)
+}
+
+/// The dictation's text once it was edited outside the panel, for a field that holds `field` and
+/// last agreed with the dictation on `agreed`; `None` when nothing changed, when the user typed in
+/// the field since, and while an action runs or the review is [`ReviewState::Continuing`].
+///
+/// Decision record: `docs/adr/0081-dictation-review-and-continuation.md`.
+pub fn edited_outside<'a>(agreed: &str, field: &str, reviewed: &'a Reviewed) -> Option<&'a str> {
+    let busy = reviewed.actions.acting() || reviewed.review.state == ReviewState::Continuing;
+    let text = reviewed.text.as_deref()?;
+    (!busy && field == agreed && text != agreed).then_some(text)
 }
 
 /// Whether a copy of the text taken at `taken` is stale: an action or an undo changed it since,
@@ -276,7 +285,7 @@ mod tests {
 
     use super::*;
     use crate::service::actions::{AS_PROMPT, CLEAN_UP, SUMMARIZE};
-    use crate::service::{ActionFailure, Dictation, Review, ReviewState, State, Version};
+    use crate::service::{ActionFailure, Dictation, Review, State, Version};
 
     /// The settings pages the test host opened, in order.
     #[derive(Default)]
@@ -420,7 +429,6 @@ mod tests {
         assert_eq!(width, MAX_REVIEW_WIDTH);
         let fit = fitting(&long, 90.0, left_room(width, &right, 0.0));
         assert_eq!(fit, 1, "the rest under More");
-        // Russian, with an own action: Почистить, Как промпт, Кратко; Ещё; the right group.
         let ru = with_own(&[90.0, 97.0, 66.0], 1, 80.0);
         let ru_more = 28.0 + BUTTON_PAD + CARET;
         let ru_right = [164.0, 80.0, 98.0];

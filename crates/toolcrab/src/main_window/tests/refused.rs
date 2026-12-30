@@ -197,7 +197,6 @@ fn settings_opened_straight_read_a_refused_folder_again(cx: &mut TestAppContext)
 fn the_general_page_names_a_refused_folder_until_it_is_allowed(cx: &mut TestAppContext) {
     let page = Request::Settings(Some(SettingsPage("general")));
     let (rig, mut cx) = Rig::open("main-window-refused-general", page, cx);
-    // The group is the last one of a long page, and only what is in view is drawn.
     cx.simulate_resize(gpui::size(px(1000.0), px(3000.0)));
     cx.run_until_parked();
     for shown in ["permissions-folders", "permissions-folders-open"] {
@@ -216,7 +215,6 @@ fn the_general_page_names_a_refused_folder_until_it_is_allowed(cx: &mut TestAppC
     let none = cx.debug_bounds("permissions-none");
     assert_eq!(none.is_some(), is_empty, "as without the feature");
 
-    // Refused again while the page is open.
     rig.disk.refuses.store(true, Ordering::SeqCst);
     rig.files.refresh_now();
     rig.wait_state(FolderState::PrivacyRefused, &mut cx);
@@ -228,7 +226,6 @@ fn the_general_page_names_a_refused_folder_until_it_is_allowed(cx: &mut TestAppC
 fn the_section_kept_behind_the_settings_reads_a_refused_folder_again(cx: &mut TestAppContext) {
     let page = Request::Settings(Some(SettingsPage(ID)));
     let (rig, mut cx) = Rig::open("main-window-refused-once", page, cx);
-    // As after a look at the Tools: Settings keep their views.
     let view = cx.read(|cx| cx.global::<OpenWindow>().1.upgrade().unwrap());
     cx.update(|window, cx| {
         let close: CloseSection = Rc::new(|_, _| {});

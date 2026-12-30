@@ -20,11 +20,11 @@ pub struct Row {
     pub age: String,
     /// The entry has formatting (it offers "without formatting").
     pub rich: bool,
-    /// The app a text was copied in, when known (`Entry::app`).
+    /// The app a text was copied in, when known ([`Entry::app`]).
     pub source_app: Option<AppId>,
     /// A likely password whose text is hidden now.
     pub masked: bool,
-    /// Copied on select (`Origin::Selection`).
+    /// Copied on select ([`Origin::Selection`]).
     pub selection: bool,
 }
 

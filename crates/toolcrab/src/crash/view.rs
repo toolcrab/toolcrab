@@ -20,7 +20,7 @@ pub struct Notice {
 }
 
 /// The group for `reports`; `None` without a report. The newest is the latest `time`; of equal
-/// times the first in `reports` (`pending` lists them newest first).
+/// times the first in `reports` ([`super::pending`] lists them newest first).
 pub fn notice(reports: &[Report]) -> Option<Notice> {
     let newest = reports.iter().rev().max_by_key(|report| report.time)?;
     Some(Notice {
@@ -30,7 +30,7 @@ pub fn notice(reports: &[Report]) -> Option<Notice> {
 }
 
 impl Notice {
-    /// "location: message" on one line, cut to `SUMMARY_MAX` characters with "…".
+    /// "location: message" on one line, cut to [`SUMMARY_MAX`] characters with "…".
     pub fn summary(&self) -> String {
         summary(&self.newest)
     }

@@ -2,7 +2,7 @@
 //! MCP server, the switches about agents and the newest rows of the agent log. Hand-written: the rows, copy blocks and the log
 //! are no setting controls.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
@@ -16,16 +16,20 @@ use serde_json::json;
 use toolcrab_clipboard::ui::apps_logic::app_name;
 use toolcrab_core::setting::{self, Place, SettingSpec};
 use toolcrab_platform::{AppId, Capabilities, Capability};
-use toolcrab_ui::settings_page::{setting_description, setting_label, setting_restart};
+use toolcrab_ui::clicks::OnFirstClick;
+use toolcrab_ui::settings_page::{
+    setting_description, setting_label, setting_restart, switch_field,
+};
 use toolcrab_ui::{Lucide, t};
 
 use super::agent_rows::{self, Action, AgentState, Answer};
-use crate::agents::connect::Status;
+use crate::agents::config_file::FileError;
+use crate::agents::connect::{Checked, Reason, Status};
 use crate::agents::detect::{self, Detection};
 use crate::agents::once;
 use crate::agents::permission::{self, UNNAMED};
-use crate::agents::status_bridge::{self, Bridge};
-use crate::agents::{AGENTS, AgentId, Os, RealSystem, connect};
+use crate::agents::status_bridge::Bridge;
+use crate::agents::{AGENTS, AgentId, Os, RealSystem, System, connect};
 use crate::settings;
 use toolcrab_core::setting::AgentPermission;
 
@@ -33,17 +37,17 @@ use toolcrab_core::setting::AgentPermission;
 const RECENT_ROWS: usize = 5;
 
 /// What the Agents page knows of each agent, filled in the background. The app owns it
-/// (`AgentsModel::shared`), so an operation finishes its bookkeeping after the window closed and
+/// ([`AgentsModel::shared`]), so an operation finishes its bookkeeping after the window closed and
 /// a reopened window shows the same state.
 pub struct AgentsModel {
     agents: Vec<AgentState>,
     /// Which agents show "Show what will change" open.
     open: Vec<bool>,
-    /// The first check was started (the page was shown).
+    /// The first check was started.
     started: bool,
 }
 
-/// The app's one `AgentsModel`.
+/// The app's one [`AgentsModel`].
 struct AgentsUi(Entity<AgentsModel>);
 
 impl Global for AgentsUi {}
@@ -59,7 +63,7 @@ impl AgentsModel {
         model
     }
 
-    /// Nothing known yet; nothing runs until the page is first drawn.
+    /// Nothing known yet, and no check started.
     fn new() -> Self {
         Self {
             agents: AGENTS
@@ -76,13 +80,13 @@ impl AgentsModel {
         cx.try_global::<AgentsUi>().map(|ui| ui.0.clone())
     }
 
-    /// What is known of each agent, in `AGENTS` order.
+    /// What is known of each agent, in [`AGENTS`] order.
     pub(crate) fn agents(&self) -> &[AgentState] {
         &self.agents
     }
 
-    /// Starts the first check unless one was started (by the Agents page or the Agents tab);
-    /// after it, reads again whether Claude Desktop still has to be restarted.
+    /// Starts the first check unless one was started; after it, reads again whether Claude Desktop
+    /// still has to be restarted.
     pub(crate) fn start(&mut self, cx: &mut Context<Self>) {
         if self.started {
             self.recheck_restart(cx);
@@ -99,7 +103,7 @@ impl AgentsModel {
     }
 
     /// Reads Claude Desktop's processes again while it is connected, as the user may have
-    /// started, quit or restarted it since. For the page or tab being shown.
+    /// started, quit or restarted it since.
     pub(crate) fn recheck_restart(&mut self, cx: &mut Context<Self>) {
         let Some(index) = self.agents.iter().position(|state| {
             state.id == AgentId::ClaudeDesktop
@@ -178,23 +182,27 @@ impl AgentsModel {
             return;
         };
         self.agents[index].status = None;
+        self.agents[index].add = None;
+        self.agents[index].scope = None;
         cx.notify();
         cx.spawn(async move |model, cx| {
-            let (status, seen) = cx
+            let (status, add, scope, seen) = cx
                 .background_executor()
                 .spawn(async move {
                     let cli = cli();
-                    let status = connect::status(Os::CURRENT, &RealSystem, &detection, &cli);
+                    let (status, add, scope) = look(Os::CURRENT, &RealSystem, &detection, &cli);
                     let program = (!matches!(status, Ok(Status::Stale))).then_some(cli.as_path());
                     let seen = (detection.id == AgentId::ClaudeDesktop)
                         .then(|| connect::desktop_seen(Os::CURRENT, &RealSystem, program))
                         .flatten();
-                    (status, seen)
+                    (status, add, scope, seen)
                 })
                 .await;
             let _ = model.update(cx, |model, cx| {
                 let state = &mut model.agents[index];
                 state.status = Some(status);
+                state.add = add;
+                state.scope = scope;
                 state.seen = seen;
                 cx.notify();
             });
@@ -211,6 +219,7 @@ impl AgentsModel {
         };
         state.working = Some(action);
         state.outcome = None;
+        state.left = None;
         let key = state.id.as_str();
         let press =
             agent_rows::before_run(action, setting::agent_permission(settings::get(cx), key));
@@ -221,7 +230,10 @@ impl AgentsModel {
         cx.spawn(async move |model, cx| {
             let done = cx
                 .background_executor()
-                .spawn(async move { operate(action, &detection) })
+                .spawn(async move {
+                    let saved = crate::agent_hub::live::saved_path();
+                    operate(Os::CURRENT, &RealSystem, action, &detection, &cli(), saved)
+                })
                 .await;
             let _ = model.update(cx, |model, cx| {
                 let now = setting::agent_permission(settings::get(cx), key);
@@ -233,33 +245,78 @@ impl AgentsModel {
                 }
                 let state = &mut model.agents[index];
                 state.working = None;
-                state.outcome = Some(done.map(|()| action));
+                let (outcome, left) = match done {
+                    Ok(left) => (Ok(action), left),
+                    Err(error) => (Err(error), None),
+                };
+                state.outcome = Some(outcome);
+                state.left = left;
                 state.ended = Some(SystemTime::now());
                 model.check(index, cx);
             });
         })
         .detach();
     }
+
+    #[cfg(test)]
+    pub(crate) fn set_left(&mut self, id: AgentId, error: FileError) {
+        for state in self.agents.iter_mut().filter(|state| state.id == id) {
+            state.left = Some(error.clone());
+        }
+    }
+
+    /// Notes that Claude Code's settings hold no usage bridge any more.
+    pub(crate) fn bridge_gone(&mut self, cx: &mut Context<Self>) {
+        for state in &mut self.agents {
+            if state.left.take().is_some() {
+                cx.notify();
+            }
+        }
+    }
 }
 
-/// Connects or disconnects the detected agent. Blocking.
-fn operate(action: Action, detection: &Detection) -> Result<(), connect::Error> {
-    match action {
+/// [`connect::check`]; logs a config file that could not be read. Blocking.
+fn look(os: Os, system: &dyn System, detection: &Detection, cli: &Path) -> Checked {
+    let (status, add, scope) = connect::check(os, system, detection, cli);
+    match &status {
+        Ok(Status::Unknown(Reason::File(error))) => error.log(),
+        Ok(_) => {}
+        Err(error) => log_file_error(error),
+    }
+    (status, add, scope)
+}
+
+/// Connects or disconnects the detected agent; a Disconnect answers what
+/// [`connect::disconnect_with_bridge`] does with `saved`. Logs a config file that could not be read
+/// or written. Blocking.
+fn operate(
+    os: Os,
+    system: &dyn System,
+    action: Action,
+    detection: &Detection,
+    cli: &Path,
+    saved: Result<PathBuf, FileError>,
+) -> Result<Option<FileError>, connect::Error> {
+    let done = match action {
         Action::Connect | Action::Update => {
-            connect::connect(Os::CURRENT, &RealSystem, detection, &cli())
+            connect::connect(os, system, detection, cli).map(|()| None)
         }
-        Action::Disconnect => {
-            connect::disconnect(Os::CURRENT, &RealSystem, detection, &cli())?;
-            if detection.id == AgentId::ClaudeCode
-                && let Ok(dirs) = toolcrab_platform::app_dirs()
-            {
-                // Best effort: the agent is already disconnected; the tab shows what is left.
-                let saved = dirs.data.join(status_bridge::SAVED_FILE);
-                let _ =
-                    status_bridge::remove(Os::CURRENT, &RealSystem, &saved, connect::Owner::Any);
-            }
-            Ok(())
-        }
+        Action::Disconnect => connect::disconnect_with_bridge(os, system, detection, cli, saved),
+    };
+    match &done {
+        Ok(Some(left)) => left.log(),
+        Ok(None) => {}
+        Err(error) => log_file_error(error),
+    }
+    done
+}
+
+/// Logs the config file's failure in `error`, if it is one: for a caller with a screen, as
+/// [`FileError::log`].
+pub(crate) fn log_file_error(error: &connect::Error) {
+    use connect::Error;
+    if let Error::File(error) | Error::Removal(error) | Error::Bridge(error) = error {
+        error.log();
     }
 }
 
@@ -267,23 +324,13 @@ fn cli() -> PathBuf {
     PathBuf::from(cli_path())
 }
 
-/// The Agents page: the calls waiting for "Allow once" (while any wait), one row per agent to
-/// connect, the switches about agents and the newest rows of the agent log.
 pub(super) fn agents_page(
     title: String,
     capabilities: &Capabilities,
     model: &Entity<AgentsModel>,
     cx: &App,
 ) -> SettingPage {
-    let switches = offered_switches(capabilities).into_iter().map(|spec| {
-        let description = switch_description(&spec);
-        let (read, name) = (spec.clone(), spec.name());
-        let field = SettingField::switch(
-            move |cx| agent_switch_on(&read, settings::get(cx)),
-            move |on, cx| super::store(&name, json!(on), cx),
-        );
-        SettingItem::new(setting_label(&spec.name()), field).description(description)
-    });
+    let switches = offered_switches(capabilities).into_iter().map(switch_item);
     let recent = crate::agent_log::recent_labels(RECENT_ROWS, cx);
     let muted = cx.theme().muted_foreground;
     let page = SettingPage::new(title).description(t!("settings.agents.intro"));
@@ -319,7 +366,19 @@ pub(super) fn agents_page(
         )
 }
 
-/// A row per call waiting for "Allow once" (`agent_rows::once_row`) with Allow once and Dismiss,
+/// The row of agent switch `spec`.
+fn switch_item(spec: SettingSpec) -> SettingItem {
+    let (label, description) = (setting_label(&spec.name()), switch_description(&spec));
+    let name = spec.name();
+    let field = switch_field(
+        label.clone(),
+        move |cx| agent_switch_on(&spec, settings::get(cx)),
+        move |on, cx| super::store(&name, json!(on), cx),
+    );
+    SettingItem::new(label, field).description(description)
+}
+
+/// A row per call waiting for "Allow once" ([`agent_rows::once_row`]) with Allow once and Dismiss,
 /// and how a grant works under them; `None` while none waits.
 fn once_group(cx: &App) -> Option<SettingGroup> {
     let waiting = once::waiting(cx);
@@ -357,23 +416,21 @@ fn once_group(cx: &App) -> Option<SettingGroup> {
             h_flex()
                 .gap_2()
                 .when(allowable, |this| {
-                    this.child(
-                        Button::new(SharedString::from(format!("agent-once-allow-{id}")))
-                            .label(t!("settings.agents.once.allow"))
-                            .small()
-                            .on_click(move |_, _, cx| {
-                                once::allow(id, cx);
-                            }),
-                    )
+                    this.child(row_button(
+                        format!("agent-once-allow-{id}"),
+                        t!("settings.agents.once.allow"),
+                        move |cx| {
+                            once::allow(id, cx);
+                        },
+                    ))
                 })
-                .child(
-                    Button::new(SharedString::from(format!("agent-once-dismiss-{id}")))
-                        .label(t!("settings.agents.once.dismiss"))
-                        .small()
-                        .on_click(move |_, _, cx| {
-                            once::dismiss(id, cx);
-                        }),
-                )
+                .child(row_button(
+                    format!("agent-once-dismiss-{id}"),
+                    t!("settings.agents.once.dismiss"),
+                    move |cx| {
+                        once::dismiss(id, cx);
+                    },
+                ))
         });
         SettingItem::new(row.agent, field).description(description)
     });
@@ -390,7 +447,54 @@ fn once_group(cx: &App) -> Option<SettingGroup> {
     )
 }
 
-/// "Connect agents": a row per agent with its status and button, "Show what will change" under
+/// A small button whose `run` runs once for a row of fast clicks, also when another button or row
+/// takes its place. Its debug selector is `id`.
+///
+/// Decision record: `docs/adr/0040-launcher-double-click.md`.
+pub(crate) fn row_button(
+    id: impl Into<SharedString>,
+    label: impl Into<SharedString>,
+    run: impl Fn(&mut App) + 'static,
+) -> Button {
+    let id = id.into();
+    let selector = id.to_string();
+    Button::new(id)
+        .debug_selector(move || selector)
+        .label(label)
+        .small()
+        .on_first_click(move |_, _, cx| run(cx))
+}
+
+/// The button for `action` on agent `index`, which `run` does.
+fn action_button(
+    index: usize,
+    action: Action,
+    enabled: bool,
+    run: impl Fn(&mut App) + 'static,
+) -> Button {
+    let id = format!("agent-action-{action:?}-{index}");
+    row_button(id, action_label(action), run).disabled(!enabled)
+}
+
+/// "Show what will change" of agent `index`, which opens and closes its preview; `open`: how it
+/// is now.
+fn preview_button(index: usize, open: bool, model: Entity<AgentsModel>) -> Button {
+    let id = format!("agent-preview-{index}");
+    row_button(id, t!("settings.agents.connect.show"), move |cx| {
+        model.update(cx, |model, cx| {
+            model.open[index] = !model.open[index];
+            cx.notify();
+        });
+    })
+    .icon(Icon::from(if open {
+        Lucide::ChevronUp
+    } else {
+        Lucide::ChevronDown
+    }))
+    .ghost()
+}
+
+/// "Connect agents": a row per agent with its status and buttons, "Show what will change" under
 /// it when open, and Refresh. Drawing it the first time starts the checks.
 fn connect_group(model: &Entity<AgentsModel>, cx: &App) -> SettingGroup {
     let state = model.read(cx);
@@ -407,41 +511,24 @@ fn connect_group(model: &Entity<AgentsModel>, cx: &App) -> SettingGroup {
         };
         let (toggle, act) = (model.clone(), model.clone());
         let has_preview = row.preview.is_some();
-        let button = row.button;
+        let (button, disconnect) = (row.button, row.disconnect);
         let field = SettingField::render(move |_, _, _| {
+            let button_for = |action, enabled| {
+                let model = act.clone();
+                action_button(index, action, enabled, move |cx| {
+                    model.update(cx, |model, cx| model.run(index, action, cx));
+                })
+            };
             h_flex()
                 .gap_2()
+                .when_some(disconnect, |this, enabled| {
+                    this.child(button_for(Action::Disconnect, enabled))
+                })
                 .when(has_preview, |this| {
-                    let toggle = toggle.clone();
-                    this.child(
-                        Button::new(SharedString::from(format!("agent-preview-{index}")))
-                            .label(t!("settings.agents.connect.show"))
-                            .icon(Icon::from(if open {
-                                Lucide::ChevronUp
-                            } else {
-                                Lucide::ChevronDown
-                            }))
-                            .ghost()
-                            .small()
-                            .on_click(move |_, _, cx| {
-                                toggle.update(cx, |model, cx| {
-                                    model.open[index] = !model.open[index];
-                                    cx.notify();
-                                });
-                            }),
-                    )
+                    this.child(preview_button(index, open, toggle.clone()))
                 })
                 .when_some(button, |this, (action, enabled)| {
-                    let act = act.clone();
-                    this.child(
-                        Button::new(SharedString::from(format!("agent-action-{index}")))
-                            .label(action_label(action))
-                            .small()
-                            .disabled(!enabled)
-                            .on_click(move |_, _, cx| {
-                                act.update(cx, |model, cx| model.run(index, action, cx));
-                            }),
-                    )
+                    this.child(button_for(action, enabled))
                 })
         });
         group = group.item(SettingItem::new(agent.id.agent().name, field).description(description));
@@ -452,7 +539,7 @@ fn connect_group(model: &Entity<AgentsModel>, cx: &App) -> SettingGroup {
         group = permission_items(group, agent.id.as_str(), None, cx);
         if let Some(preview) = row.preview.filter(|_| open) {
             let id = SharedString::from(format!("agent-copy-{index}"));
-            let text = SharedString::from(preview.text);
+            let text = preview.text.map(SharedString::from);
             let place = preview.place;
             let with_bridge = crate::agent_hub::bridge_with_connect(cx);
             let bridge = agent_rows::connect_bridge(
@@ -471,7 +558,9 @@ fn connect_group(model: &Entity<AgentsModel>, cx: &App) -> SettingGroup {
                     .when_some(place.clone(), |this, place| {
                         this.child(div().text_xs().child(place))
                     })
-                    .child(copy_block(id.clone(), text.clone(), cx))
+                    .when_some(text.clone(), |this, text| {
+                        this.child(copy_block(id.clone(), text, cx))
+                    })
                     .when_some(bridge.clone(), |this, bridge| {
                         this.child(div().text_xs().child(t!("agent_hub.claude.preview_place")))
                             .child(copy_block(
@@ -502,7 +591,7 @@ fn connect_group(model: &Entity<AgentsModel>, cx: &App) -> SettingGroup {
                 .label(t!("settings.agents.connect.refresh"))
                 .small()
                 .disabled(!idle)
-                .on_click(move |_, _, cx| {
+                .on_first_click(move |_, _, cx| {
                     refresh.update(cx, |model, cx| {
                         if model.idle() {
                             model.refresh(cx);
@@ -515,7 +604,8 @@ fn connect_group(model: &Entity<AgentsModel>, cx: &App) -> SettingGroup {
 
 /// Under Claude Code's row while its usage bridge is installed (also in part or with an old
 /// path): what it does, Update when needed (not while Claude Code's row `row` Update does it
-/// too, see `row_updates_bridge`; `row_failed`: its last operation failed), and Remove.
+/// too, see [`crate::agent_hub::usage::row_updates_bridge`]; `row_failed`: its last operation
+/// failed), and Remove.
 fn bridge_item(
     group: SettingGroup,
     row: Option<Action>,
@@ -542,31 +632,47 @@ fn bridge_item(
         None => t!("settings.agents.bridge.description"),
     };
     let field = SettingField::render(move |_, _, _| {
-        let (update, remove) = (link.clone(), link.clone());
-        h_flex()
-            .gap_2()
-            .when(bridge == Bridge::Stale && !by_row, |this| {
-                this.child(
-                    Button::new("agents-bridge-update")
-                        .label(action_label(Action::Update))
-                        .small()
-                        .disabled(busy)
-                        .on_click(move |_, _, cx| update.update(cx, |link, cx| link.run(true, cx))),
-                )
-            })
-            .child(
-                Button::new("agents-bridge-remove")
-                    .label(t!("agent_hub.claude.remove"))
-                    .small()
-                    .loading(busy)
-                    .disabled(busy)
-                    .on_click(move |_, _, cx| remove.update(cx, |link, cx| link.run(false, cx))),
-            )
+        let link = link.clone();
+        bridge_buttons(
+            bridge == Bridge::Stale && !by_row,
+            busy,
+            move |install, cx| link.update(cx, |link, cx| link.run(install, cx)),
+        )
     });
     group.item(SettingItem::new(t!("settings.agents.bridge.title"), field).description(description))
 }
 
-/// The permission of agent `key` under its row (`agent_rows::permission_row`). `shared` is the
+/// Remove of the usage bridge, and Update before it when `update`; `run` gets whether to install.
+fn bridge_buttons(
+    update: bool,
+    busy: bool,
+    run: impl Fn(bool, &mut App) + Clone + 'static,
+) -> gpui::Div {
+    let install = run.clone();
+    h_flex()
+        .gap_2()
+        .when(update, |this| {
+            this.child(
+                row_button(
+                    "agents-bridge-update",
+                    action_label(Action::Update),
+                    move |cx| install(true, cx),
+                )
+                .disabled(busy),
+            )
+        })
+        .child(
+            row_button(
+                "agents-bridge-remove",
+                t!("agent_hub.claude.remove"),
+                move |cx| run(false, cx),
+            )
+            .loading(busy)
+            .disabled(busy),
+        )
+}
+
+/// The permission of agent `key` under its row ([`agent_rows::permission_row`]). `shared` is the
 /// explanation of the unnamed agents' record, which gets a row of its own and may be forgotten.
 fn permission_items(
     mut group: SettingGroup,
@@ -593,13 +699,14 @@ fn permission_items(
         let answers = row.answers.clone();
         let field = SettingField::render(move |_, _, _| {
             h_flex().gap_2().children(answers.iter().map(|&answer| {
-                Button::new(SharedString::from(format!("agent-answer-{key}-{answer:?}")))
-                    .label(answer_label(answer))
-                    .small()
-                    .on_click(move |_, _, cx| {
+                row_button(
+                    format!("agent-answer-{key}-{answer:?}"),
+                    answer_label(answer),
+                    move |cx| {
                         let now = setting::agent_permission(settings::get(cx), key);
                         permission::store(key, agent_rows::answered(answer, now), cx);
-                    })
+                    },
+                )
             }))
         });
         let item = SettingItem::new(label, field);
@@ -609,7 +716,9 @@ fn permission_items(
         });
     }
     if row.clipboard_reads.is_some() {
-        let field = SettingField::switch(
+        let label = t!("settings.agents.permission.clipboard_reads");
+        let field = switch_field(
+            format!("{}: {label}", permission::name(key)),
             move |cx| setting::agent_permission(settings::get(cx), key).clipboard_reads,
             move |on, cx| {
                 let now = setting::agent_permission(settings::get(cx), key);
@@ -621,7 +730,7 @@ fn permission_items(
             },
         );
         group = group.item(
-            SettingItem::new(t!("settings.agents.permission.clipboard_reads"), field)
+            SettingItem::new(label, field)
                 .description(t!("settings.agents.permission.clipboard_reads_description")),
         );
     }
@@ -734,7 +843,8 @@ pub(super) fn agent_switch_on(spec: &SettingSpec, settings: &toolcrab_core::Sett
 
 /// The `toolcrab` program, which is also the CLI and the MCP server (in a bundle
 /// `Toolcrab.app/Contents/MacOS/toolcrab`, on Linux the AppImage it runs from), by the path
-/// that starts it again (`lasting_program`); `toolcrab` (found through `PATH`) when unknown.
+/// that starts it again ([`toolcrab_platform::lasting_program`]); `toolcrab` (found through `PATH`)
+/// when unknown.
 pub(crate) fn cli_path() -> &'static str {
     static PATH: OnceLock<String> = OnceLock::new();
     PATH.get_or_init(|| {
@@ -796,3 +906,6 @@ fn plain_name(name: &str) -> bool {
         && !numbered
         && !reserved
 }
+
+#[cfg(test)]
+pub(crate) mod tests;

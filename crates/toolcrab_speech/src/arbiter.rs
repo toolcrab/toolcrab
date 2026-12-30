@@ -5,19 +5,20 @@
 //! late end of an older voice never frees the floor of a newer one. A voice that is asked for
 //! before it can sound (a model loads first) notes the [`Era`] and takes the floor with
 //! [`Arbiter::take_since`]: it is dropped when a recording began or another voice took the floor
-//! meanwhile, or when its own `still_wanted` says no inside the turn (a newer request of the same
-//! voice), so it never sounds after them or silences a newer one.
+//! meanwhile, or when its own check says no inside the turn (a newer request of the same voice), so
+//! it never sounds after them or silences a newer one.
 //!
-//! Threads: any thread may call any method; one `Arbiter` is shared by clones. A sound's drop
+//! Threads: any thread may call any method; one [`Arbiter`] is shared by clones. A sound's drop
 //! ends before the next voice starts or a recording begins, on whichever thread it runs: the
-//! holder's own drop of its `Floor`, or the stop by `take` / `record`, which waits for a drop the
-//! holder has under way. The stop and `take`'s `start` run on the calling thread, outside the
-//! state lock but inside the turn that gives the floor or starts a recording. So `start`, a
-//! sound's drop, and a sound's own threads its drop waits for (a player's feeder, a read-aloud
-//! `on_event`), may call `sounding`, `recording`, [`Floor::with`] and drop a `Floor` or a
-//! `RecordingOn`, but never `take`, `record` or `hush`, nor anything that waits for a thread
-//! which may itself wait in those (the dictation service thread): those wait for the turn, which
-//! may wait for that drop, a deadlock. A stop that panics is caught and the floor is still given.
+//! holder's own drop of its [`Floor`], or the stop by [`Arbiter::take`] / [`Arbiter::record`],
+//! which waits for a drop the holder has under way. The stop and the start of the sound run on the
+//! calling thread, outside the state lock but inside the turn that gives the floor or starts a
+//! recording. So the start, a sound's drop, and a sound's own threads its drop waits for (a
+//! player's feeder, its event callback), may call [`Arbiter::sounding`], [`Arbiter::recording`],
+//! [`Floor::with`] and drop a [`Floor`] or a [`RecordingOn`], but never [`Arbiter::take`],
+//! [`Arbiter::record`] or [`Arbiter::hush`], nor anything that waits for a thread which may itself
+//! wait in those (the dictation service thread): those wait for the turn, which may wait for that
+//! drop, a deadlock. A stop that panics is caught and the floor is still given.
 
 use std::panic::{self, AssertUnwindSafe};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
@@ -26,18 +27,19 @@ use std::thread::{self, ThreadId};
 /// Who sounds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Voice {
-    /// The playback of a dictation's recording (`playback::Player`).
+    /// The playback of a dictation's recording ([`crate::playback::Player`]).
     Replay,
-    /// Synthesized speech (`speech_player::SpeechPlayer`).
+    /// Synthesized speech ([`crate::speech_player::SpeechPlayer`]).
     ReadAloud,
 }
 
-/// Why `take` gave no floor.
+/// Why [`Arbiter::take`] gave no floor.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Refused<E> {
-    /// A recording is on: no voice sounds, and `start` did not run.
+    /// A recording is on: no voice sounds, and the sound was not started.
     Recording,
-    /// `start` failed; the voice that sounded before is stopped all the same.
+    /// The sound could not start; [`Arbiter::take`] has stopped the voice that sounded before all
+    /// the same.
     Failed(E),
 }
 
@@ -46,7 +48,7 @@ pub enum Refused<E> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Era {
     recordings: u64,
-    /// Grants to each voice, by its place in `Voice`.
+    /// Grants to each voice, by its place in [`Voice`].
     grants: [u64; 2],
 }
 
@@ -72,7 +74,7 @@ struct Shared {
 
 #[derive(Default)]
 struct State {
-    /// Recordings on now; `RecordingOn`s not dropped.
+    /// Recordings on now; [`RecordingOn`]s not dropped.
     recordings: usize,
     /// The token of the last grant.
     last: u64,
@@ -99,11 +101,11 @@ impl Arbiter {
             .map(|floor| floor.expect("granted without an era"))
     }
 
-    /// `take`, unless a recording began or a voice other than `voice` took the floor since
-    /// `since` (from [`Arbiter::era`]), or `still_wanted` answers false: then `None`, the voice
-    /// that sounds keeps the floor and `start` does not run. `still_wanted` runs inside the turn,
-    /// before any stop, so a request it says is outdated never silences a grant made after the
-    /// change it reads; it must not call the arbiter.
+    /// [`Arbiter::take`], unless a recording began or a voice other than `voice` took the floor
+    /// since `since` (from [`Arbiter::era`]), or `still_wanted` answers false: then `None`, the
+    /// voice that sounds keeps the floor and `start` does not run. `still_wanted` runs inside the
+    /// turn, before any stop, so a request it says is outdated never silences a grant made after
+    /// the change it reads; it must not call the arbiter.
     pub fn take_since<S: Send + 'static, E>(
         &self,
         voice: Voice,
@@ -176,8 +178,8 @@ impl Arbiter {
         }))
     }
 
-    /// A recording starts: the voice that sounds stops, and `take` is refused until every
-    /// `RecordingOn` is dropped.
+    /// A recording starts: the voice that sounds stops, and [`Arbiter::take`] is refused until
+    /// every [`RecordingOn`] is dropped.
     pub fn record(&self) -> RecordingOn {
         self.stop_holder(true);
         RecordingOn(self.clone())
@@ -208,7 +210,6 @@ impl Arbiter {
         lock(&self.0.state).holder.as_ref().map(|h| h.voice)
     }
 
-    /// A recording is on.
     pub fn recording(&self) -> bool {
         lock(&self.0.state).recordings > 0
     }
@@ -248,10 +249,10 @@ pub struct Floor<S> {
     arbiter: Arbiter,
 }
 
-/// The sound of one floor, shared by the `Floor` and the arbiter's stop.
+/// The sound of one floor, shared by the [`Floor`] and the arbiter's stop.
 struct Slot<S> {
     state: Mutex<SoundState<S>>,
-    /// Notified when `dropping` is cleared.
+    /// Notified when [`SoundState::dropping`] is cleared.
     dropped: Condvar,
 }
 
@@ -261,7 +262,7 @@ struct SoundState<S> {
     dropping: Option<ThreadId>,
 }
 
-/// Clears `dropping` when the drop of the sound ends, by a panic too.
+/// Clears [`SoundState::dropping`] when the drop of the sound ends, by a panic too.
 struct DropEnd<'a, S>(&'a Slot<S>);
 
 impl<S> Drop for DropEnd<'_, S> {
@@ -288,7 +289,8 @@ impl<S> Slot<S> {
     }
 
     /// Stops the sound, or waits for its drop the holder has under way on another thread. On the
-    /// dropping thread itself (a drop that wrongly calls `take` / `record`) it does not wait.
+    /// dropping thread itself (a drop that wrongly calls [`Arbiter::take`] / [`Arbiter::record`])
+    /// it does not wait.
     fn stop_and_wait(&self) {
         self.stop();
         let me = thread::current().id();
@@ -319,8 +321,8 @@ impl<S> Floor<S> {
 }
 
 impl<S> Drop for Floor<S> {
+    /// Decision record: `docs/adr/0098-speech-player-sound.md`.
     fn drop(&mut self) {
-        // No wait here: a stop's drop of this sound may drop this floor on its own thread.
         self.sound.stop();
         self.arbiter.release(self.token);
     }

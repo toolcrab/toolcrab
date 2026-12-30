@@ -1,19 +1,17 @@
-//! A reading: text from the clipboard, the selection or handed over in the app (`Source::Given`,
-//! with its blocks), cut to `MAX_READ_CHARS`, prepared into pieces (`toolcrab_tts::prepare`),
-//! each spoken on the voice model's holder and played by `speech_player::read_aloud` on the
-//! app's arbiter. One reading at a time: a new one stops the
-//! one before; its player starts once the speech voiced lasts until the next piece is voiced, or
-//! at the latest with the second piece voiced (`waits_for_next`). Everything but the refusal of an unready model runs on the reading's own
-//! thread; cues tell each end the user would otherwise have to see. No text leaves the reading.
-//! The model stays in memory until the last piece is spoken (a `Hold`), unloaded then by
-//! `Keep::AtOnce` while the player plays the rest. A reading that a recording, the other voice or
-//! a newer reading overtakes before it sounds is dropped: it would sound after them or silence a
-//! newer one. The user may pause, go back, repeat and change the speed of the reading that runs
-//! (`Control`), a speed change on a sample doing nothing; a pause longer than the limit ends it
-//! as a stop. Each unit's text is kept for the user's player (`ReadPlace`) until the reading
-//! ends; it reaches no answer, log or notice.
-//! The hold starts with the first piece the reading voices. A sample plays its voice's recording
-//! shipped in the app (`samples`), never the model, always at 1.0 and with no player.
+//! A reading: text from the clipboard, the selection or handed over in the app
+//! ([`Source::Given`], with its blocks), cut to [`MAX_READ_CHARS`], prepared into pieces
+//! ([`toolcrab_tts::prepare()`]), each spoken on the voice model's holder and played by
+//! [`read_aloud`] on the app's arbiter. One reading at a time: a new one stops the one before. Cues
+//! tell each end the user would otherwise have to see. No text leaves the reading.
+//! The model stays in memory until the last piece is spoken (a [`toolcrab_engine_kit::Hold`]),
+//! unloaded then by [`toolcrab_engine_kit::Keep::AtOnce`] while the player plays the rest. A
+//! reading that a recording, the other voice or a newer reading overtakes before it sounds is
+//! dropped: it would sound after them or silence a newer one. The user may pause, go back, repeat
+//! and change the speed of the reading that runs ([`Control`]), a speed change on a sample doing
+//! nothing; a pause longer than the limit ends it as a stop. Each unit's text is kept for the
+//! user's player ([`ReadPlace`]) until the reading ends; it reaches no answer, log or notice.
+//! A sample plays its voice's recording shipped in the app ([`samples`]), never the model, always
+//! at 1.0 and with no player.
 
 use std::collections::{HashMap, VecDeque};
 use std::ops::Range;
@@ -22,6 +20,7 @@ use std::sync::{Arc, Condvar, Mutex, Weak};
 use std::time::Duration;
 
 use toolcrab_core::duck::DuckHold;
+use toolcrab_core::fault::{Cause, Fault};
 use toolcrab_engine_kit::{Clock, NoRoom};
 use toolcrab_platform::{BlockKind, TextBlock};
 use toolcrab_speech::arbiter::{Arbiter, Era, Floor, Refused, Voice};
@@ -33,13 +32,13 @@ use toolcrab_speech::speech_player::{
 use toolcrab_tts::engine::DEFAULT_SEED;
 use toolcrab_tts::voices::{self, recommended_voice};
 use toolcrab_tts::{
-    Engine, Error, Language, Piece, PrepareOptions, SAMPLE_RATE, SpeechHolder, Unit,
+    Engine, Error, Language, Piece, Portuguese, PrepareOptions, SAMPLE_RATE, SpeechHolder, Unit,
 };
 
 use super::samples;
 use super::{Inner, Reason, State, VoiceModel, lock};
 
-/// The most characters one reading takes; longer text is cut (`within_limit`). About 20 minutes
+/// The most characters one reading takes; longer text is cut ([`within_limit`]). About 20 minutes
 /// of speech, whose audio the player keeps for the whole reading (about 60 MB).
 pub const MAX_READ_CHARS: usize = 20_000;
 /// Units spoken ahead of the one playing, so the audio waiting stays small.
@@ -48,13 +47,10 @@ const AHEAD: usize = 2;
 const LOOK: Duration = Duration::from_millis(50);
 /// The folder in the model's folder the voices' `.rvq` files are written to.
 const VOICES_DIR: &str = "voices";
-const NOT_RUNNING: &str = "Read aloud is not running";
 /// The failure of a reading whose thread panicked.
 const BROKE: &str = "the reading broke off";
 /// How long a reading may stay paused in one stretch before it ends by itself.
 pub const PAUSE_LIMIT: Duration = Duration::from_secs(5 * 60);
-/// The failure of a unit the engine refused: its own reason would tell the text's length.
-const REFUSED: &str = "the speech engine refused a part of the text";
 /// Characters per second of speech of a unit without a time budget, to judge its voicing.
 const CHARS_PER_SECOND: f64 = 14.0;
 
@@ -70,9 +66,10 @@ fn seconds_of(piece: &toolcrab_tts::Piece) -> f64 {
 const MAX_HELD: usize = 2;
 
 /// The fixed part of a unit's voicing, as seconds of speech voiced in the same time: a unit takes
-/// as long as `FIXED_VOICING` plus its own seconds at one pace. Measured with 16 steps on an
+/// as long as [`FIXED_VOICING`] plus its own seconds at one pace. Measured with 16 steps on an
 /// Apple GPU: 0.43 s fixed plus 0.068 s per second of speech, so flat at about 0.58 s up to
-/// about 3 s of speech; `toolcrab_tts`'s first-clause word counts rest on the same measurement.
+/// about 3 s of speech; the first-clause word counts of [`toolcrab_tts::prepare()`] rest on the
+/// same measurement.
 const FIXED_VOICING: f64 = 6.0;
 
 /// Whether the player's start waits for the next unit: the speech ready, `ready` seconds as
@@ -80,7 +77,7 @@ const FIXED_VOICING: f64 = 6.0;
 /// voicing is judged by the last one's: `took` seconds of wall time for `length` seconds of
 /// speech, each with [`FIXED_VOICING`] added; at least as long again, longer by its share for a
 /// longer unit. `next`: the next unit's seconds of speech, `None` when no unit is left. `held`:
-/// the units voiced for this start; at `MAX_HELD` the start waits no longer.
+/// the units voiced for this start; at [`MAX_HELD`] the start waits no longer.
 fn waits_for_next(held: usize, ready: f64, took: f64, length: f64, next: Option<f64>) -> bool {
     let share = |next: f64| ((FIXED_VOICING + next) / (FIXED_VOICING + length)).max(1.0);
     held < MAX_HELD && next.is_some_and(|next| ready < took * share(next))
@@ -98,7 +95,7 @@ pub enum Source {
     Selection,
     /// A sample of the app's own, read whole in the reading's `language`.
     Sample(&'static str),
-    /// A text handed over in the app (`Model::read_given`), read as a selection is.
+    /// A text handed over in the app ([`crate::Model::read_given`]), read as a selection is.
     Given,
 }
 
@@ -116,7 +113,8 @@ pub struct Sampled {
 /// What a source holds now.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Found {
-    /// The text and its blocks (`SelectionRead::blocks`); no blocks when the source tells none.
+    /// The text and its blocks ([`toolcrab_platform::SelectionRead::blocks`]); no blocks when the
+    /// source tells none.
     Text(String, Vec<TextBlock>),
     /// No text: empty, not text (an image, files) or marked secret.
     Nothing,
@@ -126,20 +124,20 @@ pub enum Found {
 
 /// The clipboard and the selection; both may block, so they are read on the reading's thread.
 pub trait Sources: Send + Sync {
-    /// The clipboard's text; an error as written.
-    fn clipboard(&self) -> Result<Found, String>;
-    /// The selected text; an error as written (macOS: without Accessibility).
-    fn selection(&self) -> Result<Found, String>;
+    /// The clipboard's text.
+    fn clipboard(&self) -> Result<Found, Failure>;
+    /// The selected text; [`Failure::NeedsAccessibility`] without that permission (macOS).
+    fn selection(&self) -> Result<Found, Failure>;
 }
 
 /// What the user hears and is told of a reading besides its speech.
 pub trait Sounds: Send + Sync {
-    /// The output a reading's speech plays on; an error as written.
-    fn output(&self) -> Result<Box<dyn Output>, String>;
+    /// The output a reading's speech plays on.
+    fn output(&self) -> Result<Box<dyn Output>, Failure>;
     /// Plays `cue` and returns at once, from any thread (the main one too), under the service's
     /// lock too: it never calls the service.
     fn cue(&self, cue: Cue);
-    /// Tells the user `error` in a notice the screen reader reads (`ReadError::notified`);
+    /// Tells the user `error` in a notice the screen reader reads ([`ReadError::notified`]);
     /// returns at once, from any thread, under the service's lock too.
     fn notice(&self, error: &ReadError);
 }
@@ -153,8 +151,10 @@ pub struct Reading {
     /// The language of text whose own cannot be told, and the language whose voice (chosen, else
     /// recommended) reads a language without voices.
     pub language: Language,
+    /// Whose number words Portuguese text takes.
+    pub portuguese: Portuguese,
     /// The voices chosen, at most one per language; a language without one is read in its
-    /// recommended voice (`voices::recommended_voice`).
+    /// recommended voice ([`recommended_voice`]).
     pub voices: Chosen,
 }
 
@@ -176,16 +176,98 @@ pub enum ReadError {
     Recording,
     /// Toolcrab kept the focus after its panels closed, so the selection asked would be its own.
     FocusStayed,
-    /// Anything else, as written (a source or the output that failed, the engine).
-    Failed(String),
+    Failed(Failure),
+}
+
+/// Why a reading that could start broke off, or a source gave no text.
+///
+/// Decision record: `docs/adr/0140-failures-say-why-in-the-apps-language.md`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Failure {
+    /// The user turned Read aloud off.
+    NotRunning,
+    /// The clipboard could not be read.
+    Clipboard(Fault),
+    /// The selection could not be read.
+    Selection(Fault),
+    /// Reading the selection needs the Accessibility permission (macOS).
+    NeedsAccessibility,
+    /// The computer has no output device.
+    NoOutput,
+    /// The output device did not open, did not start or stopped.
+    Output(Fault),
+    /// The voice's file could not be written.
+    VoiceFile(Fault),
+    /// The system did not start the speech helper.
+    EngineNotStarted(Fault),
+    /// The engine did not load the voice model.
+    ModelNotLoaded(Fault),
+    /// The engine stopped while the reading used it.
+    EngineStopped(Fault),
+    /// The engine refused a part of the text. Its own reason is dropped: it would tell the text's
+    /// length.
+    Refused,
+    /// Nothing the user can act on: a panic, no thread, a broken sample.
+    Internal(Fault),
+}
+
+impl Failure {
+    /// The raw detail for the log, the CLI and agents, never for the screen: in English, with the
+    /// system's own words.
+    pub fn detail(&self) -> &str {
+        match self {
+            Self::NotRunning => "Read aloud is not running",
+            Self::NeedsAccessibility => "reading the selection needs the Accessibility permission",
+            Self::NoOutput => "no audio output",
+            Self::Refused => "the speech engine refused a part of the text",
+            Self::Clipboard(fault)
+            | Self::Selection(fault)
+            | Self::Output(fault)
+            | Self::VoiceFile(fault)
+            | Self::EngineNotStarted(fault)
+            | Self::ModelNotLoaded(fault)
+            | Self::EngineStopped(fault)
+            | Self::Internal(fault) => &fault.reason,
+        }
+    }
+
+    fn internal(reason: impl Into<String>) -> ReadError {
+        ReadError::Failed(Self::Internal(Fault::other(reason)))
+    }
+
+    fn output(reason: impl Into<String>) -> ReadError {
+        ReadError::Failed(Self::Output(Fault::other(reason)))
+    }
+}
+
+/// Why a reading ended by `error` of the engine; `None` when it was cancelled.
+fn engine_error(error: Error) -> Option<ReadError> {
+    let reason = error.to_string();
+    Some(ReadError::Failed(match error {
+        Error::Cancelled => return None,
+        Error::NoRoom(why) => return Some(ReadError::NoRoom(why)),
+        Error::HelperMissing(path) => {
+            return Some(ReadError::Unready(Reason::HelperMissing(path)));
+        }
+        Error::BadRequest(_) => Failure::Refused,
+        Error::LoadFailed(_) => Failure::ModelNotLoaded(Fault::other(reason)),
+        Error::NotLoaded | Error::HelperDied(_) | Error::GivenUpDied(_) => {
+            Failure::EngineStopped(Fault::other(reason))
+        }
+        Error::Io { kind, .. } => Failure::EngineNotStarted(Fault {
+            cause: Cause::from(kind),
+            reason,
+        }),
+    }))
 }
 
 impl ReadError {
     /// The cue the user hears for it, if any.
+    ///
+    /// Decision record: `docs/adr/0093-read-aloud-playback.md`.
     pub fn cue(&self) -> Option<Cue> {
         match self {
             Self::EmptyClipboard | Self::NothingSelected => Some(Cue::NothingToRead),
-            // The dictation's own sound covers it, and a cue does not sound while one records.
             Self::Recording => None,
             _ => Some(Cue::Error),
         }
@@ -198,12 +280,12 @@ impl ReadError {
     }
 }
 
-/// Where a reading is; `Model::outcome`.
+/// Where a reading is; [`crate::Model::outcome`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Outcome {
     /// The text is read, prepared or its first piece spoken: nothing heard yet.
     Preparing,
-    /// The speech plays; `cut`: the text was longer than `MAX_READ_CHARS`.
+    /// The speech plays; `cut`: the text was longer than [`MAX_READ_CHARS`].
     Speaking {
         cut: bool,
     },
@@ -211,8 +293,9 @@ pub enum Outcome {
     Finished {
         cut: bool,
     },
-    /// Stopped by `stop`, a newer reading, a deletion, a recording or another voice, or dropped
-    /// before it sounded as a recording began or the other voice took the floor.
+    /// Stopped by [`crate::Model::stop_reading`], a newer reading, a deletion, a recording or
+    /// another voice, or dropped before it sounded as a recording began or the other voice took
+    /// the floor.
     Stopped,
     /// A newer reading was asked for since.
     Replaced,
@@ -220,25 +303,26 @@ pub enum Outcome {
 }
 
 /// How a reading's text is prepared, `language` for text whose own cannot be told.
-fn prepare_options(language: Language) -> PrepareOptions {
+fn prepare_options(language: Language, portuguese: Portuguese) -> PrepareOptions {
     PrepareOptions {
         default_language: language,
-        model_speed: 1.0,
         expand: true,
+        portuguese,
     }
 }
 
 /// The pieces of sample `text` in `language`: each read in it, as a short sample may look like a
 /// neighbour language.
-pub(super) fn sample_pieces(text: &str, language: Language) -> Vec<Piece> {
-    let mut pieces = toolcrab_tts::prepare(text, &prepare_options(language));
+pub(super) fn sample_pieces(text: &str, language: Language, portuguese: Portuguese) -> Vec<Piece> {
+    let mut pieces = toolcrab_tts::prepare(text, &prepare_options(language, portuguese));
     for piece in &mut pieces {
         piece.language = language;
+        piece.voice_language = language;
     }
     pieces
 }
 
-/// Each piece's block kind and list marker (`UnitText`), one per piece.
+/// Each piece's block kind and list marker ([`UnitText`]), one per piece.
 type Shapes = Vec<(BlockKind, String)>;
 
 /// `pieces` of a text with no blocks.
@@ -247,24 +331,24 @@ fn plain(pieces: Vec<Piece>) -> (Vec<Piece>, Shapes) {
     (pieces, shapes)
 }
 
-/// The pieces of `text` within `max` characters (`within_limit`), their shapes, and whether it
+/// The pieces of `text` within `max` characters ([`within_limit`]), their shapes, and whether it
 /// was cut. With `blocks`, each block is a paragraph of its own, so no piece spans two, and the
-/// list marker the app reports (`TextBlock::marker`) is shown, not spoken; a block whose marker
+/// list marker the app reports ([`TextBlock::marker`]) is shown, not spoken; a block whose marker
 /// is not on a char boundary keeps all its text. Without, the pieces of the text as written.
 pub fn prepared(
     text: &str,
     blocks: &[TextBlock],
     max: usize,
     language: Language,
+    portuguese: Portuguese,
 ) -> (Vec<Piece>, Shapes, bool) {
-    let options = prepare_options(language);
+    let options = prepare_options(language, portuguese);
     let (kept, cut) = within_limit(text, max);
     if blocks.is_empty() {
         let (pieces, shapes) = plain(toolcrab_tts::prepare(kept, &options));
         return (pieces, shapes, cut);
     }
     let mut joined = String::new();
-    // Each block's bytes in `joined`, its kind and marker.
     let mut spans: Vec<(Range<usize>, BlockKind, &str)> = Vec::new();
     let mut start = 0;
     for block in blocks {
@@ -331,7 +415,7 @@ enum Ended {
     Stopped,
 }
 
-/// What the user asks of the reading that runs (`Model::control`).
+/// What the user asks of the reading that runs ([`crate::Model::control`]).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Control {
     /// Stops the sound and keeps the place; the model stays held while units are still spoken.
@@ -342,15 +426,15 @@ pub enum Control {
     Previous,
     /// To the start of the unit playing, however long it has played.
     Repeat,
-    /// The player's speed, 1.0 at the voice's own pace; clamped to `MIN_SPEED..=MAX_SPEED`, a
-    /// non-finite one is ignored.
+    /// The player's speed, 1.0 at the voice's own pace; clamped between [`MIN_SPEED`] and
+    /// [`MAX_SPEED`], a non-finite one is ignored.
     Speed(f32),
     /// To the start of unit `n` (from 0); units skipped ahead are never voiced. Refused at or
     /// past the units' count, and as nothing read before the text is prepared.
     Seek(usize),
 }
 
-/// Why a `Control` was refused.
+/// Why a [`Control`] was refused.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ControlError {
     /// No reading runs.
@@ -363,7 +447,7 @@ pub enum ControlError {
 /// the status, a log or a notice, as it is the user's text.
 #[derive(Clone, PartialEq, Eq)]
 pub struct ReadPlace {
-    /// The reading's number (`Model::read`'s).
+    /// The reading's number ([`crate::Model::read`]'s).
     pub reading: u64,
     /// The unit playing (one or two sentences), from 0.
     pub unit: usize,
@@ -387,18 +471,18 @@ impl ReadPlace {
             .map_or("", |unit| unit.text.as_str())
     }
 
-    /// The code (`LANGUAGES`) of the language the unit playing is read in.
+    /// The code ([`crate::LANGUAGES`]) of the language the unit playing is read in.
     pub fn language(&self) -> &'static str {
         self.texts.get(self.unit).map_or("", |unit| unit.language)
     }
 }
 
-/// One unit of a reading's text, for the user's own player only, as `ReadPlace`.
+/// One unit of a reading's text, for the user's own player only, as [`ReadPlace`].
 #[derive(Clone, PartialEq, Eq)]
 #[cfg_attr(any(test, feature = "test-support"), derive(Debug))]
 pub struct UnitText {
     pub text: String,
-    /// The code (`LANGUAGES`) of the language the unit is read in.
+    /// The code ([`crate::LANGUAGES`]) of the language the unit is read in.
     pub language: &'static str,
     /// The unit is the last of its paragraph.
     pub paragraph_end: bool,
@@ -420,7 +504,7 @@ struct Played {
     playing: usize,
     end: Option<PlayEnd>,
     stopped: bool,
-    /// `Clock::now_ms` when the pause began; `None` while not paused.
+    /// [`Clock::now_ms`] when the pause began; `None` while not paused.
     paused_since: Option<u64>,
     /// The player's speed, also for a player started later.
     speed: f32,
@@ -435,8 +519,8 @@ struct Played {
     /// A seek moved the place and the player has not told a unit plays since: kept through a
     /// Previous or Repeat that drops `target`, so the speech is not heard before it sounds.
     waiting: bool,
-    /// The unit of the latest seek, until `play_control` takes it as a jump, or as a clear when
-    /// `stale`; a push that clears the player drops it.
+    /// The unit of the latest seek, until [`Job::play_control`] takes it as a jump, or as a clear
+    /// when `stale`; a push that clears the player drops it.
     jump: Option<usize>,
     /// The player still holds the units of the place before a seek out of `base..next`.
     stale: bool,
@@ -446,9 +530,9 @@ struct Played {
     over: bool,
     /// A player started: the speech sounds from then until the reading ends.
     sounded: bool,
-    /// The player told it played every unit it was given (`SpeechEvent::Waiting`).
+    /// The player told it played every unit it was given ([`SpeechEvent::Waiting`]).
     dry: bool,
-    /// The level other apps play at while the speech sounds (`DuckHold::set`); `None`: as
+    /// The level other apps play at while the speech sounds ([`DuckHold::set`]); `None`: as
     /// they are.
     duck_level: Option<f32>,
     /// Each unit the player told it plays, in order.
@@ -506,7 +590,7 @@ enum Turn {
     Voice,
     /// The player finished before a seek reached it: voice from the seek's unit on a fresh
     /// player; the old one's floor is dropped first, while the arbiter still has it as this
-    /// reading's (`OnTaken`).
+    /// reading's ([`OnTaken`]).
     Reopen(Option<Floor<SpeechPlayer>>),
     End(PlayEnd),
 }
@@ -520,11 +604,11 @@ enum PlayerSeek {
 }
 
 /// One reading. Its locks nest only as `floor`, then the player's or `progress.played`, then
-/// `duck` (set only under `played`, by `hold_duck`); `texts` and `controls` are taken alone.
-/// `taken` runs on the player's feeder thread while the arbiter's caller waits in its turn: it
-/// takes only `played`, then `duck`.
-/// A seek moves `base` and `next` in `Job::control` under `played` alone; a push, an end, a
-/// seek's move of the player and the feeder's `turn` decide under `floor`.
+/// `duck` (set only under `played`, by [`Job::hold_duck`]); `texts` and `controls` are taken alone.
+/// [`Job::taken`] runs on the player's feeder thread while the arbiter's caller waits in its turn:
+/// it takes only `played`, then `duck`.
+/// A seek moves `base` and `next` in [`Job::control`] under `played` alone; a push, an end, a
+/// seek's move of the player and the feeder's [`Job::turn`] decide under `floor`.
 pub(super) struct Job {
     pub(super) id: u64,
     /// Of a voice's sample: no player shows it, it keeps no texts and plays at 1.0 always.
@@ -619,7 +703,9 @@ impl Job {
     /// Sets the pause, the speed and a seek's place `control` asks for at once, then does
     /// `control` on the player on a thread of its own, after the ones before it: the player may
     /// open or close the output, and the caller may be the main thread. A player started later
-    /// gets the pause and the speed in `keep`.
+    /// gets the pause and the speed too.
+    ///
+    /// Decision record: `docs/adr/0093-read-aloud-playback.md`.
     fn control(self: &Arc<Self>, control: Control) {
         let now = matches!(control, Control::Pause).then(|| self.clock.now_ms());
         {
@@ -643,13 +729,11 @@ impl Job {
                         played.stale = true;
                     }
                 }
-                // They go by the unit the player plays, which it tells.
                 Control::Previous | Control::Repeat => played.target = None,
                 Control::Speed(_) => {}
             }
             self.hold_duck(&played);
         }
-        // A wait looks at the pause again.
         self.progress.moved.notify_all();
         let mut controls = lock(&self.controls);
         controls.0.push_back(control);
@@ -686,11 +770,12 @@ impl Job {
 
     /// Does `control` on the player, if it started; an output that cannot start again ends the
     /// playback as failed, which ends the reading.
+    ///
+    /// Decision record: `docs/adr/0093-read-aloud-playback.md`.
     fn play_control(&self, control: Control) {
         let failed = {
             let floor = lock(&self.floor);
             let Some(floor) = floor.as_ref() else { return };
-            // Only the latest seek moves the player.
             let seek = match control {
                 Control::Seek(_) => {
                     let mut played = lock(&self.progress.played);
@@ -753,7 +838,7 @@ impl Job {
     }
 
     /// Stops the reading: a speech, a load or a wait under way ends; the floor it held is handed
-    /// back for the caller to drop outside its locks (`silence`).
+    /// back for the caller to drop outside its locks ([`silence`]).
     pub(super) fn halt(&self) -> Option<Floor<SpeechPlayer>> {
         self.cancel.store(true, Ordering::SeqCst);
         {
@@ -798,6 +883,8 @@ impl Job {
 
     /// Hands unit `n`'s `clip` to the player, unless a seek moved the next unit meanwhile;
     /// false once its sound is gone.
+    ///
+    /// Decision record: `docs/adr/0093-read-aloud-playback.md`.
     fn push(&self, n: usize, clip: Clip) -> bool {
         let floor = lock(&self.floor);
         let Some(floor) = floor.as_ref() else {
@@ -811,7 +898,6 @@ impl Job {
             played.next += 1;
             let stale = std::mem::take(&mut played.stale);
             if stale {
-                // The clear below is the seek's move: `play_control` must not jump again.
                 played.jump = None;
             }
             stale
@@ -827,8 +913,8 @@ impl Job {
         cleared.is_some()
     }
 
-    /// The feeder's turn by the player's end. Under `floor`, so a seek `play_control` moves
-    /// the player with has reached it or marked it `spent`.
+    /// The feeder's turn by the player's end. Under `floor`, so a seek [`Self::play_control`]
+    /// moves the player with has reached it or marked it `spent`.
     fn turn(&self) -> Turn {
         let mut floor = lock(&self.floor);
         let mut played = lock(&self.progress.played);
@@ -863,6 +949,8 @@ impl Job {
 
     /// Waits until `done` holds of what the player told (true), or the reading stopped, lost
     /// its sound or stayed paused for the limit (false); the output's failure is an error.
+    ///
+    /// Decision record: `docs/adr/0093-read-aloud-playback.md`.
     fn wait(&self, done: impl Fn(&Played) -> bool) -> Result<bool, ReadError> {
         loop {
             let sounding = self.sounding();
@@ -871,11 +959,10 @@ impl Job {
                 return Ok(false);
             }
             if let Some(PlayEnd::Failed(why)) = &played.end {
-                return Err(ReadError::Failed(why.clone()));
+                return Err(Failure::output(why.clone()));
             }
             if let Some(since) = played.paused_since {
                 let now = self.clock.now_ms();
-                // A clock set back restarts the stretch rather than stretching the limit.
                 let since = *played.paused_since.insert(since.min(now));
                 if now - since >= self.pause_limit_ms {
                     return Ok(false);
@@ -907,11 +994,11 @@ struct OnTaken {
     grant: Arc<Mutex<Grant>>,
 }
 
-/// Where the floor `OnTaken` watches is: `take_floor` marks it granted once `read_aloud` gave it.
+/// Where the floor [`OnTaken`] watches is.
 #[derive(Clone, Copy, PartialEq)]
 enum Grant {
     Asked,
-    /// The player dropped before `take_floor` saw the grant.
+    /// The player dropped before [`VoiceModel::take_floor`] saw the grant.
     Dropped,
     Granted,
 }
@@ -956,7 +1043,7 @@ fn spoken(language: Language, fallback: Language) -> Language {
 }
 
 impl<E: Engine + 'static> VoiceModel<E> {
-    /// Stops the reading of `inner`, if any; the floor to drop with `silence`.
+    /// Stops the reading of `inner`, if any; the floor to drop with [`silence`].
     pub(super) fn halt_reading(inner: &mut Inner<E>) -> Option<Floor<SpeechPlayer>> {
         let job = inner.job.take()?;
         if job.id == inner.jobs {
@@ -965,8 +1052,8 @@ impl<E: Engine + 'static> VoiceModel<E> {
         job.halt()
     }
 
-    /// Starts reading `reading` on a thread; its number, or why not now (told with `tell`).
-    /// `given`: the text of `Source::Given` and its blocks.
+    /// Starts reading `reading` on a thread; its number, or why not now (told with [`Self::tell`]).
+    /// `given`: the text of [`Source::Given`] and its blocks.
     pub(super) fn begin(
         &self,
         reading: Reading,
@@ -974,13 +1061,16 @@ impl<E: Engine + 'static> VoiceModel<E> {
     ) -> Result<u64, ReadError> {
         let begun = self.begin_job(reading, given);
         if let Err(error) = &begun {
+            if let ReadError::Failed(why) = error {
+                log::info!("read aloud: a reading did not start: {why:?}");
+            }
             self.tell(error);
         }
         begun
     }
 
     /// Tells the user why a reading was refused or failed: its cue, and a notice when
-    /// `ReadError::notified`. Silent once the service stopped: the user turned it off.
+    /// [`ReadError::notified`]. Silent once the service stopped: the user turned it off.
     pub(super) fn tell(&self, error: &ReadError) {
         if self.is_stopped() {
             return;
@@ -1005,7 +1095,7 @@ impl<E: Engine + 'static> VoiceModel<E> {
         let old = Self::halt_reading(&mut inner);
         inner.no_room = None;
         let refusal = if self.is_stopped() {
-            Some(ReadError::Failed(NOT_RUNNING.into()))
+            Some(ReadError::Failed(Failure::NotRunning))
         } else if inner.deleting {
             Some(ReadError::Unready(Reason::NoModel))
         } else {
@@ -1032,9 +1122,9 @@ impl<E: Engine + 'static> VoiceModel<E> {
                     .name("toolcrab-read-aloud".into())
                     .spawn(move || me.run(&run, &holder, reading, given))
                     .map(|_| job)
-                    .map_err(|error| ReadError::Failed(format!("cannot start reading: {error}")))
+                    .map_err(|error| Failure::internal(format!("cannot start reading: {error}")))
             }
-            (None, _, _) => Err(ReadError::Failed(NOT_RUNNING.into())),
+            (None, _, _) => Err(ReadError::Failed(Failure::NotRunning)),
         };
         let answer = started.map(|job| {
             inner.jobs = job.id;
@@ -1066,9 +1156,9 @@ impl<E: Engine + 'static> VoiceModel<E> {
     }
 
     /// Does `control` on the reading that runs, and publishes its pause; a seek also calls
-    /// `moved`. A seek before the text is prepared or after it is gone is refused as nothing
-    /// read, one at or past the units' count as no such unit; a control once the reading's end
-    /// is decided as nothing read.
+    /// [`VoiceModel::moved`]. A seek before the text is prepared or after it is gone is
+    /// refused as nothing read, one at or past the units' count as no such unit; a control once the
+    /// reading's end is decided as nothing read.
     pub(super) fn control_reading(&self, control: Control) -> Result<(), ControlError> {
         let job = lock(&self.inner)
             .job
@@ -1115,7 +1205,7 @@ impl<E: Engine + 'static> VoiceModel<E> {
         }
     }
 
-    /// The reading's thread: reads, then says how it ended (`Ending`).
+    /// The reading's thread: reads, then says how it ended ([`Ending`]).
     fn run(
         &self,
         job: &Arc<Job>,
@@ -1135,6 +1225,8 @@ impl<E: Engine + 'static> VoiceModel<E> {
 
     /// Ends `job` with `result`: frees its floor and the reading, says how it ended. A reading
     /// stopped, replaced or switched off before this ends as stopped, untold: the user ended it.
+    ///
+    /// Decision record: `docs/adr/0095-read-aloud-status-and-player.md`.
     fn end_job(&self, job: &Arc<Job>, result: Result<Ended, ReadError>, cut: bool) {
         if let Err(error) = &result {
             log::info!("read aloud: the reading ended: {error:?}");
@@ -1159,7 +1251,6 @@ impl<E: Engine + 'static> VoiceModel<E> {
                     inner.no_room = Some(*why);
                 }
             }
-            // Under `inner`, so whoever sees the end also finds the user told.
             match &result {
                 Err(error) => self.tell(error),
                 Ok(Ended::Finished) if cut => self.sounds.cue(Cue::Cut),
@@ -1171,6 +1262,7 @@ impl<E: Engine + 'static> VoiceModel<E> {
         drop(floor);
     }
 
+    /// Decision record: `docs/adr/0093-read-aloud-playback.md`.
     fn read_out(
         &self,
         job: &Arc<Job>,
@@ -1188,30 +1280,35 @@ impl<E: Engine + 'static> VoiceModel<E> {
             ),
             Source::Sample(text) => (
                 Ok(Found::Text(text.into(), Vec::new())),
-                ReadError::Failed("the sample is empty".into()),
+                Failure::internal("the sample is empty"),
             ),
         };
         let (pieces, shapes) = match (found.map_err(ReadError::Failed)?, reading.source) {
-            (Found::Text(text, _), Source::Sample(_)) => {
-                (sample_pieces(&text, reading.language), Vec::new())
-            }
+            (Found::Text(text, _), Source::Sample(_)) => (
+                sample_pieces(&text, reading.language, reading.portuguese),
+                Vec::new(),
+            ),
             (Found::Text(text, blocks), _) => {
-                let (pieces, shapes, was_cut) =
-                    prepared(&text, &blocks, self.max_chars, reading.language);
+                let (pieces, shapes, was_cut) = prepared(
+                    &text,
+                    &blocks,
+                    self.max_chars,
+                    reading.language,
+                    reading.portuguese,
+                );
                 *cut = was_cut;
                 (pieces, shapes)
             }
             (Found::Nothing, _) => (Vec::new(), Vec::new()),
             (Found::CopyOnly, _) => return Err(ReadError::CopyFirst),
         };
-        // Of a sample: each unit's recorded audio.
         let mut recorded = Vec::new();
         if let Source::Sample(_) = reading.source {
             let voice = self.chosen(reading.language, &reading)?;
-            recorded = samples::decode(voice.sample).map_err(ReadError::Failed)?;
+            recorded = samples::decode(voice.sample).map_err(Failure::internal)?;
             if recorded.len() != pieces.len() {
-                return Err(ReadError::Failed(
-                    "the sample's recording does not match its text".into(),
+                return Err(Failure::internal(
+                    "the sample's recording does not match its text",
                 ));
             }
         }
@@ -1226,7 +1323,7 @@ impl<E: Engine + 'static> VoiceModel<E> {
                 .iter()
                 .zip(shapes)
                 .map(|(piece, (kind, marker))| {
-                    let spoken = spoken(piece.language, reading.language);
+                    let spoken = spoken(piece.voice_language, reading.language);
                     UnitText {
                         text: piece.text.clone(),
                         language: crate::code_of(spoken).unwrap_or("en"),
@@ -1265,19 +1362,16 @@ impl<E: Engine + 'static> VoiceModel<E> {
                     started = false;
                 }
                 Turn::End(PlayEnd::Finished) => return Ok(Ended::Finished),
-                Turn::End(PlayEnd::Failed(why)) => return Err(ReadError::Failed(why)),
+                Turn::End(PlayEnd::Failed(why)) => return Err(Failure::output(why)),
             }
             let mut n = lock(&job.progress.played).next;
             if !started {
-                // A seek moved the place: the clips held are of the old one.
                 if held.0 != n {
                     held = (n, Vec::new());
                 }
                 n += held.1.len();
             }
             if n >= units {
-                // The player keeps every unit voiced: the model is free for others while the
-                // rest plays. A seek out of the units it holds takes it again.
                 job.end(units);
                 drop(hold.take());
                 if !job.wait(|played| played.end.is_some() || played.next < units)? {
@@ -1295,7 +1389,7 @@ impl<E: Engine + 'static> VoiceModel<E> {
                 }
                 let unit = Unit {
                     text: piece.text.clone(),
-                    voice: self.voice(piece.language, &reading, &mut voices)?,
+                    voice: self.voice(piece.voice_language, &reading, &mut voices)?,
                     duration: piece.duration,
                     steps: self.steps,
                     seed: DEFAULT_SEED,
@@ -1309,10 +1403,7 @@ impl<E: Engine + 'static> VoiceModel<E> {
                     &job.cancel,
                 ) {
                     Ok(_) => {}
-                    Err(Error::Cancelled) => return Ok(Ended::Stopped),
-                    Err(Error::NoRoom(why)) => return Err(ReadError::NoRoom(why)),
-                    Err(Error::BadRequest(_)) => return Err(ReadError::Failed(REFUSED.into())),
-                    Err(error) => return Err(ReadError::Failed(error.to_string())),
+                    Err(error) => return engine_error(error).map_or(Ok(Ended::Stopped), Err),
                 }
                 if job.cancelled() {
                     return Ok(Ended::Stopped);
@@ -1331,7 +1422,6 @@ impl<E: Engine + 'static> VoiceModel<E> {
                 continue;
             }
             let rate = f64::from(SAMPLE_RATE);
-            // Raw, as `next` is: it measures the voicing's pace, not what is heard.
             let length = clip.samples.len() as f64 / rate;
             let audible = played_len(&clip.samples, SAMPLE_RATE);
             held.1.push((clip, audible));
@@ -1371,6 +1461,8 @@ impl<E: Engine + 'static> VoiceModel<E> {
     /// Starts the player on the arbiter's floor; false when the reading was stopped or
     /// overtaken meanwhile. Whether it was stopped is asked inside the arbiter's turn: a newer
     /// reading stops this one before it takes the floor, so this one never silences it.
+    ///
+    /// Decision record: `docs/adr/0093-read-aloud-playback.md`.
     fn take_floor(&self, job: &Arc<Job>, cut: bool) -> Result<bool, ReadError> {
         let output = self.sounds.output().map_err(ReadError::Failed)?;
         let (progress, moved) = (job.progress.clone(), self.moved.clone());
@@ -1398,9 +1490,8 @@ impl<E: Engine + 'static> VoiceModel<E> {
         )
         .map_err(|refused| match refused {
             Refused::Recording => ReadError::Recording,
-            Refused::Failed(why) => ReadError::Failed(why.to_string()),
+            Refused::Failed(why) => Failure::output(why.to_string()),
         })?;
-        // Granted, the player started: a drop before this mark was the floor taken away.
         if floor.is_some()
             && std::mem::replace(&mut *lock(&grant), Grant::Granted) == Grant::Dropped
         {
@@ -1412,13 +1503,12 @@ impl<E: Engine + 'static> VoiceModel<E> {
         let mut inner = lock(&self.inner);
         if inner.jobs == job.id {
             inner.outcome = Outcome::Speaking { cut };
-            // The player reads the place again: its speech is heard from now on.
             self.changed(&inner);
         }
         Ok(true)
     }
 
-    /// The voice `reading` chose for the language a piece in `language` is read in (`spoken`),
+    /// The voice `reading` chose for the language a piece in `language` is read in ([`spoken`]),
     /// else that language's recommended one.
     fn chosen(
         &self,
@@ -1433,10 +1523,10 @@ impl<E: Engine + 'static> VoiceModel<E> {
             .find(|voice| voice.language == spoken)
             .copied()
             .or_else(|| recommended_voice(spoken))
-            .ok_or_else(|| ReadError::Failed("no voice is shipped".into()))
+            .ok_or_else(|| Failure::internal("no voice is shipped"))
     }
 
-    /// The voice `chosen` for a piece in `language`, written to the voices' folder once per
+    /// The voice [`Self::chosen`] for a piece in `language`, written to the voices' folder once per
     /// reading.
     fn voice(
         &self,
@@ -1450,7 +1540,12 @@ impl<E: Engine + 'static> VoiceModel<E> {
         }
         let engine_voice = voice
             .write_to(&self.dir.join(VOICES_DIR))
-            .map_err(|error| ReadError::Failed(format!("cannot write the voice file: {error}")))?;
+            .map_err(|error| {
+                ReadError::Failed(Failure::VoiceFile(Fault {
+                    cause: Cause::from(error.kind()),
+                    reason: format!("cannot write the voice file: {error}"),
+                }))
+            })?;
         written.insert(voice.id, engine_voice.clone());
         Ok(engine_voice)
     }
@@ -1472,7 +1567,7 @@ impl<E: Engine + 'static> Drop for Ending<'_, E> {
         let result = self
             .result
             .take()
-            .unwrap_or_else(|| Err(ReadError::Failed(BROKE.into())));
+            .unwrap_or_else(|| Err(Failure::internal(BROKE)));
         self.model.end_job(self.job, result, self.cut);
     }
 }

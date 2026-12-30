@@ -1,6 +1,6 @@
-//! The language of the windows: `[general] language`, `"system"` (the first macOS language
-//! Toolcrab has) or a locale code. A change applies at once: views look their texts up when
-//! drawn (an input keeps its placeholder until its view sets it again), so a redraw of every
+//! The language of the windows: `[general] language`, `"system"` (the first of the system's
+//! languages Toolcrab has) or a locale code. A change applies at once: views look their texts up
+//! when drawn (an input keeps its placeholder until its view sets it again), so a redraw of every
 //! window is enough.
 
 use gpui::App;
@@ -20,7 +20,6 @@ pub fn words() -> Vec<&'static str> {
     std::iter::once(SYSTEM).chain(i18n::available()).collect()
 }
 
-/// `[general] language` for the settings registry.
 pub fn setting() -> SettingSpec {
     SettingSpec::new(
         SECTION,
@@ -39,7 +38,7 @@ pub fn setting() -> SettingSpec {
 }
 
 /// The saved word; a missing or non-text value is `"system"`. An unknown word is kept, and
-/// `i18n::resolve` reads it as system.
+/// [`i18n::resolve`] reads it as system.
 pub fn chosen_of(settings: &Settings) -> &str {
     settings
         .other
@@ -53,7 +52,7 @@ pub fn chosen(cx: &App) -> String {
     chosen_of(settings::get(cx)).to_string()
 }
 
-/// The locale `settings` ask for on this Mac.
+/// The locale `settings` ask for on this computer.
 pub fn locale_of(settings: &Settings) -> &'static str {
     i18n::resolve(
         chosen_of(settings),

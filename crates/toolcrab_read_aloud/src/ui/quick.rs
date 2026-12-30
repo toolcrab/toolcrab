@@ -9,6 +9,7 @@ use gpui_component::Disableable;
 use serde_json::json;
 use toolcrab_core::Command;
 use toolcrab_platform::Capability;
+use toolcrab_ui::clicks::OnFirstClick;
 use toolcrab_ui::feature::{self, Automatic, QuickSpec, Run};
 use toolcrab_ui::paste::after_focus_left;
 use toolcrab_ui::{Lucide, QuickItem, QuickShape, host, key};
@@ -92,7 +93,7 @@ impl Action {
     }
 }
 
-/// The buttons of the strips, after dictation's (45). Pause and Stop are automatic-only: they
+/// The buttons of the strips, after dictation's. Pause and Stop are automatic-only: they
 /// show by themselves while a reading other than a sample runs and are never chosen.
 pub(crate) fn specs() -> Vec<QuickSpec> {
     Action::ALL
@@ -144,7 +145,7 @@ pub(crate) struct Shown {
 
 /// `action`'s button while the service last said `status` (`None`: no status yet, it starts),
 /// its texts in `locale`. A read stays possible while one runs: it replaces it. Without the
-/// voice model it opens the setup, as dictation's button does.
+/// voice model it opens the setup.
 pub(crate) fn shown(action: Action, status: Option<&Status>, locale: &str) -> Shown {
     let paused = status.is_some_and(|status| status.paused);
     let command = action.command_when(paused);
@@ -193,7 +194,7 @@ pub(crate) fn shown(action: Action, status: Option<&Status>, locale: &str) -> Sh
 }
 
 /// Read clipboard while the voice model can read, and Stop reading while its button shows
-/// (`automatic`). Read selection is none: the list that shows the actions holds the focus.
+/// ([`automatic`]). Read selection is none: the list that shows the actions holds the focus.
 pub(crate) fn actions(status: Option<&Status>) -> Vec<feature::Action> {
     let stops = !automatic(status).is_empty();
     [Action::ReadClipboard, Action::Stop]
@@ -234,7 +235,7 @@ pub(crate) fn build(ids: &[&str], cx: &mut App) -> Vec<QuickItem> {
         .collect()
 }
 
-/// A click on a button as it is `shown`: opens the setup, or runs its command (`run`).
+/// A click on a button as it is `shown`: opens the setup, or runs its command ([`run`]).
 fn click(shown: &Shown, is_active: fn() -> bool, cx: &mut App) {
     if shown.sets_up {
         host::show_settings(ID, cx);
@@ -244,9 +245,9 @@ fn click(shown: &Shown, is_active: fn() -> bool, cx: &mut App) {
 }
 
 /// Runs command `name` as the user from a quick strip. The selection is read once the panels
-/// closed and the focus left Toolcrab (`is_active`, `after_focus_left`), so it is the app the
+/// closed and the focus left Toolcrab (`is_active`, [`after_focus_left`]), so it is the app the
 /// user was in that is asked; when Toolcrab keeps the focus it is refused as
-/// `ReadError::FocusStayed`.
+/// [`ReadError::FocusStayed`].
 fn run(name: &'static str, is_active: fn() -> bool, cx: &mut App) {
     let command = Command::new(name, json!({}));
     if name != READ_SELECTION {
@@ -292,7 +293,7 @@ impl Render for QuickRead {
             shown.tooltip.clone(),
         )
         .disabled(!shown.enabled)
-        .on_click(move |_, _, cx| click(&shown, toolcrab_platform::this_app_is_active, cx))
+        .on_first_click(move |_, _, cx| click(&shown, toolcrab_platform::this_app_is_active, cx))
     }
 }
 
@@ -302,6 +303,7 @@ mod tests {
     use std::path::PathBuf;
     use std::time::Duration;
 
+    use toolcrab_core::fault::Fault;
     use toolcrab_core::{Feature, Settings};
     use toolcrab_fetch::set::{DownloadFailure, FailureCause, ModelState};
     use toolcrab_tts::models::Q8;
@@ -310,6 +312,7 @@ mod tests {
     use toolcrab_ui::testing::{TestSettings, check_actions, quiet_host};
 
     use super::*;
+    use crate::tests::click_at;
 
     fn status(state: State, reading: bool) -> Status {
         Status {
@@ -329,7 +332,7 @@ mod tests {
         vec![
             Reason::Starting,
             Reason::HelperMissing(PathBuf::from("/Applications/Toolcrab.app/toolcrab-tts")),
-            Reason::EngineFailed("no Metal device".into()),
+            Reason::EngineFailed(Fault::other("no Metal device")),
             Reason::NoModel,
             Reason::Downloading {
                 done: 1,
@@ -820,6 +823,40 @@ mod tests {
         );
         cx.update(|cx| click(&ready, never_active, cx));
         assert_eq!(logged(), [READ_CLIPBOARD]);
+    }
+
+    #[gpui::test]
+    fn a_double_click_on_a_button_of_the_strip_counts_once(cx: &mut gpui::TestAppContext) {
+        let paused = |paused| Status {
+            paused,
+            ..status(State::Ready, true)
+        };
+        let idle = || status(State::Ready, false);
+        for (action, before, after, command) in [
+            (Action::ReadClipboard, idle(), paused(false), READ_CLIPBOARD),
+            (Action::Pause, paused(false), paused(true), PAUSE),
+            (Action::Pause, paused(true), paused(false), RESUME),
+            (Action::Stop, paused(false), paused(false), STOP),
+        ] {
+            start(cx);
+            cx.update(gpui_component::init);
+            shared(cx);
+            let shared = cx.update(|cx| cx.global::<SharedGlobal>().0.clone());
+            let model = cx.update(|cx| ReadAloudModel::new(shared.clone(), cx));
+            *crate::lock(&shared.status) = Some(before);
+            let (_, window) = cx.add_window_view(|_, cx| QuickRead::new(action, model.clone(), cx));
+            window.run_until_parked();
+            let at = gpui::point(gpui::px(10.0), gpui::px(10.0));
+            click_at(at, 2, window);
+            assert!(logged().is_empty(), "{action:?}: a row begun elsewhere");
+            click_at(at, 1, window);
+            *crate::lock(&shared.status) = Some(after);
+            model.update(window, |_, cx| cx.notify());
+            window.run_until_parked();
+            click_at(at, 2, window);
+            click_at(at, 3, window);
+            assert_eq!(logged(), [command], "{action:?}");
+        }
     }
 
     fn staying_host() -> host::Host {

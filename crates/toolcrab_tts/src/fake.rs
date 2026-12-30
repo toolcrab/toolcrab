@@ -35,7 +35,7 @@ pub const LEVEL: i16 = 1000;
 /// Samples per half period: 600 Hz at the fake's 24 kHz.
 pub const HALF_PERIOD: usize = 20;
 
-/// A model loaded by `FakeEngine`.
+/// A model loaded by [`FakeEngine`].
 #[derive(Debug)]
 pub struct FakeLoaded {
     pub model: PathBuf,
@@ -52,8 +52,8 @@ struct State {
     loads: usize,
 }
 
-/// An `Engine` that speaks every unit as a [`LEVEL`] square wave, as long as the unit's `duration`
-/// (else [`SAMPLES_PER_CHAR`] per character), in [`CHUNKS`] pieces.
+/// An [`Engine`] that speaks every unit as a [`LEVEL`] square wave, as long as the unit's
+/// [`Unit::duration`] (else [`SAMPLES_PER_CHAR`] per character), in [`CHUNKS`] pieces.
 pub struct FakeEngine {
     clock: Arc<dyn Clock>,
     load_delay: Duration,
@@ -92,13 +92,14 @@ impl FakeEngine {
         self.state().load_failures.push_back(error);
     }
 
-    /// A later `speak` (in order) fails with `error` before any sound; `HelperDied` and
-    /// `NotLoaded` also leave the model dead.
+    /// A later [`Engine::speak`] (in order) fails with `error` before any sound;
+    /// [`Error::HelperDied`], [`Error::GivenUpDied`] and [`Error::NotLoaded`] also leave the model
+    /// dead.
     pub fn fail_next_speak(&self, error: Error) {
         self.state().speak_failures.push_back(error);
     }
 
-    /// The units `speak` was called with that passed the checks.
+    /// The units [`Engine::speak`] was called with that passed the checks.
     pub fn units(&self) -> Vec<Unit> {
         self.state().units.clone()
     }

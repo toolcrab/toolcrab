@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-/// Whether `real`, a path as `std::fs::canonicalize` gives it, is on a network disk; false when
+/// Whether `real`, a path as [`std::fs::canonicalize`] gives it, is on a network disk; false when
 /// that cannot be told. Lists nothing. Can block for as long as a share does not answer: never
 /// call it on the UI thread.
 pub fn is_network_folder(real: &Path) -> bool {
@@ -59,7 +59,7 @@ const LINUX_NETWORK_TYPES: &[&str] = &[
     "smbfs",
 ];
 
-/// `is_network_folder` for the text of `/proc/self/mountinfo`: the type of the innermost mount
+/// [`is_network_folder`] for the text of `/proc/self/mountinfo`: the type of the innermost mount
 /// that holds `real`, of the last one when several are at one place.
 pub fn linux_network_folder(mountinfo: &str, real: &Path) -> bool {
     let real = real.to_string_lossy();
@@ -73,8 +73,8 @@ pub fn linux_network_folder(mountinfo: &str, real: &Path) -> bool {
         .is_some_and(|(_, kind)| LINUX_NETWORK_TYPES.contains(&kind))
 }
 
-/// `mounts_that_can_go_away` for the text of `/proc/self/mountinfo`. `fuseblk` is not among them:
-/// it is a local disk with NTFS or exFAT.
+/// [`mounts_that_can_go_away`] for the text of `/proc/self/mountinfo`. `fuseblk` is not among
+/// them: it is a local disk with NTFS or exFAT.
 pub fn linux_mounts_that_can_go_away(mountinfo: &str) -> Vec<PathBuf> {
     last_at_each_place(
         mountinfo
@@ -119,7 +119,7 @@ fn unescaped(point: &str) -> String {
         .replace("\\134", "\\")
 }
 
-/// `is_network_folder` for a canonical Windows path: there a mapped drive letter is already
+/// [`is_network_folder`] for a canonical Windows path: there a mapped drive letter is already
 /// replaced by its `\\server\share`.
 pub fn windows_network_folder(real: &str) -> bool {
     match real.strip_prefix(r"\\?\") {

@@ -30,7 +30,7 @@ impl AppRow {
     }
 }
 
-/// Finds the owning app of a process (`toolcrab_platform::owning_app` in the app).
+/// Finds the owning app of a process.
 pub type OwnerLookup = Arc<dyn Fn(Pid) -> Option<AppInfo> + Send + Sync>;
 
 /// Rows keyed by who they stand for, so helpers of one app land in the same row.
@@ -50,7 +50,7 @@ pub fn clean_name(name: &str) -> String {
 }
 
 /// Groups `processes` into app rows, sorted: playing first, then by name (case-insensitive),
-/// then bundle id, then pid. Processes of `self_pid` (Toolcrab) are left out; a process
+/// then app id, then pid. Processes of `self_pid` (Toolcrab) are left out; a process
 /// without an owning app keeps a row of its own, named after the process. A process's own
 /// `app` is its owner without a lookup; owned rows of one app id are one row.
 pub fn group(
@@ -218,10 +218,10 @@ pub(crate) mod tests {
     #[test]
     fn playing_first_then_name_case_insensitive() {
         let processes = [
-            process(300, None, false), // zeta
-            process(200, None, true),  // Music
-            process(301, None, false), // Alpha
-            process(101, None, true),  // Browser
+            process(300, None, false),
+            process(200, None, true),
+            process(301, None, false),
+            process(101, None, true),
         ];
         assert_eq!(
             names(&group(&processes, &owners, SELF)),
@@ -257,7 +257,6 @@ pub(crate) mod tests {
 
     #[test]
     fn invisible_marks_do_not_change_the_sort_order() {
-        // Without cleaning, U+200E would sort WhatsApp after every letter.
         let rows = group(
             &[process(510, None, false), process(300, None, false)],
             &owners,

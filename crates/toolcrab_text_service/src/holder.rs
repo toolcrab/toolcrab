@@ -1,6 +1,6 @@
-//! The text model in memory: a `toolcrab_engine_kit::Holder` of the chosen model file, loaded by
-//! the first answer, one answer at a time, unloaded once it has been idle for its `Keep`. The idle
-//! time runs on the `Clock` its owner gives it.
+//! The text model in memory: a [`toolcrab_engine_kit::Holder`] of the chosen model file, loaded by
+//! the first answer, one answer at a time, unloaded once it has been idle for its [`Keep`]. The
+//! idle time runs on the [`Clock`] its owner gives it.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -24,7 +24,7 @@ pub struct Held {
 pub trait TextHolder: Send + Sync {
     /// The answer to `user` under the instruction `system` from the chosen model, generated
     /// with `opts`, loading it first when it is not in memory; waits for an answer that runs.
-    /// Each piece of the answer goes to `on_token` as it grows. `Error::Cancelled` soon after
+    /// Each piece of the answer goes to `on_token` as it grows. [`Error::Cancelled`] soon after
     /// `cancel` is set, also before the load.
     fn run(
         &self,
@@ -42,14 +42,14 @@ pub trait TextHolder: Send + Sync {
     fn configure(&self, kind: ModelKind, path: PathBuf, keep: Keep);
 
     /// Runs `then` with the model of `path` out of memory and no answer running (waits for one
-    /// that runs): for the removal of its file.
+    /// that runs).
     fn without(&self, path: &Path, then: &mut dyn FnMut());
 
-    /// Called after each change of `state`, from the thread that made it.
+    /// Called after each change of [`TextHolder::state`], from the thread that made it.
     fn on_change(&self, call: Box<dyn Fn() + Send + Sync>);
 }
 
-/// Loads a model file with `E`; a missing file is `Error::ModelMissing` without a load.
+/// Loads a model file with `E`; a missing file is [`Error::ModelMissing`] without a load.
 struct TextLoad<E>(E);
 
 impl<E: Engine + 'static> Load for TextLoad<E> {
@@ -94,8 +94,8 @@ impl<E: Engine + 'static> Holder<E> {
         Ok(Arc::new(Self { held }))
     }
 
-    /// `start`, with the model counted in `budget` by the size of its file; a load it refuses
-    /// is `Error::NoRoom`.
+    /// [`Self::start`], with the model counted in `budget` by the size of its file; a load it
+    /// refuses is [`Error::NoRoom`].
     pub fn start_sharing(
         engine: E,
         clock: Arc<dyn Clock>,
@@ -106,7 +106,6 @@ impl<E: Engine + 'static> Holder<E> {
         Ok(Arc::new(Self { held }))
     }
 
-    /// The engine it loads and answers with.
     pub fn engine(&self) -> &E {
         &self.held.loader().0
     }
@@ -468,7 +467,6 @@ mod tests {
 
     #[test]
     fn a_shared_budget_refuses_a_load_beside_a_busy_model_and_takes_an_idle_one() {
-        // Two files of 4 bytes and a limit of 6: one fits, two do not.
         let budget = Arc::new(kit::Budget::new(6));
         let (busy, starts, pass) = gated_in("budget-busy", Keep::WhileRunning, Some(&budget));
         let busy = Arc::new(busy);

@@ -1,5 +1,4 @@
-//! Reading newline-delimited messages with a size cap, shared by the socket server and the
-//! MCP stdio server.
+//! Reading newline-delimited messages with a size cap.
 
 use std::io::{self, BufRead, Read};
 
@@ -19,6 +18,8 @@ pub enum Line {
 
 /// Reads up to the next newline, at most `max` bytes plus the line ending ("\n" or "\r\n").
 /// A last line without a newline still counts; other carriage returns are kept.
+///
+/// Decision record: `docs/adr/0059-ipc-request-lines.md`.
 pub fn read_line(reader: &mut impl BufRead, max: usize) -> io::Result<Line> {
     let mut line = Vec::new();
     reader
@@ -32,8 +33,6 @@ pub fn read_line(reader: &mut impl BufRead, max: usize) -> io::Result<Line> {
         }
         return Ok(Line::Request(line));
     }
-    // A line of exactly `max` bytes ending in "\r\n": the cap stopped right before the "\n".
-    // A failed peek (a timed-out socket) leaves the line too long, so it is still answered.
     if line.len() > max
         && line.last() == Some(&b'\r')
         && reader
@@ -52,7 +51,7 @@ pub fn read_line(reader: &mut impl BufRead, max: usize) -> io::Result<Line> {
 }
 
 /// Discards input up to and including the next newline (or the end of input), after a
-/// `TooLong`. False when no newline comes within 64 MiB or reading fails.
+/// [`Line::TooLong`]. False when no newline comes within 64 MiB or reading fails.
 pub fn skip_rest_of_line(reader: &mut impl BufRead) -> bool {
     let mut skipped = 0;
     loop {

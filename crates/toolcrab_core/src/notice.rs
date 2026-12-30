@@ -1,12 +1,9 @@
-//! Small items a feature shows on the closed island: a timed `Notice` ("Copied", the volume)
-//! and a persistent `Activity` (keep awake). Features post them to a `Notifier`; the app
-//! connects the island to it. Nothing connected (island off) → items are dropped (`notice`
-//! tells its caller).
-//! A notice names the `[island]` switch that gates it, so the island knows no notice kinds.
-//! Pure and thread-safe: features post from their own threads. A text is a `Label`: a UI text
-//! key looked up in the user's language where the island draws it, or plain text.
-//! Either can ask for the user's eye with an `Attention` (a notice with a `Tone`). `Tone` and
-//! `Target` are shared with the app's attention items (`toolcrab_ui::attention`).
+//! Small items a feature shows on the closed island: a timed [`Notice`] ("Copied", the volume) and
+//! a persistent [`Activity`] (keep awake). Features post them to a [`Notifier`]; the app connects
+//! the island to it. Nothing connected (island off) → items are dropped ([`Notifier::notice`] tells
+//! its caller). A notice names the `[island]` switch that gates it, so the island knows no notice
+//! kinds. Thread-safe: features post from their own threads. [`Tone`] and [`Target`] are shared
+//! with the app's attention items.
 
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
@@ -14,7 +11,6 @@ use std::time::Duration;
 /// How long a notice shows when its feature has no reason to choose.
 pub const DEFAULT_NOTICE_DURATION: Duration = Duration::from_millis(1500);
 
-/// The small icons a notice or activity can show.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Glyph {
     Clipboard,
@@ -61,7 +57,6 @@ pub enum Label {
 }
 
 impl Label {
-    /// The UI text `key`.
     pub fn key(key: &'static str) -> Self {
         Self::Key {
             key,
@@ -116,7 +111,7 @@ impl From<&str> for Label {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Detail {
     Text(Label),
-    /// A level from 0 to 1 (kept in that range by `Notice::meter`).
+    /// A level from 0 to 1 (kept in that range by [`Notice::meter`]).
     Meter(f32),
 }
 
@@ -134,8 +129,8 @@ pub struct Notice {
     /// The `[island]` switch (a boolean key, e.g. `"notify_copy"`) that must be on for the
     /// notice to show; `None`: it always shows.
     pub island_switch: Option<&'static str>,
-    /// `None`: the usual look. Else the notice's glyph takes the tone's colour and breathes a
-    /// few times; it shows only with a non-empty `text` (see `shown_tone`).
+    /// `None`: the usual look. Else the notice's glyph takes the tone's colour and breathes a few
+    /// times; it shows only with a non-empty `text` (see [`Notice::shown_tone`]).
     pub tone: Option<Tone>,
 }
 
@@ -154,7 +149,7 @@ impl Notice {
         }
     }
 
-    /// Draws the notice's mark in `tone` (see `tone`).
+    /// Draws the notice's mark in `tone`.
     pub fn tone(mut self, tone: Tone) -> Self {
         self.tone = Some(tone);
         self
@@ -201,7 +196,7 @@ pub struct Activity {
     /// just holds (keep awake).
     pub left: Option<f32>,
     /// `None`: the activity's usual look. It shows only with a non-empty `text`, which the ears
-    /// show as the reason (see `shown_attention`).
+    /// show as the reason (see [`Activity::shown_attention`]).
     pub attention: Option<Attention>,
 }
 
@@ -213,8 +208,7 @@ impl Activity {
     }
 }
 
-/// A mark on the closed island that asks for the user's eye: its colour (`tone`) and how it
-/// moves (`pulse`).
+/// A mark on the closed island that asks for the user's eye.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Attention {
     pub tone: Tone,
@@ -230,7 +224,6 @@ pub enum Tone {
     Error,
 }
 
-/// How an attention moves.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Pulse {
     /// No motion: a lasting state (a paused recording nobody speaks into).
@@ -249,12 +242,14 @@ pub enum Target {
     Tool(&'static str),
     /// Shows the system's Accessibility prompt.
     RequestAccessibility,
-    /// Asks for the app's permission with this id (`permissions::Need::id`): its prompt, else
-    /// its settings.
+    /// Asks for the app's permission with this id, as the app crate names its permissions: its
+    /// prompt, else its settings.
     RequestPermission(&'static str),
-    /// Shows the copy of the config file that failed to load in Finder; the item goes away.
+    /// Shows the copy of the config file that failed to load in the file manager; the item goes
+    /// away.
     RevealConfigCopy,
-    /// Shows the copy kept of the config file before a migration in Finder; the item goes away.
+    /// Shows the copy kept of the config file before a migration in the file manager; the item goes
+    /// away.
     RevealMigratedCopy,
     /// Writes the settings to the config file again; the item goes once a write succeeds.
     SaveSettings,
@@ -263,7 +258,7 @@ pub enum Target {
     SettingsPage(&'static str),
 }
 
-/// What travels from a `Notifier` to the island.
+/// What travels from a [`Notifier`] to the island.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Glance {
     Notice(Notice),
@@ -346,7 +341,7 @@ impl Notifier {
         inner.sink = Some(sink);
     }
 
-    /// Whether an island is connected, so `notice` shows what it is given.
+    /// Whether an island is connected, so [`Notifier::notice`] shows what it is given.
     pub fn connected(&self) -> bool {
         self.lock().sink.is_some()
     }

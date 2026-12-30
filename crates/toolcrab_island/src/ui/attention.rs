@@ -1,6 +1,6 @@
-//! How the island draws an `Attention`: the theme colour of its tone, which one mark pulses,
-//! when a `Once` pulse began, and the mark of the app's attention items. Pure; the caller
-//! passes the animation clock (seconds).
+//! How the island draws an [`Attention`]: the theme colour of its tone, which one mark pulses, when
+//! a pulse began, and the mark of the app's attention items. Pure; the caller passes the animation
+//! clock (seconds).
 
 use std::cmp::Reverse;
 
@@ -9,12 +9,12 @@ use crate::service::spring::Time;
 use toolcrab_core::notice::{Activity, Attention, Glyph, Label, Priority, Pulse, Tone};
 use toolcrab_ui::attention::{self as items, State};
 
-/// The id of the mark of the app's attention items (`mark`).
+/// The id of the mark of the app's attention items ([`mark`]).
 pub const MARK: &str = "attention";
 
 /// One breath, in seconds of the animation clock.
 pub const BREATH: f32 = 1.8;
-/// The breaths of a `Once` pulse.
+/// The breaths of a [`Pulse::Once`] pulse.
 pub const ONCE_BREATHS: f32 = 3.0;
 /// The share of the tone at the dim end of a breath; the rest is the background.
 pub const DIM: f32 = 0.4;
@@ -39,7 +39,7 @@ impl Palette {
     }
 }
 
-/// What a mark shows: an activity's id or a notice's kind, which keys its `Once` pulse.
+/// What a mark shows: an activity's id or a notice's kind.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Source {
     Activity(&'static str),
@@ -66,7 +66,7 @@ pub enum Breath {
     At(f32),
 }
 
-/// The pulse the island draws for `attention`: an `Error` never pulses for ever.
+/// The pulse the island draws for `attention`: a [`Tone::Error`] never pulses for ever.
 pub fn drawn_pulse(attention: Attention) -> Pulse {
     match attention {
         Attention {
@@ -98,7 +98,7 @@ pub fn pulsing_mark(marks: &[Option<Tone>]) -> Option<usize> {
 }
 
 /// How a mark with `attention`, `since` seconds into its pulse, moves: only the `chosen` one
-/// (`pulsing_mark`) while its pulse lasts; without `motion` it glows instead of breathing.
+/// ([`pulsing_mark`]) while its pulse lasts; without `motion` it glows instead of breathing.
 pub fn breath(attention: Attention, since: f32, chosen: bool, motion: bool) -> Breath {
     if !chosen || !pulses(attention, since) {
         Breath::Still
@@ -154,8 +154,8 @@ pub struct PulseClock {
 impl PulseClock {
     /// Forgets each pulse whose attention is no longer `raised` (cleared or changed), then starts
     /// at `now` each raised one `drawn` for the first time. A raised one that is not drawn (the
-    /// island is open, the activities are hidden) keeps its start. The `MARK` keeps its start
-    /// across a change of its attention: only a new item restarts it (`restart`).
+    /// island is open, the activities are hidden) keeps its start. The [`MARK`] keeps its start
+    /// across a change of its attention: only a new item restarts it ([`PulseClock::restart`]).
     pub fn sync(
         &mut self,
         raised: &[(Source, Attention)],
@@ -195,7 +195,7 @@ impl PulseClock {
             .map(|(_, _, at)| (now - at).max(0.0) as f32)
     }
 
-    /// When the earliest `Once` pulse still running ends; `None` when none runs.
+    /// When the earliest [`Pulse::Once`] pulse still running ends; `None` when none runs.
     pub fn next_once_end(&self, now: Time) -> Option<Time> {
         self.started
             .iter()
@@ -216,10 +216,9 @@ pub fn marked_items<'a>(model: &'a items::Attention, shown: &[&str]) -> Vec<&'a 
         .collect()
 }
 
-/// The closed island's mark for the app's attention `model`, `shown` being the ids of the
-/// board's other activities: none without items they leave (`marked_items`); else,
-/// pulsing once, the icon and colour of the highest tone of those items, with their count as
-/// its text.
+/// The closed island's mark for the app's attention `model`, `shown` being the ids of the board's
+/// other activities: none without items they leave ([`marked_items`]); else, pulsing once, the icon
+/// and colour of the highest tone of those items, with their count as its text.
 pub fn mark(model: &items::Attention, shown: &[&str]) -> Option<Activity> {
     let marked = marked_items(model, shown);
     let tone = marked.iter().map(|item| item.tone).max()?;
@@ -239,13 +238,14 @@ pub fn mark(model: &items::Attention, shown: &[&str]) -> Option<Activity> {
     })
 }
 
-/// Whether `now` holds an item `before` did not (by `Item::state`), for which the mark shows
-/// and pulses again.
+/// Whether `now` holds an item `before` did not (by [`items::Item::state`]), for which the mark
+/// shows and pulses again.
 pub fn has_new(before: &[State], now: &[State]) -> bool {
     now.iter().any(|state| !before.contains(state))
 }
 
-/// How long the closed island shows its mark after a new item, in seconds: one `Once` pulse.
+/// How long the closed island shows its mark after a new item, in seconds: one [`Pulse::Once`]
+/// pulse.
 pub const MARK_SHOWN: f32 = ONCE_BREATHS * BREATH;
 
 /// Whether the closed island shows its mark at `now`, the last new item having come at `new`
@@ -579,7 +579,6 @@ mod tests {
                 tone,
                 text: id.into(),
                 target: items::Target::Tool(source),
-                // The paused recording's item, as dictation gives it.
                 activity: (id == "dictation.paused").then_some(RECORDING),
                 action: None,
                 dismissible: false,

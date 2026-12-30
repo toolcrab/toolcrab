@@ -1,4 +1,4 @@
-//! "Never save from <App>" on an entry: when its button shows, the undo bar, the confirm
+//! "Never save from `<App>`" on an entry: when its button shows, the undo bar, the confirm
 //! the settings page asks for a protected app, and how an entry's source app is named. Pure
 //! functions, no GPUI.
 
@@ -17,31 +17,33 @@ pub const UNDO_WINDOW: Duration = Duration::from_secs(6);
 /// Height of the undo line above the history.
 pub const UNDO_BAR_HEIGHT: f32 = 32.0;
 
-/// The bar above the history, shared by every window that shows it. Each offers Undo.
+/// The bar above the history, shared by every window that shows it. Each offers Undo or Keep.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Banner {
     /// "Never save": the entry is gone and the rule set; Undo brings both back while it shows.
     Undo { app: String, name: String },
-    /// "Always delete passwords": the entry is gone and the `Passwords` rule set; Undo brings
-    /// both back.
+    /// "Always delete passwords": the entry is gone and the [`AppRule::Passwords`] rule set; Undo
+    /// brings both back.
     PasswordsRule { app: String, name: String },
-    /// A likely password from an app with the `Passwords` rule was not saved; Undo brings it
-    /// back. It lasts `PASSWORD_UNDO_WINDOW`; `id` is the held copy's.
+    /// A likely password from an app with the [`AppRule::Passwords`] rule was not saved; Undo
+    /// brings it back. It lasts [`crate::service::PASSWORD_UNDO_WINDOW`]; `id` is the held copy's.
     Held {
         id: String,
         app: String,
         name: String,
     },
-    /// A likely password was not saved (`PasswordMode::Skip`); Keep stores it. It lasts
-    /// `PASSWORD_UNDO_WINDOW`.
+    /// A likely password was not saved ([`crate::service::PasswordMode::Skip`]); Keep stores it. It
+    /// lasts [`crate::service::PASSWORD_UNDO_WINDOW`].
     Skipped { id: String },
     /// Entries agent `agent` (its settings key) deleted are held until `until`; Undo brings
-    /// them back. `name`: the agent's display name, `None` for an unnamed agent.
+    /// them back. `name`: the agent's display name, `None` for an unnamed agent. `saving_off`: see
+    /// [`deletion_text`].
     AgentDelete {
         agent: String,
         name: Option<String>,
         count: usize,
         until: Instant,
+        saving_off: bool,
     },
 }
 
@@ -50,14 +52,18 @@ impl Banner {
         UNDO_BAR_HEIGHT
     }
 
-    /// The bar's sentence.
     pub fn text(&self) -> String {
         match self {
             Banner::Undo { name, .. } => undo_text(name),
             Banner::PasswordsRule { name, .. } => passwords_rule_undo_text(name),
             Banner::Held { name, .. } => held_text(name),
             Banner::Skipped { .. } => t!("clipboard.banner.skipped"),
-            Banner::AgentDelete { name, count, .. } => agent_deleted_text(name.as_deref(), *count),
+            Banner::AgentDelete {
+                name,
+                count,
+                saving_off,
+                ..
+            } => deletion_text(agent_deleted_text(name.as_deref(), *count), *saving_off),
         }
     }
 
@@ -82,6 +88,7 @@ impl Banner {
 /// `name` gives an agent key's display name, `None` for an unnamed agent.
 pub fn agent_banner(
     held: Option<&AgentDelete>,
+    saving_off: bool,
     now: Instant,
     name: impl Fn(&str) -> Option<String>,
 ) -> Option<Banner> {
@@ -91,6 +98,7 @@ pub fn agent_banner(
             name: name(&held.agent),
             count: held.count,
             until: held.until,
+            saving_off,
         })
 }
 
@@ -101,6 +109,31 @@ pub fn shown_banner<'a>(
     agent: Option<&'a Banner>,
 ) -> Option<&'a Banner> {
     short.or(agent)
+}
+
+/// `text` about deleting entries, saying too that a restart may undo it while `saving_off`
+/// ([`crate::ClipboardHandle::saving_off`]).
+///
+/// Decision record: `docs/adr/0052-clipboard-history-on-disk.md`.
+pub fn deletion_text(text: String, saving_off: bool) -> String {
+    if saving_off {
+        format!("{text} · {}", t!("clipboard.saving_off"))
+    } else {
+        text
+    }
+}
+
+/// `text` about clearing the history, saying too that `damaged` files kept aside go with it
+/// ([`crate::ClipboardHandle::damaged_files`]).
+///
+/// Decision record: `docs/adr/0052-clipboard-history-on-disk.md`.
+pub fn clear_text(text: String, damaged: usize) -> String {
+    if damaged > 0 {
+        let files = tn!("clipboard.section.clear_damaged", damaged as u64);
+        format!("{text} · {files}")
+    } else {
+        text
+    }
 }
 
 /// "Codex deleted 3 entries"; a neutral subject without `name`.
@@ -503,7 +536,7 @@ mod tests {
     fn an_agent_hold_shows_its_bar_until_it_ends() {
         let now = Instant::now();
         let until = now + Duration::from_secs(300);
-        let bar = agent_banner(Some(&agent_held(3, until)), now, codex).unwrap();
+        let bar = agent_banner(Some(&agent_held(3, until)), false, now, codex).unwrap();
         assert_eq!(
             bar,
             Banner::AgentDelete {
@@ -511,23 +544,27 @@ mod tests {
                 name: Some("Codex".into()),
                 count: 3,
                 until,
+                saving_off: false,
             }
         );
         assert_eq!(bar.text(), "Codex deleted 3 entries");
         assert_eq!(bar.button(), "Undo");
         assert_eq!(bar.held_id(), None);
-        assert_eq!(agent_banner(None, now, codex), None, "no hold");
+        assert_eq!(agent_banner(None, false, now, codex), None, "no hold");
         assert_eq!(
-            agent_banner(Some(&agent_held(3, until)), until, codex),
+            agent_banner(Some(&agent_held(3, until)), false, until, codex),
             None,
             "its time is up"
         );
-        assert_eq!(agent_banner(Some(&agent_held(0, until)), now, codex), None);
+        assert_eq!(
+            agent_banner(Some(&agent_held(0, until)), false, now, codex),
+            None
+        );
         let unnamed = AgentDelete {
             agent: "unnamed".into(),
             ..agent_held(1, until)
         };
-        let bar = agent_banner(Some(&unnamed), now, codex).unwrap();
+        let bar = agent_banner(Some(&unnamed), false, now, codex).unwrap();
         assert_eq!(bar.text(), "An agent deleted 1 entry");
     }
 
@@ -562,9 +599,41 @@ mod tests {
     }
 
     #[test]
+    fn a_text_about_a_deletion_names_the_restart_only_while_saving_is_off() {
+        let text = || "Delete".to_string();
+        assert_eq!(deletion_text(text(), false), "Delete");
+        assert_eq!(
+            deletion_text(text(), true),
+            "Delete · a restart may undo this: saving is off"
+        );
+        let now = Instant::now();
+        let held = agent_held(3, now + AGENT_WINDOW);
+        let bar = agent_banner(Some(&held), true, now, codex).unwrap();
+        assert_eq!(
+            bar.text(),
+            "Codex deleted 3 entries · a restart may undo this: saving is off"
+        );
+        assert_eq!(bar.button(), "Undo");
+    }
+
+    #[test]
+    fn a_text_about_a_clear_names_the_damaged_files_that_go_with_it() {
+        let text = |damaged| clear_text("Clear unpinned entries".to_string(), damaged);
+        assert_eq!(text(0), "Clear unpinned entries");
+        assert_eq!(
+            text(1),
+            "Clear unpinned entries · 1 damaged history file will be deleted too"
+        );
+        assert_eq!(
+            text(3),
+            "Clear unpinned entries · 3 damaged history files will be deleted too"
+        );
+    }
+
+    #[test]
     fn a_short_bar_shows_first_and_the_agent_bar_before_and_after_it() {
         let now = Instant::now();
-        let agent = agent_banner(Some(&agent_held(2, now + AGENT_WINDOW)), now, codex);
+        let agent = agent_banner(Some(&agent_held(2, now + AGENT_WINDOW)), false, now, codex);
         let held = Banner::Held {
             id: "1".into(),
             app: "a".into(),

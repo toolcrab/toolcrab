@@ -1,9 +1,11 @@
 //! What a selection read decides the same way on every OS layer that asks an accessibility API
 //! (macOS: Accessibility; Windows: UI Automation): how far up from an element it looks, how
-//! long it may ask, and whether a plain click left a whole text field selected
-//! (`click_verdict`).
+//! long it may ask, whether a plain click left a whole text field selected ([`click_verdict`]),
+//! and whether a read text or the app's Copy shows after a drag ([`selection_shows`]).
 
 use std::time::Duration;
+
+use crate::GestureKind;
 
 /// How many parents of the element under the pointer are asked for a selection.
 pub const MAX_PARENTS: usize = 5;
@@ -17,13 +19,11 @@ pub enum Field {
     Secure,
     /// Not a text field.
     Other,
-    /// A text field of one line.
     SingleLine,
-    /// A text field that holds more than one line.
     MultiLine,
 }
 
-/// What a plain click left in its focused element (`click_verdict`): one variant per refusal,
+/// What a plain click left in its focused element ([`click_verdict`]): one variant per refusal,
 /// in the order they are checked, then the two passes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ClickVerdict {
@@ -47,8 +47,9 @@ pub enum ClickVerdict {
     Whole,
 }
 
-/// The first refusals of a focused `field` (`Secure`, `NotField`, `Outside`), `None` when it is
-/// a text field holding the points: asks `inside` only for a field that is no password field.
+/// The first refusals of a focused `field` ([`ClickVerdict::Secure`], [`ClickVerdict::NotField`],
+/// [`ClickVerdict::Outside`]), `None` when it is a text field holding the points: asks `inside`
+/// only for a text field.
 pub fn field_refusal(field: Field, inside: impl FnOnce() -> bool) -> Option<ClickVerdict> {
     match field {
         Field::Secure => Some(ClickVerdict::Secure),
@@ -90,9 +91,126 @@ pub fn click_verdict(
     }
 }
 
+/// The element a read took its text from. The app's Copy counts as [`TextFrom::Focus`].
+#[cfg_attr(
+    not(target_os = "macos"),
+    allow(
+        dead_code,
+        reason = "only macOS compares the selection before and after a drag; its tests run on every OS"
+    )
+)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TextFrom {
+    Focus,
+    Another,
+}
+
+/// How the focused element's selection at a drag's first event compares with the one after it.
+#[cfg_attr(
+    not(target_os = "macos"),
+    allow(
+        dead_code,
+        reason = "only macOS compares the selection before and after a drag; its tests run on every OS"
+    )
+)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Compared {
+    /// Both were told and are equal.
+    Same,
+    /// Both were told and differ, or only the one after was there.
+    Changed,
+    /// The app did not tell enough, or not in time.
+    Unknown,
+}
+
+/// Whether a read text or the app's Copy shows after a gesture of `kind`: not after a drag that
+/// left the selection as it was. `text_cursor`: a text cursor at the press; `moved_far`: whether
+/// the pointer moved at least [`crate::DRAG_MIN`] after the app told the selection before. Asks
+/// `compared` only when the answer depends on it.
+///
+/// Decision record: `docs/adr/0012-macos-asking-other-apps.md`.
+#[cfg_attr(
+    not(target_os = "macos"),
+    allow(
+        dead_code,
+        reason = "only macOS compares the selection before and after a drag; its tests run on every OS"
+    )
+)]
+pub fn selection_shows(
+    kind: GestureKind,
+    text_cursor: bool,
+    from: TextFrom,
+    moved_far: bool,
+    compared: impl FnOnce() -> Compared,
+) -> bool {
+    kind != GestureKind::Drag
+        || text_cursor
+        || from == TextFrom::Another
+        || !moved_far
+        || compared() != Compared::Same
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn not_asked() -> Compared {
+        panic!("compared the selections")
+    }
+
+    #[test]
+    fn a_text_after_a_click_shows_without_comparing() {
+        for kind in [GestureKind::Click, GestureKind::Other, GestureKind::Unknown] {
+            let shows = selection_shows(kind, false, TextFrom::Focus, true, not_asked);
+            assert!(shows, "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn a_text_dragged_from_a_text_cursor_shows_without_comparing() {
+        assert!(selection_shows(
+            GestureKind::Drag,
+            true,
+            TextFrom::Focus,
+            true,
+            not_asked
+        ));
+    }
+
+    #[test]
+    fn a_text_of_another_element_than_the_focus_shows_without_comparing() {
+        assert!(selection_shows(
+            GestureKind::Drag,
+            false,
+            TextFrom::Another,
+            true,
+            not_asked
+        ));
+    }
+
+    fn dragged(moved_far: bool, compared: Compared) -> bool {
+        selection_shows(GestureKind::Drag, false, TextFrom::Focus, moved_far, || {
+            compared
+        })
+    }
+
+    #[test]
+    fn a_text_a_far_drag_left_as_it_was_does_not_show() {
+        assert!(!dragged(true, Compared::Same));
+    }
+
+    #[test]
+    fn a_text_the_drag_changed_or_that_cannot_be_compared_shows() {
+        for compared in [Compared::Changed, Compared::Unknown] {
+            assert!(dragged(true, compared), "{compared:?}");
+            assert!(dragged(false, compared), "{compared:?}, moved little");
+        }
+    }
+
+    #[test]
+    fn the_same_text_shows_when_the_pointer_moved_little_after_the_answer() {
+        assert!(dragged(false, Compared::Same));
+    }
 
     fn clicked(field: Field, range: Option<(isize, isize)>, total: i64) -> ClickVerdict {
         click_verdict(field, || (true, true), || range, || Some(total))

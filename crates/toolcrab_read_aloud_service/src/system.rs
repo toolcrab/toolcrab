@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use toolcrab_core::duck::Ducking;
+use toolcrab_core::fault::Fault;
 use toolcrab_engine_kit::{Budget, Keep, WallClock};
 use toolcrab_fetch::UreqHttp;
 use toolcrab_fetch::set::HttpFetch;
@@ -15,13 +16,13 @@ use toolcrab_platform::{
 use toolcrab_speech::arbiter::Arbiter;
 use toolcrab_speech::cue::{Cue, play_cue};
 use toolcrab_speech::playback::Output;
-use toolcrab_speech::playback_cpal::CpalOutput;
+use toolcrab_speech::playback_cpal::{CpalOutput, OutputError};
 use toolcrab_tts::models::ModelSet;
 use toolcrab_tts::{ProcessEngine, Tier};
 
 use crate::{
-    Deps, Found, Hooks, MAX_READ_CHARS, Model, PAUSE_LIMIT, ReadError, Sounds, Sources, Tell, lock,
-    start,
+    Deps, Failure, Found, Hooks, MAX_READ_CHARS, Model, PAUSE_LIMIT, ReadError, Sounds, Sources,
+    Tell, lock, start,
 };
 
 /// How long a clipboard read may wait for the app that holds it (X11).
@@ -36,8 +37,8 @@ pub fn this_tier() -> Option<Tier> {
     toolcrab_tts::tier(gpu, toolcrab_platform::machine_facts().memory)
 }
 
-/// The default output device. A cue opens it on a thread of its own, as the open may take a
-/// moment and a cue may be asked for on the main thread. A notice goes to `Tell`.
+/// The default output device. A cue opens it on a thread of its own, as the open may take a moment
+/// and a cue may be asked for on the main thread. A notice goes to [`Tell`].
 struct SystemSounds(Arbiter, Tell);
 
 impl Sounds for SystemSounds {
@@ -45,10 +46,10 @@ impl Sounds for SystemSounds {
         (self.1)(error.clone());
     }
 
-    fn output(&self) -> Result<Box<dyn Output>, String> {
+    fn output(&self) -> Result<Box<dyn Output>, Failure> {
         CpalOutput::open()
             .map(|output| Box::new(output) as Box<dyn Output>)
-            .map_err(|error| error.to_string())
+            .map_err(output_failure)
     }
 
     fn cue(&self, cue: Cue) {
@@ -73,6 +74,13 @@ impl Sounds for SystemSounds {
     }
 }
 
+fn output_failure(error: OutputError) -> Failure {
+    match error {
+        OutputError::NoDevice => Failure::NoOutput,
+        OutputError::Device(_) => Failure::Output(Fault::other(error.to_string())),
+    }
+}
+
 /// The system's clipboard, opened at the first read, and its selections.
 #[derive(Default)]
 struct SystemSources {
@@ -80,28 +88,35 @@ struct SystemSources {
 }
 
 impl Sources for SystemSources {
-    fn clipboard(&self) -> Result<Found, String> {
+    fn clipboard(&self) -> Result<Found, Failure> {
         let mut slot = lock(&self.pasteboard);
         let pasteboard = match slot.take() {
             Some(pasteboard) => pasteboard,
-            None => toolcrab_platform::system_pasteboard().map_err(|e| format!("{e:#}"))?,
+            None => toolcrab_platform::system_pasteboard()
+                .map_err(|error| Failure::Clipboard(Fault::of(&error)))?,
         };
         let read = pasteboard.read_within(CLIPBOARD_WAIT);
         *slot = Some(pasteboard);
-        Ok(match read.map_err(|e| format!("{e:#}"))? {
-            PasteboardRead::Content {
-                content: PasteboardContent::Text(text),
-                ..
-            } => Found::Text(text, Vec::new()),
-            _ => Found::Nothing,
-        })
+        Ok(
+            match read.map_err(|error| Failure::Clipboard(Fault::of(&error)))? {
+                PasteboardRead::Content {
+                    content: PasteboardContent::Text(text),
+                    ..
+                } => Found::Text(text, Vec::new()),
+                _ => Found::Nothing,
+            },
+        )
     }
 
-    fn selection(&self) -> Result<Found, String> {
-        let source = toolcrab_platform::system_selection().map_err(|e| format!("{e:#}"))?;
-        let read = source
-            .read(SelectionEnd::default())
-            .map_err(|e| format!("{e:#}"))?;
+    fn selection(&self) -> Result<Found, Failure> {
+        if toolcrab_platform::selection_needs_accessibility()
+            && !toolcrab_platform::accessibility_granted()
+        {
+            return Err(Failure::NeedsAccessibility);
+        }
+        let read = toolcrab_platform::system_selection()
+            .and_then(|source| source.read(SelectionEnd::default()))
+            .map_err(|error| Failure::Selection(Fault::of(&error)))?;
         Ok(match read {
             Some(Selected::Text(read)) => Found::Text(read.text, read.blocks),
             Some(Selected::CanCopy(_)) => Found::CopyOnly,
@@ -176,12 +191,25 @@ mod tests {
         let errors = [
             ReadError::EmptyClipboard,
             ReadError::NoRoom(room),
-            ReadError::Failed("no output".into()),
+            ReadError::Failed(Failure::NoOutput),
         ];
         for error in &errors {
             sounds.notice(error);
         }
         assert_eq!(*lock(&told), errors);
+    }
+
+    #[test]
+    fn a_missing_output_and_one_that_does_not_open_are_told_apart() {
+        assert_eq!(output_failure(OutputError::NoDevice), Failure::NoOutput);
+        assert_eq!(
+            Failure::NoOutput.detail(),
+            OutputError::NoDevice.to_string()
+        );
+        assert_eq!(
+            output_failure(OutputError::Device("no config".into())),
+            Failure::Output(Fault::other("audio output: no config"))
+        );
     }
 
     /// Sources over a clipboard that answers `read`; the system's own is never opened.
@@ -227,7 +255,10 @@ mod tests {
     fn a_clipboard_that_failed_says_why_and_stays_open_for_the_next_read() {
         let sources = over(Err("the owner is gone".into()));
         for _ in 0..2 {
-            assert_eq!(sources.clipboard(), Err("the owner is gone".into()));
+            assert_eq!(
+                sources.clipboard(),
+                Err(Failure::Clipboard(Fault::other("the owner is gone")))
+            );
             assert!(lock(&sources.pasteboard).is_some(), "kept open");
         }
     }

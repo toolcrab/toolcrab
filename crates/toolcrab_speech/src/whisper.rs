@@ -1,4 +1,4 @@
-//! The Vad and Recognizer implementations over whisper.cpp.
+//! The [`Vad`] and [`Recognizer`] implementations over whisper.cpp.
 
 use std::borrow::Cow;
 use std::ffi::c_void;
@@ -18,14 +18,14 @@ use crate::{LangCode, SAMPLE_RATE, Span};
 /// The build decodes on the GPU (Metal); elsewhere whisper.cpp runs on the CPU alone.
 const GPU: bool = cfg!(target_os = "macos");
 
-/// `threads_of` this machine's logical cores.
+/// [`threads_of`] this machine's logical cores.
 fn threads() -> usize {
     let cores = std::thread::available_parallelism().ok().map(usize::from);
     threads_of(cores, GPU)
 }
 
-/// Every one of `cores` (1 when unknown) with a `gpu` doing the heavy part; `cpu_threads` of
-/// them (taken as 4 when unknown) without one.
+/// Every one of `cores` (1 when unknown) with a `gpu` doing the heavy part;
+/// [`toolcrab_engine_kit::cpu_threads`] of them (taken as 4 when unknown) without one.
 fn threads_of(cores: Option<usize>, gpu: bool) -> usize {
     if gpu {
         cores.unwrap_or(1)
@@ -119,6 +119,7 @@ impl Whisper {
 }
 
 impl Recognizer for Whisper {
+    /// Decision record: `docs/adr/0106-whisper-encoder-and-previews.md`.
     fn detect(&mut self, audio: &[f32], among: &[LangCode]) -> Result<Detected> {
         let ids = among
             .iter()
@@ -134,7 +135,6 @@ impl Recognizer for Whisper {
                 lang_id(&l).map(|id| (l, id))
             })
             .collect::<Result<Vec<_>>>()?;
-        // The decode's padding, so that both build the same encoder input.
         let audio = padded(audio);
         if self.narrowed {
             self.set_audio_ctx(&audio, 0)?;
@@ -156,9 +156,8 @@ impl Recognizer for Whisper {
         self.full(&padded(audio), &lang, abort, 0)
     }
 
-    /// Encodes only the audio context `audio` needs (`preview_ctx`) instead of the whole 30 s
-    /// window: several times faster, so that it also ends soon after `abort`. Its detection
-    /// runs on that context too, and the decode reuses its encoder pass.
+    /// Encodes only the audio context `audio` needs instead of the whole 30 s window: several times
+    /// faster, so that it also ends soon after `abort`. Its detection runs on that context too.
     fn preview(
         &mut self,
         audio: &[f32],
@@ -214,6 +213,8 @@ impl Whisper {
 
     /// `n_ctx` other than 0 is a preview: no temperature fallback either, so that a draft costs
     /// one decoding pass at most.
+    ///
+    /// Decision record: `docs/adr/0106-whisper-encoder-and-previews.md`.
     fn full(
         &mut self,
         audio: &[f32],
@@ -228,11 +229,8 @@ impl Whisper {
         let mut params = self.params(lang, n_ctx);
         if n_ctx != 0 {
             params.set_temperature_inc(0.0);
-            // A short context makes the decoder loop on a phrase now and then: bounded by the
-            // tokens the audio can hold.
             params.set_single_segment(true);
             params.set_max_tokens(preview_tokens(audio.len()));
-            // Quotes, dashes and brackets are what a draft of noise loops on.
             params.set_suppress_nst(true);
         }
         if let Some(prompt) = &self.prompt {
@@ -312,7 +310,8 @@ fn preview_tokens(samples: usize) -> i32 {
 }
 
 unsafe extern "C" fn aborted(data: *mut c_void) -> bool {
-    // SAFETY: `data` is the `&AtomicBool` set in `decode`, alive for the whole `full` call.
+    // SAFETY: `data` is the `&AtomicBool` that `Whisper::full` sets as this callback's user data;
+    // it borrows it until whisper.cpp, the only caller, has returned.
     unsafe { &*(data as *const AtomicBool) }.load(Ordering::Relaxed)
 }
 
@@ -322,7 +321,7 @@ pub(crate) fn lang_id(lang: &LangCode) -> Result<usize> {
     Ok(usize::try_from(id)?)
 }
 
-/// `audio`, padded with silence to `MIN_DECODE` when shorter.
+/// `audio`, padded with silence to [`MIN_DECODE`] when shorter.
 fn padded(audio: &[f32]) -> Cow<'_, [f32]> {
     if audio.len() >= MIN_DECODE {
         return Cow::Borrowed(audio);
@@ -396,7 +395,6 @@ mod tests {
 
     #[test]
     fn the_shortest_speech_span_is_three_silero_frames() {
-        // whisper.cpp keeps a run of whole 32 ms frames only when it is longer than the minimum.
         const FRAME_MS: i32 = 32;
         let kept = |frames: i32| frames * FRAME_MS > VAD_MIN_SPEECH_MS;
         assert!(!kept(2), "a 2-frame bump of distant mumble");

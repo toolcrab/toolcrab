@@ -8,7 +8,7 @@ pub fn clean(raw: &str) -> String {
     visible(raw).trim_end().to_owned()
 }
 
-/// The answer so far in `raw`, an output that may still grow: as `clean`, but not trimmed at the
+/// The answer so far in `raw`, an output that may still grow: as [`clean`], but not trimmed at the
 /// end. An unterminated thought channel hides the rest.
 fn visible(raw: &str) -> String {
     let end = [TURN_CLOSE, TURN_OPEN]

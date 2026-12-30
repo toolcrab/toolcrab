@@ -145,7 +145,6 @@ pub struct Writes {
 }
 
 impl Writes {
-    /// A board holding `text`.
     pub fn holding(text: &str) -> Self {
         let writes = Self::default();
         *writes.board.0.lock().unwrap() = (0, text.into());
@@ -348,6 +347,7 @@ pub fn install_host(cx: &mut App) {
             cx.refresh_windows();
         },
         dispatch: |_, _| true,
+        ask: |_, _| Ok(Value::Null),
         leaves_panels: |_| false,
         is_running: |_, _| true,
         show_tool: |_, _| {},
@@ -363,7 +363,6 @@ pub fn install_host(cx: &mut App) {
     });
 }
 
-/// The values the test host stored.
 pub fn stored(cx: &App) -> Vec<(String, Value)> {
     cx.global::<Stored>().0.clone()
 }

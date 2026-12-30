@@ -1,6 +1,7 @@
 //! The microphone while the speech model is not there: its button, the line under the field and
 //! the button in that line.
 
+use toolcrab_ui::failure_line::{FAILURE_LINE_HEIGHT, failure_height};
 use toolcrab_ui::phrase::{DownloadFailure, FailureCause, Line, READY_FOR, SetupButton};
 
 use super::*;
@@ -55,7 +56,6 @@ impl Rig {
         self.window.update(|window, _| focus.is_focused(window))
     }
 
-    /// A press of the left mouse button at `at` that is not released.
     fn mouse_down(&mut self, at: Point<Pixels>) {
         self.window.simulate_event(MouseDownEvent {
             position: at,
@@ -100,7 +100,8 @@ impl Rig {
 fn a_click_in_each_state_shows_its_line_and_the_button_does_what_it_says(cx: &mut TestAppContext) {
     let (mut rig, fake) = with_phrases("launcher-ui-model-states", cx);
     let place = rig.window.debug_bounds("launcher-mic");
-    let disk_full = Some("Download failed: the disk is full".to_string());
+    let disk_full =
+        Some("Download failed: the disk is full. Free some space, then try again.".to_string());
     for (offer, mic, has_mark, line, call) in [
         (
             missing(),
@@ -225,7 +226,7 @@ fn a_cancel_and_a_failure_offer_the_download_again(cx: &mut TestAppContext) {
     rig.press_button();
     rig.offers(&fake, downloading(40));
     rig.offers(&fake, failed(FailureCause::Network));
-    let offline = "Download failed: no internet connection, or it broke";
+    let offline = "Download failed: no internet connection, or it broke. Check the connection, then try again.";
     assert_eq!(
         (rig.mic(), rig.phrase_line()),
         (Mic::NeedsSetup, Some(offline.into()))
@@ -238,6 +239,19 @@ fn a_cancel_and_a_failure_offer_the_download_again(cx: &mut TestAppContext) {
         (rig.mic(), rig.phrase_line()),
         (Mic::SettingUp, progress(41))
     );
+}
+
+#[gpui::test]
+fn the_button_of_the_line_takes_the_first_click_of_a_row(cx: &mut TestAppContext) {
+    let (mut rig, fake) = with_phrases("launcher-ui-model-row", cx);
+    rig.offers(&fake, missing());
+    rig.click_mic();
+    let center = rig.button().expect("drawn").center();
+    let (x, y) = (center.x.into(), center.y.into());
+    for (click_count, calls) in [(2, &[][..]), (3, &[]), (1, &["set up"]), (2, &[])] {
+        rig.click_number(click_count, x, y);
+        assert_eq!(fake.calls(), calls, "{click_count}");
+    }
 }
 
 #[gpui::test]
@@ -389,7 +403,7 @@ fn the_line_with_a_button_takes_the_height_its_text_needs(cx: &mut TestAppContex
         rig.click_mic();
         let size = rig.window.read(|cx| rig.view.read(cx).phrase_size);
         let room = logic::phrase_height(size);
-        let text = size.lines as f32 * logic::PHRASE_LINE_HEIGHT;
+        let text = size.text;
         assert_eq!(room, text.max(logic::PHRASE_BUTTON_HEIGHT), "{width}");
         let more = room + tokens::GAP;
         assert_eq!(rig.chip(Filter::All).top(), top + px(more), "{width}");
@@ -400,12 +414,13 @@ fn the_line_with_a_button_takes_the_height_its_text_needs(cx: &mut TestAppContex
         assert_eq!(button.size.height, px(logic::PHRASE_BUTTON_HEIGHT));
         assert!(line.right() <= button.left(), "{width}");
         assert_eq!(button.right(), px(width), "at the edge");
-        heights.push(size.lines);
+        heights.push(size.text);
         rig.offers(&fake, Offer::Ready);
         rig.window.simulate_input("z");
         rig.keys("escape");
     }
-    assert!(heights[0] > 1 && heights[2] == 1, "{heights:?}");
+    let one = logic::PHRASE_LINE_HEIGHT;
+    assert!(heights[0] > one && heights[2] == one, "{heights:?}");
     rig.fit(308.0);
     assert_eq!((rig.chip(Filter::All).top(), rig.section_height()), before);
 }
@@ -462,7 +477,6 @@ fn in_every_language_and_width_the_progress_keeps_one_size_and_no_line_is_cut(
                         text: text(percent),
                         widest: widest.clone(),
                         spoken: None,
-                        detail: None,
                         is_failure: false,
                         button: Some(SetupButton::Cancel),
                     };
@@ -475,7 +489,7 @@ fn in_every_language_and_width_the_progress_keeps_one_size_and_no_line_is_cut(
             let own = sizes(None);
             assert_eq!(steady, [steady[0]; 6], "{code} {width}");
             for size in own {
-                assert!(size.lines <= steady[0].lines, "{code} {width}: cut");
+                assert!(size.text <= steady[0].text, "{code} {width}: cut");
             }
             would_move |= own != steady;
         }
@@ -509,7 +523,7 @@ fn a_download_from_0_to_100_moves_and_holds_no_tile(cx: &mut TestAppContext) {
             let now = (rig.chip(Filter::All), rig.section_height());
             assert_eq!(now, place, "{width}: {percent}");
         }
-        lines.push(rig.window.read(|cx| rig.view.read(cx).phrase_size.lines));
+        lines.push(rig.window.read(|cx| rig.view.read(cx).phrase_size.text));
         rig.offers(&fake, Offer::Ready);
         assert!(rig.holds_tiles(), "{width}: the button went");
         rig.advance(READY_FOR);
@@ -517,7 +531,55 @@ fn a_download_from_0_to_100_moves_and_holds_no_tile(cx: &mut TestAppContext) {
         assert!(rig.holds_tiles(), "{width}: the line went");
         rig.advance(OPEN_GUARD);
     }
-    assert!(lines.contains(&1) && lines.contains(&2), "{lines:?}");
+    let one = logic::PHRASE_LINE_HEIGHT;
+    assert!(
+        lines.contains(&one) && lines.contains(&(2.0 * one)),
+        "{lines:?}"
+    );
+}
+
+#[gpui::test]
+fn a_failure_is_drawn_whole_beside_its_button_or_alone(cx: &mut TestAppContext) {
+    let (mut rig, fake) = with_phrases("launcher-ui-failure-whole", cx);
+    let reason = "Nothing heard. Say the phrase again, a little closer to the microphone.";
+    let mut wraps = Vec::new();
+    for width in [230.0, 308.0, 900.0] {
+        rig.fit(width);
+        for has_button in [true, false] {
+            let (top, height) = (rig.chip(Filter::All).top(), rig.section_height());
+            if has_button {
+                rig.offers(&fake, failed(FailureCause::DiskFull));
+                rig.click_mic();
+            } else {
+                rig.click_mic();
+                rig.hears(&fake, not_heard(reason));
+            }
+            let at = format!("{width}, button: {has_button}");
+            let text = rig.phrase_line().expect(&at);
+            assert_eq!(rig.button().is_some(), has_button, "{at}");
+            let line = rig.window.debug_bounds("launcher-phrase-line").unwrap();
+            let words = rig
+                .window
+                .debug_bounds("launcher-phrase-line-text")
+                .unwrap();
+            let whole =
+                (rig.window).update(|_, cx| failure_height(&text, line.size.width.into(), cx));
+            assert_eq!(line.size.height, px(whole), "{at}");
+            assert_eq!(words.size.height, px(whole), "{at}");
+            let room = match has_button {
+                true => whole.max(logic::PHRASE_BUTTON_HEIGHT),
+                false => whole,
+            };
+            let more = room + tokens::GAP;
+            assert_eq!(rig.chip(Filter::All).top(), top + px(more), "{at}");
+            assert_eq!(rig.section_height(), height + more, "{at}");
+            wraps.push(whole > FAILURE_LINE_HEIGHT);
+            rig.offers(&fake, Offer::Ready);
+            rig.window.simulate_input("z");
+            rig.keys("escape");
+        }
+    }
+    assert!(wraps.contains(&true) && wraps.contains(&false), "{wraps:?}");
 }
 
 #[gpui::test]
@@ -535,7 +597,6 @@ fn a_quick_second_press_on_download_does_not_cancel_it(cx: &mut TestAppContext) 
         assert_eq!(fake.calls(), ["set up"], "{key}");
         rig.advance(OPEN_GUARD - instant);
         rig.offers(&fake, downloading(1));
-        // Pressed in time, though released after it.
         rig.window.simulate_keystrokes(key);
         rig.advance(instant);
         rig.release(key);
@@ -554,7 +615,6 @@ fn a_quick_second_press_on_download_does_not_cancel_it(cx: &mut TestAppContext) 
     rig.click_mic();
     rig.press_button();
     rig.offers(&fake, downloading(0));
-    // Two slow clicks, which the system does not count as a double one.
     rig.press_button();
     assert_eq!(fake.calls(), ["set up"], "the mouse");
     rig.advance(OPEN_GUARD);

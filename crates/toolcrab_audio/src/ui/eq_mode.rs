@@ -16,7 +16,7 @@ pub enum EqMode {
     /// Ten vertical sliders.
     #[default]
     Sliders,
-    /// The graph (`GraphView`).
+    /// The graph ([`super::graph_view::GraphView`]).
     Points,
 }
 
@@ -59,7 +59,7 @@ impl EqMode {
 /// What the mixer remembers of one target's switch until Toolcrab quits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct EqView {
-    /// The mode last used; it decides only where `mode_shown` leaves it open.
+    /// The mode last used; it decides only where [`mode_shown`] leaves it open.
     pub asked: EqMode,
     /// The chip selected when the row last went from the sliders to the points.
     pub sliders: Option<EqChip>,
@@ -132,10 +132,10 @@ pub enum EqStep {
 /// A press of the switch to `to` in a row that shows the other mode.
 ///
 /// To the points: the `kept` ones play, or without any the sliders' curve becomes points. An app
-/// that follows the master and has none goes on following until a point is changed.
-/// Back to the sliders: from points, own or a preset's, to what the sliders showed before (`EqView::sliders`),
-/// or the own custom curve where that is not known, is deleted or would be points again (`master`
-/// is the choice "Default" plays now). Nothing is converted.
+/// that follows the master and has none goes on following until a point is changed. Back to the
+/// sliders: from points, own or a preset's, to what the sliders showed before
+/// ([`EqView::sliders`]), or the own custom curve where that is not known, is deleted or would be
+/// points again (`master` is the choice "Default" plays now). Nothing is converted.
 pub fn switch_step(
     to: EqMode,
     shown: &EqShown,
@@ -158,7 +158,7 @@ pub fn switch_step(
 }
 
 /// A press of `chip` in a row whose user `asked` for that mode: "Custom" is the own points or the
-/// own sliders (`own_mode`).
+/// own sliders.
 pub fn chip_step(chip: EqChip, asked: EqMode, shown: &EqShown, kept: EqPoints) -> EqStep {
     match (chip, own_mode(shown, asked)) {
         (EqChip::Choice(EqChoice::Custom), EqMode::Points)
@@ -194,7 +194,7 @@ pub fn graph_points(shown: &EqShown) -> EqPoints {
 pub const ECHO_HOLD: Duration = Duration::from_millis(500);
 
 /// Whether the graph takes over `state`, just read from the service. `sent` is what the graph
-/// itself set last and how long ago: until `ECHO_HOLD` is over, anything else is a state from
+/// itself set last and how long ago: until [`ECHO_HOLD`] is over, anything else is a state from
 /// before it, which would move a point back under the hand. A tap that `failed` put the earlier
 /// equalizer back, so that one shows at once.
 pub fn takes_over(state: EqPoints, sent: Option<(EqPoints, Duration)>, failed: bool) -> bool {
@@ -412,7 +412,6 @@ mod tests {
         let (before, last) = (states[0], states[3]);
         let ms = Duration::from_millis;
         assert!(takes_over(before, None, false), "nothing was set here");
-        // The service's states in any order, also the newest first.
         for order in [[0, 1, 2, 3], [3, 0, 2, 1], [2, 3, 1, 0]] {
             for (step, index) in order.into_iter().enumerate() {
                 let ago = ms(step as u64 * 100);
@@ -469,7 +468,6 @@ mod tests {
                 );
             }
         }
-        // Own points that play are the graph's, whatever was asked for.
         let playing = own(EqSetting::default().with_points(two_points()));
         let step = chip_step(custom, EqMode::Sliders, &playing, two_points());
         assert_eq!(step, EqStep::Stay);
@@ -487,7 +485,6 @@ mod tests {
         };
         let with_points = own(EqSetting::default().with_points(two_points()));
         for (chip, shown, before, wanted) in [
-            // From the sliders to a preset of points, and on to another chip.
             (
                 desk,
                 own(plays(ROCK)),
@@ -512,7 +509,6 @@ mod tests {
                 view(Sliders, Some(rock)),
                 view(Sliders, Some(rock)),
             ),
-            // No graph is needed: nothing to come back from.
             (
                 night,
                 own(plays(ROCK)),
@@ -525,7 +521,6 @@ mod tests {
                 view(Sliders, None),
                 view(Sliders, None),
             ),
-            // From the graph, own points asked for it.
             (night, with_points, view(Sliders, None), view(Points, None)),
             (
                 desk,

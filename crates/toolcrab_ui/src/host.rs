@@ -1,5 +1,5 @@
-//! What the app gives the feature crates' UI: its settings, the command dispatch, its windows.
-//! The app installs one `Host` before any feature UI runs; the free functions here read it.
+//! What the app gives the feature crates' UI: its settings, the command dispatch, its windows. The
+//! app installs one [`Host`] before any feature UI runs; the free functions here read it.
 
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -7,7 +7,7 @@ use std::rc::Rc;
 use gpui::{App, Global};
 use serde::de::DeserializeOwned;
 use serde_json::Value;
-use toolcrab_core::{Command, Settings};
+use toolcrab_core::{Command, CommandError, Settings};
 
 use crate::Presentation;
 
@@ -27,6 +27,8 @@ pub struct Host {
     pub store: fn(&str, Value, &mut App),
     /// Runs a command through the feature registry; false (logged) when it fails.
     pub dispatch: fn(Command, &mut App) -> bool,
+    /// As `dispatch`, with the command's answer or its refusal.
+    pub ask: fn(Command, &mut App) -> Result<Value, CommandError>,
     /// Whether command `name`, sent from a panel (the popover, the island, the launcher window),
     /// closes the panels: the user's attention moves elsewhere (the app's one list).
     pub leaves_panels: fn(&str) -> bool,
@@ -40,8 +42,7 @@ pub struct Host {
     /// Whether the main window is the active window; false when it is not open. Asks nothing
     /// of the window, so it can be read from any poll.
     pub main_window_active: fn(&App) -> bool,
-    /// Closes the popover and the launcher window and collapses the island (before the screen is
-    /// sampled).
+    /// Closes the popover and the launcher window and collapses the island.
     pub close_panels: fn(&mut App),
     /// Where the config file is; `None` when unknown.
     pub config_path: fn(&App) -> Option<PathBuf>,
@@ -77,7 +78,7 @@ pub fn config_unread(cx: &App) -> bool {
 }
 
 /// Section `[id]` as `T`; a key that does not fit takes its default alone
-/// (`Settings::section_by_key`), logged once until the problem changes.
+/// ([`Settings::section_by_key`]), logged once until the problem changes.
 pub fn section<T: DeserializeOwned + Default>(cx: &App, id: &str) -> T {
     let (value, problems) = read_section(settings(cx), id);
     (host(cx).log_problems)(cx, id, problems);
@@ -124,14 +125,19 @@ pub fn dispatch(command: Command, cx: &mut App) -> bool {
     (host(cx).dispatch)(command, cx)
 }
 
-/// Runs `command` sent from a section shown in `from`: from a panel, not the main window, a
-/// command of `Host::leaves_panels` that succeeds closes them. True on success.
+/// As [`dispatch`], with the command's answer or its refusal.
+pub fn ask(command: Command, cx: &mut App) -> Result<Value, CommandError> {
+    (host(cx).ask)(command, cx)
+}
+
+/// Runs `command` sent from a section shown in `from`: from a panel, not the main window, a command
+/// of [`Host::leaves_panels`] that succeeds closes them. True on success.
 pub fn dispatch_from(from: Presentation, command: Command, cx: &mut App) -> bool {
     let name = command.name.clone();
     run_from(from, &name, |cx| dispatch(command, cx), cx)
 }
 
-/// `dispatch_from` for a feature that does what command `name` does in its own way: `run` tells
+/// [`dispatch_from`] for a feature that does what command `name` does in its own way: `run` tells
 /// whether it succeeded.
 pub fn run_from(
     from: Presentation,
@@ -150,7 +156,7 @@ pub fn run_from(
 /// Where a quick item's commands come from: it sits in the popover or the island.
 pub const QUICK_STRIP: Presentation = Presentation::Popover;
 
-/// `dispatch_from` for a quick item.
+/// [`dispatch_from`] for a quick item.
 pub fn dispatch_from_quick(command: Command, cx: &mut App) -> bool {
     dispatch_from(QUICK_STRIP, command, cx)
 }
@@ -158,12 +164,12 @@ pub fn dispatch_from_quick(command: Command, cx: &mut App) -> bool {
 /// Runs a command in the app; true when it succeeded (the app reports errors itself).
 pub type Dispatch = Rc<dyn Fn(Command, &mut App) -> bool>;
 
-/// `dispatch_from(from, …)` as a value, for a section's views.
+/// [`dispatch_from`] as a value, for a section's views.
 pub fn dispatcher(from: Presentation) -> Dispatch {
     Rc::new(move |command, cx| dispatch_from(from, command, cx))
 }
 
-/// Whether command `name` sent from `from` closes the panels (`Host::leaves_panels`).
+/// Whether command `name` sent from `from` closes the panels ([`Host::leaves_panels`]).
 pub fn leaves_panel(from: Presentation, name: &str, cx: &App) -> bool {
     leaves(from, name, host(cx).leaves_panels)
 }

@@ -1,4 +1,4 @@
-//! The HTTP side: the `Http` trait the downloads and the text requests go through, and its ureq
+//! The HTTP side: the [`Http`] trait the downloads and the text requests go through, and its ureq
 //! implementation.
 
 use std::io::Read;
@@ -8,11 +8,11 @@ use std::time::Duration;
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 /// Longest wait for the next bytes of a response. There is no overall deadline.
 pub const READ_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
-/// The longest body `get_text` accepts; a longer one is an error.
+/// The longest body [`Http::get_text`] accepts; a longer one is an error.
 pub const MAX_TEXT_BYTES: u64 = 1 << 20;
 /// Sent with every request, the downloads included.
 pub const USER_AGENT: &str = concat!("Toolcrab/", env!("CARGO_PKG_VERSION"));
-/// The `Accept` of `get_text`.
+/// The `Accept` of [`Http::get_text`].
 pub const TEXT_ACCEPT: &str = "application/vnd.github+json";
 
 /// An HTTP GET that follows redirects.
@@ -21,8 +21,8 @@ pub trait Http {
     /// `Err` is a transport failure; every HTTP status is an `Ok`.
     fn get(&self, url: &str, from: Option<u64>) -> Result<Response, String>;
 
-    /// GETs `url` as text with `Accept: TEXT_ACCEPT`; with `etag`, sends `If-None-Match`.
-    /// `Err` is a transport failure, a body over `MAX_TEXT_BYTES` or a body that is not UTF-8;
+    /// GETs `url` as text with [`TEXT_ACCEPT`] as the `Accept`; with `etag`, sends `If-None-Match`.
+    /// `Err` is a transport failure, a body over [`MAX_TEXT_BYTES`] or a body that is not UTF-8;
     /// every HTTP status, 304 included, is an `Ok`.
     fn get_text(&self, url: &str, etag: Option<&str>) -> Result<TextResponse, String>;
 }
@@ -37,7 +37,7 @@ pub struct Response {
     pub body: Box<dyn Read>,
 }
 
-/// The answer to `get_text`.
+/// The answer to [`Http::get_text`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TextResponse {
     pub status: u16,
@@ -49,7 +49,7 @@ pub struct TextResponse {
     pub body: String,
 }
 
-/// `Http` over ureq with rustls. Follows up to 10 redirects; no cookies.
+/// [`Http`] over ureq with rustls. Follows up to 10 redirects; no cookies.
 pub struct UreqHttp {
     agent: ureq::Agent,
 }

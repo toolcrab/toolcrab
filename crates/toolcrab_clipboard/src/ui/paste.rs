@@ -1,5 +1,5 @@
 //! What the history's controls say about choosing an entry: the row's tooltip and the "without
-//! formatting" button. Whether and when choosing pastes is `toolcrab_ui::paste`.
+//! formatting" button. Whether and when choosing pastes is [`toolcrab_ui::paste`].
 
 use toolcrab_ui::t;
 

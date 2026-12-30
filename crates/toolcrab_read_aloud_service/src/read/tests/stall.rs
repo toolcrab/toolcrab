@@ -40,7 +40,6 @@ fn a_stall_after_a_heard_unit_prepares_again_until_the_next_unit_sounds() {
     let status = rig.model.status();
     assert!(status.reading && !status.paused);
     assert_eq!(rig.outcome(id), Outcome::Speaking { cut: false });
-    // Unit 1 voiced: it sounds and is heard.
     *lock(&rig.sounds.budget) = Some(0);
     rig.gates.chunk.set(Some(CHUNKS));
     until("unit 1 heard", || {

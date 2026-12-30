@@ -34,7 +34,7 @@ const LOOK_AROUND: Duration = Duration::from_millis(50);
 /// How a walk ended.
 #[derive(Debug)]
 pub enum Outcome {
-    /// The folder was read, up to the room limit if `files.is_cut()`.
+    /// The folder was read, up to the room limit if [`RootFiles::is_cut`].
     Done {
         files: RootFiles,
         /// How many folders and items in it could not be read and are left out or empty.
@@ -53,8 +53,8 @@ pub enum Outcome {
         took: Duration,
     },
     Cancelled,
-    /// The chosen folder itself could not be read, or does not answer: an older part of it stays
-    /// good.
+    /// The chosen folder itself could not be read, or does not answer, or nothing was found and
+    /// something below it could not be read: an older part of it stays good.
     Failed(FolderState),
 }
 
@@ -155,10 +155,10 @@ enum Message {
 }
 
 impl Walk {
-    /// Starts to read `root` and takes at most `room` entries, from `FileIndex::room_for`. Call
-    /// [`Walk::wait`] soon: the walk pauses when a few thousand entries wait. `guarded` are the
-    /// folders for which the system asks the user, wherever they are. An error means that the
-    /// system gave no thread.
+    /// Starts to read `root` and takes at most `room` entries, from
+    /// [`crate::service::files::FileIndex::room_for`]. Call [`Walk::wait`] soon: the walk pauses
+    /// when a few thousand entries wait. `guarded` are the folders for which the system asks the
+    /// user, wherever they are. An error means that the system gave no thread.
     pub fn start(
         root: &Root,
         room: usize,
@@ -255,6 +255,8 @@ impl Walk {
 
     /// [`Walk::wait`] that calls `tick` on this thread again and again, at least every 50 ms or
     /// so. It must return soon.
+    ///
+    /// Decision record: `docs/adr/0050-launcher-walk-failures.md`.
     pub fn wait_with(
         self,
         first_sign: Option<Duration>,
@@ -279,7 +281,6 @@ impl Walk {
                     root_error,
                     first_error,
                 }) => {
-                    // A folder of which only the names can be listed must not look like an empty one.
                     let error = root_error.or(first_error.filter(|_| builder.is_empty()));
                     if let Some(state) = error {
                         return Outcome::Failed(state);
@@ -364,12 +365,14 @@ struct Finder {
 impl Finder {
     /// Takes an item from the listing of its folder. True for a folder to enter. An item at one of
     /// `mounts` is left out without a look at it.
+    ///
+    /// Decision record: `docs/adr/0039-launcher-disk-looks.md`.
+    /// Decision record: `docs/adr/0047-launcher-macos-folder-question.md`.
     fn item(&self, item: &DirEntry, skip: &SkipRules, stat: Stat, mounts: &[PathBuf]) -> bool {
         if self.shared.is_stopped() {
             return false;
         }
         self.shared.sign_of_life();
-        // Before `metadata`, which a disk that does not answer would block for ever.
         if mounts.iter().any(|mount| mount == item.path()) {
             return false;
         }
@@ -385,8 +388,6 @@ impl Finder {
             self.found(Found::new(item.path().to_path_buf(), &metadata, rule));
         }
         let enters = rule.is_none() && metadata.is_dir();
-        // Here and not at the listing by the crate: between the two the folder waits in a queue,
-        // for as long as other folders are read.
         if enters && self.is_guarded(item.path()) {
             self.before_listing(item.path());
         }
@@ -418,12 +419,12 @@ impl Finder {
     }
 
     fn send(&self, message: Message) {
-        // Nobody receives any more: the walk was dropped, or `wait` has returned.
         if self.sender.send(message).is_err() {
             self.shared.stop();
         }
     }
 
+    /// Decision record: `docs/adr/0050-launcher-walk-failures.md`.
     fn failed(&self, error: ignore::Error, stat: Stat) {
         let path = path_of(&error);
         let is_root = path == Some(&self.root);
@@ -441,7 +442,6 @@ impl Finder {
         {
             is_refused.store(true, Ordering::Relaxed);
         }
-        // First, because Windows has codes for a lost share that are `NotFound` too.
         if roots::is_connection_lost(&error) {
             self.shared.lost.fetch_add(1, Ordering::Relaxed);
         } else if error.kind() != io::ErrorKind::NotFound {
@@ -479,9 +479,12 @@ fn path_of(error: &ignore::Error) -> Option<&Path> {
 
 /// Walks through the root of `finder` until everything is read or the walk is stopped.
 ///
-/// What protects from a download is the cloud flag, looked at here for the root and in the filter
-/// for each folder below, before it is read. The policy of [`forbid_downloads`] is only a second guard: a thread of the crate can set
-/// it no earlier than after its first listing.
+/// What protects from a download is the cloud flag, looked at for each folder before it is read.
+/// The policy of [`forbid_downloads`] is only a second guard: a thread of the crate can set it no
+/// earlier than after its first listing.
+///
+/// Decision record: `docs/adr/0048-launcher-no-paths-in-log.md`.
+/// Decision record: `docs/adr/0050-launcher-walk-failures.md`.
 fn read_folders(finder: &Arc<Finder>, skip: SkipRules, stat: Stat, guarded: &[PathBuf]) {
     let device = match (stat.root)(&finder.root) {
         Ok(root) if root.cloud_only => return finder.root_failed(FolderState::NotDownloaded),
@@ -502,17 +505,14 @@ fn read_folders(finder: &Arc<Finder>, skip: SkipRules, stat: Stat, guarded: &[Pa
     };
     finder.before_listing(&finder.root);
     WalkBuilder::new(&finder.root)
-        // Hidden items are left to `SkipRules`: the crate would log their paths.
         .standard_filters(false)
         .follow_links(false)
         .threads(THREADS)
-        // Unused, but without it the crate looks up and logs the current folder.
         .current_dir(&finder.root)
         .filter_entry(filter)
         .build_parallel()
         .run(|| {
             let mut is_first = true;
-            // Called for each folder after its listing, and for errors; files end in the filter.
             Box::new(move |folder| {
                 if std::mem::take(&mut is_first) {
                     forbid_downloads();
@@ -531,11 +531,9 @@ fn read_folders(finder: &Arc<Finder>, skip: SkipRules, stat: Stat, guarded: &[Pa
     if finder.shared.is_stopped() {
         return;
     }
-    // After an unmount every item below is just not found, and the empty mount point is left.
     if (stat.root)(&finder.root).is_ok_and(|root| root.device != device) {
         finder.root_failed(FolderState::NotConnected);
     }
-    // The crate gives no error for a root that went away after its listing or is a file.
     if let Err(error) = std::fs::read_dir(&finder.root).and_then(|mut list| list.next().transpose())
     {
         finder.root_failed(FolderState::of_error(&error));
@@ -706,7 +704,6 @@ mod tests {
     fn a_refused_guarded_folder_is_told_and_the_others_are_read() {
         let dir = tree("walk-guarded", &["Desktop/", "other/a.txt"]);
         let desktop = dir.join("Desktop");
-        // As the system names it, and through a link or in another spelling.
         for guarded in [&desktop, &std::fs::canonicalize(&desktop).unwrap()] {
             let run = || walk_refused(&dir, vec![guarded.clone()], vec![desktop.clone()]);
             assert_eq!(refused(run()), std::slice::from_ref(&desktop));
@@ -744,7 +741,6 @@ mod tests {
 
         let dir = tree("walk-guarded-real", &["Desktop/x", "other/a.txt"]);
         let desktop = dir.join("Desktop");
-        // A test cannot make a folder that the privacy settings refuse.
         let stat = Stat {
             is_refused: |error| error.kind() == io::ErrorKind::PermissionDenied,
             ..Stat::REAL
@@ -839,7 +835,6 @@ mod tests {
     fn a_refused_folder_is_never_listed() {
         use toolcrab_core::testing::set_mode;
 
-        // No folder of a test can be cloud-only or carry the mark on every system.
         let stat = Stat {
             item: |path, metadata| Facts {
                 cloud_only: path.ends_with("cloud"),
@@ -877,7 +872,6 @@ mod tests {
             set_mode(&dir.join("plain"), 0o755);
 
             assert_eq!(done(without_plain).1, 0, "{os:?}");
-            // Listing a folder without rights does show.
             let (files, unreadable) = done(with_plain);
             assert_eq!(unreadable, 1, "{os:?}");
             assert_eq!(below(&files), [entries, &["plain"]].concat(), "{os:?}");
@@ -891,7 +885,6 @@ mod tests {
 
         let dir = tree("walk-no-rights", &["root/a.txt"]);
         let root = dir.join("root");
-        // Without the right to list, and with only that one.
         for mode in [0o000, 0o444] {
             set_mode(&root, mode);
             let outcome = walk(&root, 100);
@@ -951,8 +944,6 @@ mod tests {
             state(run(0, "/r/a", PermissionDenied)),
             FolderState::NoRights
         );
-        // Deleted between the listing and the look at it. That the whole disk went away shows in
-        // its number.
         assert_eq!(done(run(0, "/r/a", NotFound)).1, 0);
     }
 
@@ -1150,7 +1141,6 @@ mod tests {
     fn a_tree_larger_than_the_channel_is_read_cancelled_and_dropped() {
         const FOLDERS: usize = 8;
         const FILES: usize = 1800;
-        // What can be on the way when nobody receives.
         const { assert!(FOLDERS * FILES > (WAITING_BATCHES + THREADS + 1) * BATCH) };
         let dir = TempDir::new("walk-large");
         for folder in 0..FOLDERS {
@@ -1224,7 +1214,6 @@ mod tests {
                 finder.shared.sign_of_life();
                 std::thread::sleep(Duration::from_millis(20));
             }
-            // An end of its own, so that a walk that is never given up fails the test.
             let _ = closed.recv_timeout(Duration::from_secs(60));
         });
         (walk.unwrap(), gate)
@@ -1279,7 +1268,6 @@ mod tests {
     fn a_walk_that_breaks_off_is_no_result() {
         let walk = Walk::start_with("/r".into(), 100, |finder| {
             finder.found(found("/r/a".into()));
-            // A panic without its message in the test output.
             std::panic::resume_unwind(Box::new(()));
         });
         let outcome = walk.unwrap().wait(Some(LONG), LONG);

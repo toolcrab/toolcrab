@@ -11,7 +11,7 @@ use super::claude::{Limit, Live, Session};
 use crate::agents::status_bridge::{Bridge, Found};
 use crate::settings_window::agent_rows::Action;
 
-/// From this percent a bar is a warning, and from `DANGER_FROM` a danger.
+/// From this percent a bar is a warning, and from [`DANGER_FROM`] a danger.
 pub(crate) const WARNING_FROM: u8 = 75;
 pub(crate) const DANGER_FROM: u8 = 90;
 
@@ -59,8 +59,8 @@ pub(crate) enum Show {
     /// what will change while `preview` is open.
     Offer {
         update: bool,
-        /// Claude Code's row Update also updates the bridge (`row_updates_bridge`): no button
-        /// of its own, the sentence and "Show what will change" stay.
+        /// Claude Code's row Update also updates the bridge ([`row_updates_bridge`]): no button of
+        /// its own, the sentence and "Show what will change" stay.
         by_row: bool,
         /// The user's own status line stays and is shown.
         keeps_own: bool,
@@ -147,9 +147,9 @@ pub(crate) fn auto_install(
         && matches!(found, Some(Ok(found)) if found.bridge == Bridge::Off)
 }
 
-/// Whether Claude Code's row, offering `row`, updates a `stale` bridge with it: Update on the
-/// row, `with_connect` (the press then also installs the bridge), and the row's last operation
-/// not `row_failed` (a failed Update leaves the bridge as it was).
+/// Whether Claude Code's row, offering `row`, updates a `stale` bridge with it: Update on the row,
+/// `with_connect` (the press then also installs the bridge), and the row's last operation not
+/// `row_failed` (a failed Update leaves the bridge as it was).
 pub(crate) fn row_updates_bridge(
     row: Option<Action>,
     stale: bool,
@@ -168,7 +168,7 @@ pub(crate) enum AfterRun {
     Recheck,
 }
 
-/// `action` on Claude Code ended (`ok`: it worked); `with_connect` as for `with_connect`.
+/// `action` on Claude Code ended (`ok`: it worked); `with_connect` as [`with_connect()`] tells.
 pub(crate) fn after_run(action: Action, ok: bool, with_connect: bool) -> AfterRun {
     match action {
         Action::Connect if ok && with_connect => AfterRun::Install,
@@ -266,8 +266,8 @@ fn session_line(session: &Session) -> String {
 }
 
 impl Usage {
-    /// The block with `by_row` set for Claude Code's `row` button (`row_failed`: its last
-    /// operation failed).
+    /// The block with [`Show::Offer::by_row`] set for Claude Code's `row` button (`row_failed`: its
+    /// last operation failed).
     pub(crate) fn with_row(
         mut self,
         row: Option<Action>,

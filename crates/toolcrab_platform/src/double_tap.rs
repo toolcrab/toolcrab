@@ -1,5 +1,5 @@
-//! A double tap of one modifier key (`Key::Twice`), told from the key's presses and releases
-//! alone: the OS feeds only report what happened, this decides.
+//! A double tap of one modifier key ([`crate::Key::Twice`]), told from the key's presses and
+//! releases alone: the OS feeds only report what happened, this decides.
 
 use std::time::Duration;
 

@@ -3,9 +3,10 @@
 //! `AXSelectedText` and its text markers walked paragraph by paragraph) passes both to
 //! [`split_repair`], which keeps the plain text but for the block breaks it lost, the hyphens the
 //! browser only drew, the characters the browser cut off its end ([`end_of`]) and those it put in
-//! front of its start ([`start_of`]), and tells where each block ends in it. Both ends are told by the page text of the leaf they lie in,
-//! which the OS layer passes only once it proved the browser counts its offsets in that text; a
-//! selection with both ends in one leaf is that leaf's page text between them ([`within_leaf`]).
+//! front of its start ([`start_of`]), and tells where each block ends in it. Both ends are told by
+//! the page text of the leaf they lie in, which the OS layer passes only once it proved the browser
+//! counts its offsets in that text; a selection with both ends in one leaf is that leaf's page text
+//! between them ([`within_leaf`]).
 
 const LINE_BREAKS: [char; 4] = ['\n', '\r', '\u{2028}', '\u{2029}'];
 
@@ -16,7 +17,7 @@ const INVISIBLE: [char; 7] = [
 ];
 
 /// The hyphen Chrome puts into its accessibility text where `hyphens: auto` splits a word at a
-/// line end. A page can type it too: only [`end_of`] and [`start_of`] tell the two apart.
+/// line end. A page can type it too: only the page text tells the two apart.
 const DRAWN_HYPHEN: char = '\u{2010}';
 
 fn solid(c: char) -> bool {
@@ -39,8 +40,7 @@ fn drawn_or_cut(text: &[char], i: usize) -> bool {
     drawn(text, i) || (text[i] == DRAWN_HYPHEN && cut)
 }
 
-/// How many solid characters `text` has, not counting [`drawn`] hyphens: an OS layer reads blocks
-/// until they hold as many as the plain text.
+/// How many solid characters `text` has, not counting [`drawn`] hyphens.
 pub(crate) fn solid_len(text: &str) -> usize {
     solid_count(&text.chars().collect::<Vec<char>>())
 }
@@ -140,6 +140,8 @@ pub(crate) struct End {
 /// `start` is how many UTF-16 units of `page` lie in front of the selection: its start when it
 /// may start in this leaf, else 0: a cut that would reach in front of it is left empty. `None`
 /// when the texts do not agree, so that nothing is put back on a guess.
+///
+/// Decision record: `docs/adr/0020-web-selection-text.md`.
 pub(crate) fn end_of(
     plain: &str,
     rendered: &str,
@@ -158,7 +160,6 @@ pub(crate) fn end_of(
         |at, c| at.drawn_units + c.len_utf16() <= offset,
         |c, drawn| head.push((c, drawn)),
     )?;
-    // Short of the offset with drawn text left: the next character holds the offset inside it.
     let split = at.drawn_units < offset;
     if split {
         rendered.get(at.drawn)?;
@@ -183,7 +184,6 @@ pub(crate) fn end_of(
     if !ends(&head) {
         return None;
     }
-    // A browser that draws hyphens but cuts nothing fits too when the text repeats: no proof, no restore.
     if !split
         && !cut.is_empty()
         && uncut(&rendered, &page, head.clone(), at, offset).is_some_and(|whole| ends(&whole))
@@ -252,7 +252,6 @@ pub(crate) fn start_of(plain: &str, rendered: &str, page: &str, offset: usize) -
     }
     let true_start = if at.page_units == offset {
         let mut drawn_start = at.drawn;
-        // A hyphen drawn where the selection starts ends the line before it.
         while drawn_start < rendered.len()
             && page.get(at.page) != Some(&rendered[drawn_start])
             && drawn_or_cut(&rendered, drawn_start)
@@ -287,14 +286,12 @@ pub(crate) fn start_of(plain: &str, rendered: &str, page: &str, offset: usize) -
     let mut used = skip;
     if !early.is_empty() && !fits(&plain, skip, rest) {
         let (reached, held) = matched(&plain, skip, &early);
-        // A start at the leaf's end goes on in a leaf whose text is not known here.
         let goes_on = rest.is_empty() || fits(&plain, reached, rest);
         if reached < plain.len() && (held < early.len() || !goes_on) {
             return String::new();
         }
         used = reached;
     }
-    // A hyphen drawn right before the true start lies in front of it too.
     while used < plain.len() && rest.first() != Some(&plain[used]) && drawn_or_cut(&plain, used) {
         used += 1;
     }
@@ -307,7 +304,6 @@ pub(crate) fn start_of(plain: &str, rendered: &str, page: &str, offset: usize) -
 fn matched(plain: &[char], from: usize, text: &[char]) -> (usize, usize) {
     let (mut i, mut j) = (from, 0);
     while i < plain.len() && j < text.len() {
-        // The browser's end may cut the last character of `plain` through.
         let split = i + 1 == plain.len()
             && plain[i] == char::REPLACEMENT_CHARACTER
             && text[j].len_utf16() > 1;
@@ -346,7 +342,7 @@ pub(crate) enum Reach {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Kept {
     /// It holds no solid character once what the browser put in front of it is dropped, so no
-    /// block can be told in it; from the test-only [`repair`], also: the blocks change nothing.
+    /// block can be told in it.
     Unchanged,
     /// It is not, solid character by solid character, the start of the blocks laid end to end.
     Mismatch,
@@ -398,7 +394,6 @@ pub(crate) fn split_repair(
         return Err(Kept::Unchanged);
     }
     let mut whole: Vec<char> = Vec::new();
-    // Where each block starts in `whole`.
     let mut starts = Vec::with_capacity(blocks.len());
     for (n, block) in blocks.iter().enumerate() {
         let block: Vec<char> = block.chars().collect();
@@ -424,7 +419,6 @@ pub(crate) fn split_repair(
         plain.pop();
         changed = true;
     }
-    // `End::drawn` lines up with the end of the plain text, however much its start lost.
     let exact_from = plain
         .len()
         .saturating_sub(end.map_or(0, |end| end.drawn.len()));
@@ -1335,7 +1329,6 @@ mod tests {
 
     #[test]
     fn chrome_starts_a_selection_early_by_each_hyphen_it_drew_before_it() {
-        // (plain, its start and end offsets, the first block, what went in front, read), verbatim.
         let cases = [
             (
                 "плана участка, а не с покупки семя",
@@ -1390,7 +1383,6 @@ mod tests {
 
     #[test]
     fn nothing_is_dropped_from_a_start_the_browser_did_not_move() {
-        // The true start of each selection above, as a browser that counts right gives it.
         for (plain, start) in [
             ("лана участка, а не с покупки семян", 37),
             ("еплицы, компостные ящи‐ки и капельный полив", 90),
@@ -1403,15 +1395,12 @@ mod tests {
                 "{plain:?}"
             );
         }
-        // Only the hyphen drawn at the line end before the start goes.
         assert_eq!(
             start_of("‐ки и капельный полив", A_RENDERED, a_page(), 112),
             "‐"
         );
-        // Text that repeats as often as the early part is long fits both starts: no proof, no drop.
         assert_eq!(early("абабаб", "аб‐аб‐абабаб", 6), "");
         assert_eq!(early("абаб", "аб‐аб‐абабаб", 6), "");
-        // Repeating with another period still tells the two apart.
         assert_eq!(early("бабаб", "аб‐абабаб", 4), "б");
         assert_eq!(early("абаб", "аб‐абабаб", 4), "");
     }
@@ -1419,23 +1408,17 @@ mod tests {
     #[test]
     fn the_early_part_is_counted_in_utf16_units_and_only_where_it_is_proven() {
         let cases = [
-            // At the leaf's start, and with no drawn hyphen before the start.
             ("Расскажем", A_RENDERED, 0, ""),
             ("Расскажем", "Расскажем", 0, ""),
             ("жем", "Расскажем", 6, ""),
-            // One drawn hyphen right before the start: only it went in front.
             ("‐ла", "за уг‐ла", 5, "‐"),
-            // Chrome's start cuts through a character drawn as two units.
             ("\u{FFFD}де", "аб‐вг😀де", 6, "\u{FFFD}"),
-            // A character of two units goes in front whole.
             ("😀еж", "аб‐вг‐д😀еж", 7, "😀"),
             ("😀😀еж", "аб‐вг‐д😀😀еж", 7, "😀"),
             ("😀еж", "аб‐вг‐д😀😀еж", 7, ""),
-            // A plain text that holds nothing past the early part is all early.
             ("п", A_RENDERED, 37, "п"),
             ("щи", A_RENDERED, 112, "щи"),
             ("", A_RENDERED, 37, ""),
-            // A plain text that goes on unlike the leaf.
             ("плана участие", A_RENDERED, 37, ""),
             ("Xлана", A_RENDERED, 37, ""),
         ];
@@ -1446,16 +1429,12 @@ mod tests {
                 "{plain:?} in {rendered:?}"
             );
         }
-        // A hyphen the page typed moves nothing; a drawn one after it still does.
         let typed = "из‐за угла";
         assert_eq!(start_of("за угла", typed, typed, 3), "");
         assert_eq!(start_of("ла", typed, typed, 8), "");
         assert_eq!(start_of("‐ла", "из‐за уг‐ла", typed, 8), "‐");
-        // The page's character holds the offset inside it.
         assert_eq!(start_of("б", "а😀б", "а😀б", 2), "");
-        // The start lies past the drawn text the browser reports.
         assert_eq!(start_of("ла", "из‐за у", "из‐за угла", 8), "");
-        // The drawn text is of another page text.
         assert_eq!(start_of("ла", "ко‐за уг‐ла", "из‐за угла", 8), "");
     }
 
@@ -1465,7 +1444,6 @@ mod tests {
             let blocks: Vec<String> = blocks.iter().map(|&b| b.to_owned()).collect();
             repair(plain, early, &blocks, &Reach::Part)
         };
-        // A walk cut short: the blocks it read, then the rest as it is.
         assert_eq!(part(" теплицы, ко", " т", &[]).as_deref(), Ok("еплицы, ко"));
         assert_eq!(
             part("щи‐ки иЗаголовок", "щи‐", &["щи‐ки и"]).as_deref(),
@@ -1475,17 +1453,12 @@ mod tests {
             part("щи‐ки иЗаголовокТекст", "щи‐", &["щи‐ки и", "Заголовок"]).as_deref(),
             Ok("ки и\nЗаголовок\nТекст")
         );
-        // A first block that starts where it should still lines up.
         assert_eq!(
             part("щи‐ки иЗаголовок", "щи‐", &["ки и", "Заголовок"]).as_deref(),
             Ok("ки и\nЗаголовок")
         );
-        // An early part that the plain text does not start with is no early part.
         assert_eq!(part("ки и", "щи‐", &["ки и"]), Err(Kept::Unchanged));
-        // Nothing but the early part and whitespace.
         assert_eq!(part(" т ", " т", &[" т "]), Err(Kept::Unchanged));
-        // Which hyphens were drawn is counted from the end of what is left: the drawn one goes, the
-        // typed one stays and the cut is put back.
         let page = "котик угла из‐за";
         let rendered = "ко‐тик уг‐ла из‐";
         let plain = "‐тик уг‐ла из‐";
@@ -1599,6 +1572,7 @@ mod tests {
         assert_eq!(leaks, []);
     }
 
+    /// Decision record: `docs/adr/0020-web-selection-text.md`.
     #[test]
     fn a_selection_in_one_leaf_read_as_two_leaves_reads_nothing_new_in_front_of_it() {
         let (pairs, leaks) = every_selection(|plain, leaf, start, end| {
@@ -1610,9 +1584,7 @@ mod tests {
         });
         assert!(pairs > 10_000, "{pairs}");
         let left = [
-            // A character cut through at both ends: the half of the selected one is read as U+FFFD.
             ("😀", "\u{FFFD}\u{FFFD}", "\u{FFFD}"),
-            // The same, with a part kept as the browser gave it.
             (
                 "😀 and splitting at 𝒜 ",
                 "\u{FFFD}😀 and split‐ting at \u{FFFD}",
@@ -1623,7 +1595,6 @@ mod tests {
                 "\u{FFFD} and split‐ting at \u{FFFD}",
                 " and split‐ting at \u{FFFD}",
             ),
-            // Repeating text: the plain text starts as both the early and the true start do.
             ("ti", "t‐", "tti"),
         ];
         let left: Vec<(String, String, String)> = left
@@ -1696,8 +1667,6 @@ mod tests {
                         let read = repair(&plain, &early, &blocks, &reach)
                             .unwrap_or_else(|_| unrepaired(&plain, &early).to_owned());
                         if n == 1 {
-                            // Only a typed hyphen between letters goes, as [`repair`] drops it
-                            // outside the end leaf.
                             let bare = |text: &str| text.replace(['\n', DRAWN_HYPHEN], "");
                             assert_eq!(bare(&read), bare(&truth), "{plain:?} loses nothing");
                         }
@@ -1712,12 +1681,11 @@ mod tests {
         (pairs, leaks)
     }
 
+    /// Decision record: `docs/adr/0020-web-selection-text.md`.
     #[test]
     fn a_selection_on_into_another_leaf_never_reads_a_character_in_front_of_it() {
         let (pairs, leaks) = every_selection_on();
         assert!(pairs > 3_000, "{pairs}");
-        // Text that repeats so that the plain text starts as both the early and the true start do
-        // fits both: no proof, no drop. The e of here; the last o of молоко.
         let repeating = [
             ("e\nΩΨ", "ereΩΨ", "ere\nΩΨ"),
             ("e\nΩΨ", "ereΩΨ", "ereΩΨ"),
@@ -1733,8 +1701,6 @@ mod tests {
 
     #[test]
     fn a_start_by_a_drawn_hyphen_past_the_reported_text_or_at_the_leaf_end_reads_only_itself() {
-        // (leaf, the true start's page offset, Chrome's first block from there, the next block,
-        // read): Chrome's plain text is the two blocks glued.
         let cases = [
             ("Рас~скажем о мо~ло~ко", 16, "ло‐ко", "Новый", "ко\nНовый"),
             ("ab~cd~ef gh~ij", 9, "gh‐ij", "X", "ij\nX"),
@@ -1759,7 +1725,6 @@ mod tests {
 
     #[test]
     fn a_cut_put_back_never_reaches_in_front_of_a_start_in_the_same_leaf() {
-        // `a😀b~cd~e𝒜f g`, the f selected: Chrome's plain text is half of the 𝒜 in front of it.
         let page = "a😀bcde𝒜f g";
         let rendered = "a😀b‐cd‐e𝒜f";
         let (start, end) = (9, 10);
@@ -1769,12 +1734,10 @@ mod tests {
             Some("f")
         );
         let cut = |start| end_of(plain, rendered, page, end, start).map(|end| (end.split, end.cut));
-        // The cut starts 7 units in, at the 𝒜: a start there or before keeps it, one past it not.
         assert_eq!(cut(0), Some((true, "𝒜f".into())));
         assert_eq!(cut(7), Some((true, "𝒜f".into())));
         assert_eq!(cut(8), Some((true, String::new())));
         assert_eq!(cut(start), Some((true, String::new())));
-        // The same leaf read as two: nothing in front of the f, so nothing at all.
         let early = start_of(plain, rendered, page, start);
         let reach = Reach::All(end_of(plain, rendered, page, end, start));
         let read = repair(plain, &early, &["\u{FFFD}f g".to_owned()], &reach)
@@ -1857,11 +1820,9 @@ mod tests {
             "every block, the list items apart"
         );
 
-        // One block: its end is the text's end.
         let one = split("почему огород", "", "почему огород начинают", &cut(""));
         assert_eq!(split_blocks(&one), [("почему огород", 0)]);
 
-        // Already apart: the text stays the app's and its blocks are still told.
         let kept = split("Заголовок\n\nТекст", "", "Заголовок\nТекст", &cut(""));
         assert!(!kept.changed);
         assert_eq!(kept.text, "Заголовок\n\nТекст");
@@ -1870,7 +1831,6 @@ mod tests {
             [("Заголовок\n\n".len(), 0), (kept.text.len(), 1)]
         );
 
-        // Whitespace around goes with the block it follows; the first block takes what leads.
         let spaced = split(" Заголовок Текст ", "", "Заголовок\nТекст", &cut(""));
         assert_eq!(
             spaced.ends,
@@ -1880,11 +1840,9 @@ mod tests {
 
     #[test]
     fn blocks_without_a_character_of_the_selection_are_not_told() {
-        // An empty paragraph between two: its index is skipped.
         let gap = split("АБ", "", "А\n\nБ", &cut(""));
         assert_eq!(gap.text, "А\nБ");
         assert_eq!(split_blocks(&gap), [("А", 0), ("Б", 2)]);
-        // A selection begun at a paragraph's end: the first block holds nothing of it.
         let after = split("Wi-Fi-датчики", "", "\nWi-Fi-датчики как", &cut(""));
         assert_eq!(split_blocks(&after), [("Wi-Fi-датчики", 1)]);
     }
@@ -1904,7 +1862,6 @@ mod tests {
             "the cut put back is the last block's"
         );
 
-        // Hyphens told by the end's leaf: the drawn one goes, the typed one and the cut stay.
         let (rendered, page) = ("ко‐тик уг‐ла из‐", "котик угла из‐за");
         let plain = "Сад\nко‐тик уг‐ла из‐";
         let end = end_of(plain, rendered, page, page.encode_utf16().count(), 0);
@@ -1920,7 +1877,6 @@ mod tests {
             part.ends.is_empty(),
             "the part past the walk is of no known block"
         );
-        // Walked all of it, still short of time.
         let all_walked = split(B_PLAIN_600, "", B_BLOCKS_600, &Reach::Part);
         assert!(all_walked.ends.is_empty());
 

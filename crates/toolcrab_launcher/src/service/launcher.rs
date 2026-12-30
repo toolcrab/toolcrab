@@ -58,7 +58,7 @@ pub trait System: Send + Sync {
     }
 }
 
-/// The real system, through `toolcrab_platform`.
+/// The real system, through [`toolcrab_platform`].
 pub struct RealSystem;
 
 impl System for RealSystem {
@@ -158,7 +158,7 @@ pub type FileOpening<T> = oneshot::Receiver<Result<T, OpenError>>;
 /// The list and the usage at one moment. Empty while the feature is off.
 #[derive(Debug, Clone, Default)]
 pub struct Snapshot {
-    /// The apps, in no particular order; `rank` orders them.
+    /// The apps, in no particular order; [`crate::service::rank`] orders them.
     pub items: Vec<Item>,
     pub usage: Usage,
     /// When `items` were listed; `None` while no scan has succeeded.
@@ -252,12 +252,12 @@ impl Launcher {
     }
 
     /// The current state; cheap (a shared pointer). It does not change: take a new one after
-    /// `on_change`.
+    /// [`Launcher::on_change`].
     pub fn snapshot(&self) -> Arc<Snapshot> {
         lock(&self.inner).snapshot.clone()
     }
 
-    /// The time for `rank`, in unix seconds.
+    /// The time for [`crate::service::rank`], in unix seconds.
     pub fn unix_now(&self) -> u64 {
         self.system
             .now()
@@ -281,11 +281,11 @@ impl Launcher {
     }
 
     /// Asks for a new scan when the list is older than [`FRESH`] or no scan has succeeded.
-    /// Nothing while a scan is under way or the feature is off.
+    /// Nothing while a scan is under way or the feature is off. A list from the future counts as
+    /// old: the clock was moved back.
     pub fn refresh(&self) {
         let now = self.system.now();
         let mut inner = lock(&self.inner);
-        // A list from the future: the clock was moved back, so its age is unknown.
         let fresh = inner
             .snapshot
             .scanned_at
@@ -299,7 +299,7 @@ impl Launcher {
         }
     }
 
-    /// Opens the item with `key` (`Item::key`), or brings it to the front when it runs. A key
+    /// Opens the item with `key` ([`Item::key`]), or brings it to the front when it runs. A key
     /// that is not in the current list is refused at once. The result comes when the system
     /// answered; by then a success is counted in the usage. Scans and openings share one queue:
     /// this one begins after those asked for before it, however long they take, and then takes at
@@ -1123,7 +1123,6 @@ pub(crate) mod tests {
     #[test]
     fn an_action_is_counted_and_saved_but_never_reaches_the_system() {
         let rig = Rig::ready("launcher-count-action");
-        // An id that looks like a bundle id, and one of an app in the list.
         for id in ["color.pick", "com.apple.Safari", "org.a.mail"] {
             let key = action_key(id);
             for used in [1, 2] {
@@ -1337,7 +1336,6 @@ pub(crate) mod tests {
         let system = FakeSystem::new(&[]);
         system.set(|world| world.folder_access_held = true);
         let launcher = Arc::new(Launcher::new(Box::new(system.clone())));
-        // On a thread of its own, so that a call that waits fails the test and does not hang it.
         let caller = thread::spawn(move || launcher.open_folder_access());
         wait_for("the call returns", || caller.is_finished());
         wait_for("the system is asked", || {

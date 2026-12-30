@@ -1,4 +1,4 @@
-//! The Text module's `FeatureUi`: its `[text]` settings, given to the text model service, and
+//! The Text module's [`FeatureUi`]: its `[text]` settings, given to the text model service, and
 //! their settings page with the model files' rows, which follow the service; and Translate and
 //! Summarize on a selected text, which open the text window by the selection and run there.
 
@@ -16,6 +16,7 @@ use toolcrab_llm::ModelKind;
 use toolcrab_text_service::catalog::{self, TEXT_MODELS, offered, text_model};
 use toolcrab_text_service::service::{self, TextModels, TextService};
 use toolcrab_ui::attention::Tone;
+use toolcrab_ui::clicks::OnFirstClick as _;
 use toolcrab_ui::feature::{FeatureUi, HasUi, OnChange, SelectionAction};
 use toolcrab_ui::model_block::{self, ModelView};
 use toolcrab_ui::settings_page::{Control, Group, PageSpec, Row, Text};
@@ -23,37 +24,33 @@ use toolcrab_ui::{Lucide, follow, host, key, t};
 
 use crate::{ID, MODEL_CANCEL, MODEL_DELETE, MODEL_DOWNLOAD, TextFeature, TextSettings, window};
 
-/// Translate on a selected text (`SelectionAction`).
+/// Translate on a selected text ([`SelectionAction`]).
 pub mod translate {
     use toolcrab_ui::Lucide;
 
-    /// Its id (`SelectionAction::id`).
     pub const ID: &str = "text.translate";
     /// The text model's action it runs.
     pub const ACTION: &str = toolcrab_text_service::actions::TRANSLATE;
-    /// The key of its title.
     pub const TITLE_KEY: &str = toolcrab_ui::key!("dictation.panel.translate");
     /// The key of its tooltip.
     pub const HINT_KEY: &str = toolcrab_ui::key!("text.selection.translate");
     pub const ICON: Lucide = Lucide::Globe;
-    /// Its rank (`SelectionAction::rank`): after Read aloud's.
+    /// Its rank ([`toolcrab_ui::feature::SelectionAction::rank`]): after Read aloud's.
     pub const RANK: u32 = 20;
 }
 
-/// Summarize on a selected text (`SelectionAction`).
+/// Summarize on a selected text ([`SelectionAction`]).
 pub mod summarize {
     use toolcrab_ui::Lucide;
 
-    /// Its id (`SelectionAction::id`).
     pub const ID: &str = "text.summarize";
     /// The text model's action it runs.
     pub const ACTION: &str = toolcrab_text_service::actions::SUMMARIZE;
-    /// The key of its title.
     pub const TITLE_KEY: &str = toolcrab_ui::key!("dictation.panel.summarize");
     /// The key of its tooltip.
     pub const HINT_KEY: &str = toolcrab_ui::key!("text.selection.summarize");
     pub const ICON: Lucide = Lucide::FileText;
-    /// Its rank (`SelectionAction::rank`): after Translate's.
+    /// Its rank ([`toolcrab_ui::feature::SelectionAction::rank`]): after Translate's.
     pub const RANK: u32 = 30;
 }
 
@@ -62,8 +59,7 @@ pub mod summarize {
 /// module runs).
 pub struct TextStatus(TextModels);
 
-/// The Text module's UI state: the service its settings go to, the status its rows show and the
-/// subscription that keeps that status following the service.
+/// The Text module's UI state.
 pub struct TextUi {
     service: TextService,
     status: Entity<TextStatus>,
@@ -76,7 +72,7 @@ pub(crate) fn text_settings(cx: &App) -> TextSettings {
     host::section::<TextSettings>(cx, ID)
 }
 
-/// Gives the service the saved `[text]` settings (at start and after every change).
+/// Gives the service the saved `[text]` settings.
 pub fn apply(cx: &mut App) {
     let settings = text_settings(cx);
     if let Some(ui) = cx.try_global::<TextUi>() {
@@ -168,10 +164,10 @@ impl FeatureUi for TextFeatureUi {
         })
     }
 
+    /// Decision record: `docs/adr/0097-settings-contract-of-features.md`.
     fn live(&self, key: &str) -> Option<fn(&mut App)> {
         match key {
             "model" | "keep" => Some(apply),
-            // Read where it is used: when a selection is translated.
             "translate_to" => Some(|_| {}),
             _ => None,
         }
@@ -244,7 +240,7 @@ fn page_groups(text: &TextModels) -> Vec<Group> {
     vec![settings, model_group(text.chosen, text.memory)]
 }
 
-/// The plain name of text model `kind`, as the choice and the advice name it.
+/// The plain name of text model `kind`.
 fn text_model_name(kind: ModelKind) -> String {
     match kind {
         ModelKind::Gemma4E2b => t!("settings.dictation.text_model_small"),
@@ -288,9 +284,16 @@ fn text_advice(memory: u64, chosen: ModelKind) -> (String, Option<ModelKind>) {
     )
 }
 
-/// Chooses `kind` as the text model, as the advice's button does.
 fn choose(kind: ModelKind, cx: &mut App) {
     host::store("text.model", json!(kind.id()), cx);
+}
+
+/// The button that takes the advice to switch to `kind`.
+fn advice_button(kind: ModelKind) -> Button {
+    Button::new("text-model-advice")
+        .label(t!("settings.dictation.model_advice_use"))
+        .small()
+        .on_first_click(move |_, _, cx| choose(kind, cx))
 }
 
 /// The model files' group: the advice for a machine with `memory` bytes (none when unknown) when
@@ -299,7 +302,6 @@ fn model_group(chosen: ModelKind, memory: Option<u64>) -> Group {
     let mut group = Group::new().title(Text::Key(key!("settings.dictation.text_model_group")));
     if let Some(memory) = memory {
         let (text, switch) = text_advice(memory, chosen);
-        // The advice is the row's description, so it wraps under the label.
         group = group.row(
             Row::new(
                 Text::Key(key!("settings.dictation.text_model_advice")),
@@ -307,11 +309,7 @@ fn model_group(chosen: ModelKind, memory: Option<u64>) -> Group {
                     let Some(kind) = switch else {
                         return div().into_any_element();
                     };
-                    Button::new("text-model-advice")
-                        .label(t!("settings.dictation.model_advice_use"))
-                        .small()
-                        .on_click(move |_, _, cx| choose(kind, cx))
-                        .into_any_element()
+                    advice_button(kind).into_any_element()
                 }),
             )
             .description(Text::Plain(text)),
@@ -342,7 +340,7 @@ fn model_group(chosen: ModelKind, memory: Option<u64>) -> Group {
 
 /// What text model `kind`'s row shows for `text`, the service's status, and whether its buttons
 /// work: only while the module `runs`. The size is in the row's description, so a missing model
-/// just says so; a failed deletion of this model says so with its error in the tooltip. While
+/// just says so; a failed deletion of this model says why ([`model_block::delete_failed`]). While
 /// the module is off the row says only that, whatever the state.
 fn text_model_view(text: &TextModels, kind: ModelKind, runs: bool) -> (ModelView, bool) {
     let state = text
@@ -363,10 +361,8 @@ fn text_model_view(text: &TextModels, kind: ModelKind, runs: bool) -> (ModelView
         view.text = t!("settings.dictation.text_model_missing");
     }
     if let Some((_, why)) = text.delete_error.as_ref().filter(|(of, _)| *of == kind) {
-        view.text = t!("settings.read_aloud.delete_failed");
+        view.text = model_block::delete_failed(why.cause);
         view.alert = Some(Tone::Error);
-        view.shortens = true;
-        view.detail = Some(why.clone());
     }
     if !runs {
         view = ModelView {
@@ -381,7 +377,7 @@ fn text_model_view(text: &TextModels, kind: ModelKind, runs: bool) -> (ModelView
     (view, runs)
 }
 
-/// `text_model_view` of `kind` for the status the page last took and whether the module runs.
+/// [`text_model_view`] of `kind` for the status the page last took and whether the module runs.
 fn model_row_view(kind: ModelKind, cx: &App) -> (ModelView, bool) {
     let text = cx
         .try_global::<TextUi>()
@@ -401,7 +397,6 @@ fn button_command(command: &'static str, kind: ModelKind) -> Command {
     Command::new(command, args)
 }
 
-/// The command the trash button of text model `kind`'s row dispatches.
 fn delete_command(kind: ModelKind) -> Command {
     Command::new(MODEL_DELETE, json!({ "id": kind.id() }))
 }
@@ -508,7 +503,6 @@ mod tests {
             cx.update(|cx| cx.global::<TextUi>().status.read(cx).0.chosen)
         };
         assert_eq!(chosen(cx), E4B);
-        // Install's own `configure` was a change too.
         redraws.set(0);
 
         service.configure(E2B, Keep::default());
@@ -517,7 +511,6 @@ mod tests {
         assert_eq!(chosen(cx), E2B);
         assert_eq!(redraws.get(), 1);
 
-        // A stop of the stopped service leaves the status equal and still redraws.
         service.stop();
         cx.executor().advance_clock(follow::UPDATE_GAP);
         cx.run_until_parked();
@@ -626,6 +619,51 @@ mod tests {
         });
     }
 
+    struct Advice;
+
+    impl gpui::Render for Advice {
+        fn render(
+            &mut self,
+            _: &mut gpui::Window,
+            _: &mut gpui::Context<Self>,
+        ) -> impl IntoElement {
+            advice_button(E2B).debug_selector(|| "advice".into())
+        }
+    }
+
+    #[gpui::test]
+    fn a_double_click_on_the_advice_button_stores_once(cx: &mut gpui::TestAppContext) {
+        let host = Host {
+            store: |name, value, cx| {
+                cx.default_global::<Stored>().0.push((name.into(), value));
+            },
+            ..quiet_host()
+        };
+        install(&unstarted(), host, cx);
+        cx.update(gpui_component::init);
+        let (_, cx) = cx.add_window_view(|_, _| Advice);
+        cx.run_until_parked();
+        let position = cx.debug_bounds("advice").unwrap().center();
+        let button = gpui::MouseButton::Left;
+        for (click_count, stored) in [(2, 0), (1, 1), (2, 1), (3, 1)] {
+            cx.simulate_event(gpui::MouseDownEvent {
+                button,
+                position,
+                click_count,
+                ..Default::default()
+            });
+            cx.simulate_event(gpui::MouseUpEvent {
+                button,
+                position,
+                click_count,
+                ..Default::default()
+            });
+            cx.run_until_parked();
+            let count = cx.update(|_, cx| cx.default_global::<Stored>().0.len());
+            assert_eq!(count, stored, "{click_count}");
+        }
+    }
+
     /// What the test host stored, in order.
     #[derive(Default)]
     struct Stored(Vec<(String, serde_json::Value)>);
@@ -681,18 +719,26 @@ mod tests {
         assert_ne!(other.text, view.text);
     }
 
+    fn delete_failure() -> service::DeleteFailure {
+        service::DeleteFailure {
+            cause: FailureCause::Disk,
+            detail: "Permission denied (os error 13)".into(),
+        }
+    }
+
     #[test]
     fn a_failed_deletion_shows_on_its_model_s_row_only() {
         let mut text = status(None, E4B, ModelState::Ready);
-        text.delete_error = Some((E2B, "Permission denied (os error 13)".into()));
+        text.delete_error = Some((E2B, delete_failure()));
         let (view, _) = text_model_view(&text, E2B, true);
-        assert_eq!(view.text, t!("settings.read_aloud.delete_failed"));
-        assert_eq!(view.alert, Some(Tone::Error));
-        assert!(view.shortens);
         assert_eq!(
-            view.detail.as_deref(),
-            Some("Permission denied (os error 13)")
+            view.text,
+            "Could not delete the files: the models folder cannot be read or written. Check its \
+             permissions, then try again."
         );
+        assert_eq!(view.alert, Some(Tone::Error));
+        assert!(!view.shortens, "the text is whole");
+        assert_eq!(view.detail, None, "the system's words are in the log");
         let (other, _) = text_model_view(&text, E4B, true);
         assert_ne!(other.text, view.text);
         assert_eq!(other.alert, None);
@@ -705,7 +751,7 @@ mod tests {
         let mut in_memory = ready.clone();
         in_memory.loaded = Some(E2B);
         let mut failed_deletion = ready.clone();
-        failed_deletion.delete_error = Some((E2B, "Permission denied (os error 13)".into()));
+        failed_deletion.delete_error = Some((E2B, delete_failure()));
         let missing = status(None, E4B, ModelState::Missing);
         let off = t!("settings.dictation.text_model_off");
         for text in [&missing, &ready, &in_memory, &failed_deletion] {
@@ -714,7 +760,6 @@ mod tests {
             assert_eq!(view.text, off);
             assert_ne!(view.text, t!("settings.dictation.text_model_missing"));
             assert_ne!(view.text, t!("settings.dictation.text_model_in_memory"));
-            assert_ne!(view.text, t!("settings.read_aloud.delete_failed"));
             assert_eq!(view.alert, None);
             assert_eq!(view.fraction, None);
             assert_eq!(view.detail, None);
@@ -753,7 +798,6 @@ mod tests {
         for state in states {
             for kind in ModelKind::ALL {
                 let (view, _) = text_model_view(&status(None, E4B, state.clone()), kind, true);
-                // As `model_block::state_row`: the state's button, else the trash.
                 let sent = match view.button {
                     Some((_, command)) => button_command(command, kind),
                     None => delete_command(kind),

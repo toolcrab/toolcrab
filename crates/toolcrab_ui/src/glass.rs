@@ -1,8 +1,8 @@
 //! What Toolcrab's windows have behind their content: solid colour, our colour over what is
 //! behind the window, over the system's blur of it, or over the system's glass. The user picks
-//! the kind and the opacity (`set`); what the system offers and asks for (`System`) decides what
-//! is shown. We always paint our colour over the system's material ourselves: macOS drops a glass
-//! tint while the window is not active.
+//! the kind and the opacity ([`set`]); what the system offers and asks for ([`System`]) decides
+//! what is shown. We always paint our colour over the system's material ourselves: macOS drops a
+//! glass tint while the window is not active.
 
 use std::collections::HashMap;
 
@@ -19,7 +19,8 @@ pub mod mask;
 pub const DEFAULT_BACKDROP: Backdrop = Backdrop::Glass;
 pub const DEFAULT_OPACITY: u8 = 70;
 
-/// The opacity is one of `MIN_OPACITY`, `MIN_OPACITY + OPACITY_STEP`, … `MAX_OPACITY` percent.
+/// The opacity is one of [`MIN_OPACITY`], [`MIN_OPACITY`] + [`OPACITY_STEP`], … [`MAX_OPACITY`]
+/// percent.
 pub const MIN_OPACITY: u8 = 60;
 pub const MAX_OPACITY: u8 = 100;
 pub const OPACITY_STEP: u8 = 5;
@@ -183,6 +184,8 @@ impl Look {
 }
 
 /// How a surface in `place` is drawn on a background of `kind`; solid ignores `opacity`.
+///
+/// Decision record: `docs/adr/0074-theme-and-translucent-windows.md`.
 fn decide(kind: Backdrop, opacity: u8, place: Place) -> Look {
     let window = match kind {
         Backdrop::Solid => {
@@ -195,7 +198,6 @@ fn decide(kind: Backdrop, opacity: u8, place: Place) -> Look {
                 translucent: false,
             };
         }
-        // The island's outline moves and is no rectangle: a blur with a mask follows it.
         Backdrop::Glass if place != Place::Island => WindowBackgroundAppearance::Transparent,
         Backdrop::Glass | Backdrop::Blur => WindowBackgroundAppearance::Blurred,
         Backdrop::Transparent => WindowBackgroundAppearance::Transparent,
@@ -207,7 +209,7 @@ fn decide(kind: Backdrop, opacity: u8, place: Place) -> Look {
     }
 }
 
-/// The background every window has now; solid until the first `set`.
+/// The background every window has now; solid until the first [`set`].
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 struct Shown {
     kind: Backdrop,
@@ -232,8 +234,10 @@ struct Windows(HashMap<WindowId, Followed>);
 
 impl Global for Windows {}
 
-/// Shows the user's choice, as far as the system lets it (`shown`), in every open window that
-/// `follow`s and in those opened later. Call `apply_theme` after it.
+/// Shows the user's choice, as far as the system lets it ([`shown`]), in every open window that
+/// [`follow`]s and in those opened later. Call [`apply_theme`] after it.
+///
+/// Decision record: `docs/adr/0056-deferred-window-updates.md`.
 pub fn set(chosen: Backdrop, opacity: u8, cx: &mut App) {
     let next = Shown {
         kind: shown(chosen, System::now(cx)),
@@ -243,7 +247,6 @@ pub fn set(chosen: Backdrop, opacity: u8, cx: &mut App) {
         return;
     }
     cx.set_global(next);
-    // Deferred: the change may come from one of these windows, which cannot be reached then.
     cx.defer(|cx| {
         let windows: Vec<_> = cx
             .default_global::<Windows>()
@@ -263,8 +266,8 @@ pub fn set(chosen: Backdrop, opacity: u8, cx: &mut App) {
     });
 }
 
-/// Keeps the background of a window in `place` in step with `set`. Call while the window is
-/// built, with `look(place, cx).window` as its background.
+/// Keeps the background of a window in `place` in step with [`set`]. Call while the window is
+/// built, with the [`Look::window`] of its [`look`] as its background.
 pub fn follow(place: Place, window: &Window, cx: &mut App) {
     let open: Vec<WindowId> = cx.windows().iter().map(|open| open.window_id()).collect();
     let followed = Followed {
@@ -315,8 +318,10 @@ pub fn look(place: Place, cx: &App) -> Look {
 }
 
 /// The unseen child of a translucent surface that keeps the system's blur or glass under it. Add
-/// it to the element painted with `look(place, cx).paint(..)`. `radius` is the surface's
-/// (`None`: the window's own corners), `border` the width of its border.
+/// it to the element painted with [`Look::paint`] of the [`look`] in `place`. `radius` is the
+/// surface's (`None`: the window's own corners), `border` the width of its border.
+///
+/// Decision record: `docs/adr/0074-theme-and-translucent-windows.md`.
 pub fn material(
     place: Place,
     radius: Option<Pixels>,
@@ -325,7 +330,6 @@ pub fn material(
 ) -> Option<AnyElement> {
     let radius = radius.unwrap_or(match place {
         Place::Filled if toolcrab_platform::SYSTEM_FRAMES_PANELS => px(WINDOW_RADIUS),
-        // Square under the title bar; the window itself cuts its lower corners.
         _ => px(0.0),
     });
     mask::follower(place, radius, border, cx).map(IntoElement::into_any_element)
@@ -771,13 +775,11 @@ mod tests {
     fn muted_text_goes_past_a_weak_body_text_and_ends_at_the_strongest_colour() {
         let grey = |l| gpui::hsla(0.0, 0.0, l, 1.0);
         let look = |opacity| decide(Backdrop::Blur, opacity, Place::Main);
-        // The body text itself does not read at 60 %.
         let (page, body) = (grey(1.0), grey(0.45));
         assert!(worst(body, page, 0.6) < 4.5);
         let muted = readable_muted(grey(0.6), body, &[page], look(60));
         assert!(muted.l > 0.1, "no further than needed");
         assert!(muted.l < body.l && worst(muted, page, 0.6) >= 4.5);
-        // At 60 % not even white reads on a dark grey page.
         assert!(worst(gpui::white(), grey(0.2), 0.6) < 4.5);
         let muted = readable_muted(grey(0.6), grey(0.9), &[grey(0.2)], look(60));
         assert_eq!(muted, gpui::white());

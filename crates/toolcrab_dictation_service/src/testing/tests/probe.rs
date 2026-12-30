@@ -250,8 +250,8 @@ fn a_failed_decode_says_why_and_leaves_nothing() {
     let running = audio(&[(300, None), (1_200, Some(7))]);
     rig.probe_record(&running, running.len());
     handle.probe_stop(None).unwrap();
-    let why = "piece 7 cannot be decoded".to_string();
-    wait_probe(&handle, ProbeState::Failed(ProbeFailure::Error(why)));
+    let decoder = ProbeFailure::Decode(Failure::Decoder);
+    wait_probe(&handle, ProbeState::Failed(decoder));
     assert_eq!(handle.snapshot().dictations, []);
     assert!(!rig.probe_wav().exists());
     handle.shutdown();

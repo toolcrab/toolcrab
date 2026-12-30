@@ -1,8 +1,10 @@
 //! Per-app audio feature: lists the apps that use audio and sets their volume, mute and balance
-//! through `toolcrab_platform` on macOS, Linux and Windows; an app's output device and the
-//! per-app and master equalizers only where the system offers them (`app_output`,
-//! `app_equalizer`). `service` holds the logic (no gpui); `commands` the `audio.*` commands;
-//! `ui` the mixer as rows or strips (the tray panel always shows rows).
+//! through [`toolcrab_platform`] on macOS, Linux and Windows; an app's output device and the
+//! per-app and master equalizers only where the system offers them
+//! ([`toolcrab_platform::Capabilities::app_output`],
+//! [`toolcrab_platform::Capabilities::app_equalizer`]). [`service`] holds the logic (no gpui);
+//! [`commands`] the `audio.*` commands; [`ui`] the mixer as rows or strips (the tray panel always
+//! shows rows).
 
 mod commands;
 pub mod service;
@@ -32,7 +34,7 @@ pub enum SortMode {
     /// Sorted once when the mixer opens, then fixed until the popover closes.
     #[default]
     Fixed,
-    /// Playing apps first, then changed or muted ones, kept calm (see `ui::logic::MixerOrder`).
+    /// Playing apps first, then changed or muted ones, kept calm (see [`ui::logic::MixerOrder`]).
     ActiveFirst,
 }
 
@@ -88,7 +90,7 @@ impl MixerLayout {
 #[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
 #[serde(default)]
 pub struct AudioSettings {
-    /// `"fixed"` or `"active_first"`; see `sort_mode`.
+    /// `"fixed"` or `"active_first"`; see [`AudioSettings::sort_mode`].
     pub sort: String,
     /// The mixer rows in the order the user dragged them (row keys: bundle ids). Empty: the
     /// automatic order. Apps not in the list follow it in the automatic order.
@@ -97,16 +99,16 @@ pub struct AudioSettings {
     pub listen_mic: bool,
     /// The sound panel's device controls (speakers, input and microphone rows) are open.
     pub device_controls_open: bool,
-    /// `"rows"` or `"strips"`; see `layout`.
+    /// `"rows"` or `"strips"`; see [`AudioSettings::layout()`].
     pub layout: String,
     /// The key of the strip selected in the strips layout (empty: none).
     pub strip_selected: String,
     /// In the strips layout, selecting a strip scrolls the page down to its panel.
     pub strip_scroll_to_panel: bool,
-    /// Call apps (see `service::Denial::CallApp`) are controlled like any other app.
+    /// Call apps (see [`service::Denial::CallApp`]) are controlled like any other app.
     pub allow_call_apps: bool,
     /// An app's volume may go above 100 % where that delays its sound (Windows); see
-    /// `service::max_volume`.
+    /// [`service::max_volume`].
     pub boost_above_100: bool,
     /// The master equalizer plays; off, it is kept in `audio/volumes.json` and apps without
     /// their own equalizer play flat.
@@ -145,8 +147,8 @@ impl AudioSettings {
     }
 
     /// Writes "off" into `raw` when it lacks `master_equalizer_on`: after a config file that
-    /// failed to load the user's word is unknown, and `turns_master_on` must not guess it. Logged
-    /// when that silences a saved master.
+    /// failed to load the user's word is unknown, and [`turns_master_on`] must not guess it.
+    /// Logged when that silences a saved master.
     pub fn fill_unchosen(raw: &mut toolcrab_core::Settings) {
         Self::fill_unchosen_over(raw, || {
             toolcrab_platform::capabilities()
@@ -157,7 +159,8 @@ impl AudioSettings {
         });
     }
 
-    /// `fill_unchosen` with the saved master equalizer read by `master` (`None`: none to play).
+    /// [`Self::fill_unchosen`] with the saved master equalizer read by `master` (`None`: none to
+    /// play).
     fn fill_unchosen_over(
         raw: &mut toolcrab_core::Settings,
         master: impl FnOnce() -> Option<service::EqSetting>,
@@ -172,10 +175,9 @@ impl AudioSettings {
     }
 }
 
-/// `[audio] master_equalizer_on`.
 const MASTER_ON_KEY: &str = "master_equalizer_on";
 
-/// The log line of `AudioSettings::fill_unchosen` over a saved master that is not flat.
+/// The log line of [`AudioSettings::fill_unchosen`] over a saved master that is not flat.
 const MASTER_SILENCED: &str = "the master equalizer was turned off: the config file did not load. \
     Its curve is kept; to turn it on: Settings, Audio, \"Master equalizer\" \
     ([audio] master_equalizer_on)";
@@ -196,7 +198,6 @@ fn turns_master_on(settings: &toolcrab_core::Settings, store: &VolumeStore) -> b
     }
 }
 
-/// Where the app keeps its volumes.
 fn volume_store() -> Result<VolumeStore> {
     let state = toolcrab_platform::app_dirs()?.state;
     Ok(VolumeStore::new(state.join("audio")))
@@ -320,7 +321,6 @@ pub fn settings() -> Vec<SettingSpec> {
             "volumes",
             "Saved volumes",
             Kind::Table { command: SET },
-            // Not in config.toml, so there is no value to show here.
             Value::Null,
             "Remembered app volumes, balances and equalizers (in audio/volumes.json); see audio.list, \
              change them with audio.set, audio.balance, audio.equalizer and audio.reset.",
@@ -329,7 +329,7 @@ pub fn settings() -> Vec<SettingSpec> {
     ]
 }
 
-/// The `Feature` that runs an `AudioService` while enabled. Constructing it starts nothing.
+/// The [`Feature`] that runs an [`AudioService`] while enabled. Constructing it starts nothing.
 #[derive(Default)]
 pub struct AudioFeature {
     shared: Arc<Shared>,
@@ -367,7 +367,7 @@ impl AudioFeature {
         }
     }
 
-    /// A read handle for the UI, valid whether or not the feature runs.
+    /// A handle for the UI, valid whether or not the feature runs.
     pub fn audio_handle(&self) -> AudioHandle {
         AudioHandle {
             shared: self.shared.clone(),
@@ -375,7 +375,7 @@ impl AudioFeature {
     }
 }
 
-/// Cheap-to-clone read access to the app list.
+/// Cheap-to-clone access to the app list, the devices and their settings.
 #[derive(Clone)]
 pub struct AudioHandle {
     shared: Arc<Shared>,
@@ -387,8 +387,7 @@ impl AudioHandle {
         self.shared.apps()
     }
 
-    /// Has the apps' media players read again, at most every `PLAYERS_REFRESH`; for a view
-    /// on screen that ticks anyway.
+    /// Has the apps' media players read again, at most every [`service::PLAYERS_REFRESH`].
     pub fn refresh_players(&self) {
         self.shared.refresh_players();
     }
@@ -403,14 +402,14 @@ impl AudioHandle {
         self.shared.set_on_change(Arc::new(callback));
     }
 
-    /// Sets an app's volume (0 to `max_volume`, clamped) without waiting, muting it at 0 and
-    /// unmuting it above (`mute_at_zero`); the same path `audio.set` uses.
+    /// Sets an app's volume (0 to [`Self::max_volume`], clamped) without waiting, muting it at 0
+    /// and unmuting it above ([`service::mute_at_zero`]).
     pub fn set_volume(&self, bundle_id: &str, volume: i64) -> Result<(), String> {
         self.drag_volume(bundle_id, volume, None)
     }
 
-    /// `set_volume` for a step of a slider drag; `start` is the app's `volume_level` when the
-    /// drag began.
+    /// [`Self::set_volume`] for a step of a slider drag; `start` is the app's
+    /// [`Self::volume_level`] when the drag began.
     pub fn drag_volume(
         &self,
         bundle_id: &str,
@@ -418,98 +417,72 @@ impl AudioHandle {
         start: Option<Level>,
     ) -> Result<(), String> {
         let change = volume_change(volume, start, self.shared.max_volume());
-        self.shared
-            .update(
-                bundle_id,
-                |setting| *setting = setting.changed(change),
-                Apply::Async,
-            )
-            .map(|_| ())
+        self.change_app(bundle_id, |setting| *setting = setting.changed(change))
     }
 
-    /// Mutes or unmutes an app without waiting; the same path `audio.mute` uses. Unmuting at
-    /// 0 brings back the volume before 0, or 100 %.
+    /// Mutes or unmutes an app without waiting. Unmuting at 0 brings back the volume before 0, or
+    /// 100 %.
     pub fn set_muted(&self, bundle_id: &str, muted: bool) -> Result<(), String> {
         let change = Change::Mute(muted);
-        self.shared
-            .update(
-                bundle_id,
-                |setting| *setting = setting.changed(change),
-                Apply::Async,
-            )
-            .map(|_| ())
+        self.change_app(bundle_id, |setting| *setting = setting.changed(change))
     }
 
-    /// Sets an app's balance (-100..=100, snapped to the centre near it) without waiting; the
-    /// same path `audio.balance` uses.
+    fn change_app(
+        &self,
+        bundle_id: &str,
+        change: impl FnOnce(&mut service::Setting),
+    ) -> Result<(), String> {
+        self.shared.update(bundle_id, change, Apply::Async)?;
+        Ok(())
+    }
+
+    /// Sets an app's balance (-100..=100, snapped to the centre near it) without waiting.
     pub fn set_balance(&self, bundle_id: &str, balance: i64) -> Result<(), String> {
-        self.shared
-            .update(
-                bundle_id,
-                |setting| *setting = setting.with_balance(balance),
-                Apply::Async,
-            )
-            .map(|_| ())
+        self.change_app(bundle_id, |setting| {
+            *setting = setting.with_balance(balance);
+        })
     }
 
-    /// Sets an app's equalizer (a preset, `Custom` for its own curve, `Points` for its own
-    /// points or `Saved` for one of the user's own presets) without waiting; the same path
-    /// `audio.equalizer` uses. Refused where this system offers no app equalizer and for a user's
-    /// preset that is gone; the curve is always the one the list has.
+    /// Sets an app's equalizer (a preset, [`EqChoice::Custom`] for its own curve,
+    /// [`EqChoice::Points`] for its own points or [`EqChoice::Saved`] for one of the user's own
+    /// presets) without waiting. Refused where this system offers no app equalizer and for a
+    /// user's preset that is gone; the curve is always the one the list has.
     pub fn set_equalizer(&self, bundle_id: &str, choice: EqChoice) -> Result<(), String> {
         require_equalizer(&self.shared)?;
-        self.shared
-            .update(
-                bundle_id,
-                |setting| *setting = setting.with_equalizer(choice),
-                Apply::Async,
-            )
-            .map(|_| ())
+        self.change_app(bundle_id, |setting| {
+            *setting = setting.with_equalizer(choice);
+        })
     }
 
     /// Has an app follow the master equalizer again without waiting; its own custom curve and
     /// points are kept. Refused where this system offers no app equalizer.
     pub fn follow_master_equalizer(&self, bundle_id: &str) -> Result<(), String> {
         require_equalizer(&self.shared)?;
-        self.shared
-            .update(
-                bundle_id,
-                |setting| *setting = setting.following(),
-                Apply::Async,
-            )
-            .map(|_| ())
+        self.change_app(bundle_id, |setting| *setting = setting.following())
     }
 
-    /// Sets one band (0 to `BANDS - 1`, lowest first) of an app's own curve to `db` (clamped to
-    /// ±12) and plays that curve, without waiting; the curve starts as the one that plays (a
-    /// preset's, or the master's while the app follows). The running tap takes it at once and
-    /// the file is saved shortly after, so a slider may call this on every move. Refused where
-    /// this system offers no app equalizer.
+    /// Sets one band (lowest first, below [`toolcrab_platform::equalizer::BANDS`]) of an app's
+    /// own curve to `db` (clamped to ±12) and plays that curve, without waiting; the curve starts
+    /// as the one that plays (a preset's, or the master's while the app follows). The running tap
+    /// takes it at once and the file is saved shortly after, so a slider may call this on every
+    /// move. Refused where this system offers no app equalizer.
     pub fn set_equalizer_band(&self, bundle_id: &str, band: usize, db: i64) -> Result<(), String> {
         require_equalizer(&self.shared)?;
         check_band(band)?;
-        let shared = &self.shared;
-        shared
-            .update(
-                bundle_id,
-                |setting| *setting = setting.with_equalizer_band(band, db, shared.master_played()),
-                Apply::Async,
-            )
-            .map(|_| ())
+        self.change_app(bundle_id, |setting| {
+            *setting = setting.with_equalizer_band(band, db, self.shared.master_played());
+        })
     }
 
-    /// Sets an app's whole own curve (exactly `BANDS` values in dB, each clamped to ±12) and
-    /// plays it, without waiting. Refused where this system offers no app equalizer.
+    /// Sets an app's whole own curve (exactly [`toolcrab_platform::equalizer::BANDS`] values in dB,
+    /// each clamped to ±12) and plays it, without waiting. Refused where this system offers no app
+    /// equalizer.
     pub fn set_equalizer_bands(&self, bundle_id: &str, bands: &[i64]) -> Result<(), String> {
         require_equalizer(&self.shared)?;
         let curve = curve_of(bands)?;
-        self.shared
-            .update(
-                bundle_id,
-                |setting| *setting = setting.with_equalizer_curve(curve),
-                Apply::Async,
-            )
-            .map(|_| ())
+        self.change_app(bundle_id, |setting| {
+            *setting = setting.with_equalizer_curve(curve);
+        })
     }
 
     /// Sets an app's own points (all of them; each keeps its slot) and plays them, without
@@ -518,13 +491,9 @@ impl AudioHandle {
     /// Refused where this system offers no app equalizer.
     pub fn set_equalizer_points(&self, bundle_id: &str, points: EqPoints) -> Result<(), String> {
         require_equalizer(&self.shared)?;
-        self.shared
-            .update(
-                bundle_id,
-                |setting| *setting = setting.with_equalizer_points(points),
-                Apply::Async,
-            )
-            .map(|_| ())
+        self.change_app(bundle_id, |setting| {
+            *setting = setting.with_equalizer_points(points);
+        })
     }
 
     /// An app's own points as stored, also while something else plays; none for an unknown app.
@@ -537,44 +506,53 @@ impl AudioHandle {
         require_equalizer(&self.shared).is_ok()
     }
 
+    /// What the service offers in this session (in tests, the fake one).
+    pub(crate) fn capabilities(&self) -> toolcrab_platform::Capabilities {
+        self.shared.capabilities()
+    }
+
+    /// The button slots the mixer's app rows have on this system.
+    pub(crate) fn row_slots(&self) -> ui::logic::RowSlots {
+        ui::logic::RowSlots::of(&self.shared.capabilities())
+    }
+
     /// The master equalizer as saved: its choice, its kept custom curve and points, and what
-    /// every following app plays while it is on (`EqSetting::bands`, `EqSetting::playing_points`).
+    /// every following app plays while it is on ([`EqSetting::bands`],
+    /// [`EqSetting::playing_points`]).
     pub fn master_equalizer(&self) -> EqSetting {
         self.shared.master_equalizer()
     }
 
-    /// Sets the master equalizer (as `set_equalizer`) without waiting; the same path
-    /// `audio.master_equalizer` uses. Refused where there is no app equalizer and while the
-    /// master is off (`set_master_equalizer_on`).
+    /// Sets the master equalizer (as [`Self::set_equalizer`]) without waiting. Refused where there
+    /// is no app equalizer and while the master is off ([`Self::set_master_equalizer_on`]).
     pub fn set_master_equalizer(&self, choice: EqChoice) -> Result<(), String> {
         self.change_master(|master| master.with_choice(choice))
     }
 
-    /// Sets one band of the master's own curve (as `set_equalizer_band`) and plays it; from a
-    /// preset the curve starts as the preset's.
+    /// Sets one band of the master's own curve (as [`Self::set_equalizer_band`]) and plays it; from
+    /// a preset the curve starts as the preset's.
     pub fn set_master_equalizer_band(&self, band: usize, db: i64) -> Result<(), String> {
         check_band(band)?;
         self.change_master(|master| master.with_band(band, db))
     }
 
-    /// Sets the master's whole own curve (exactly `BANDS` values, each clamped to ±12) and plays
-    /// it, without waiting.
+    /// Sets the master's whole own curve (exactly [`toolcrab_platform::equalizer::BANDS`] values,
+    /// each clamped to ±12) and plays it, without waiting.
     pub fn set_master_equalizer_bands(&self, bands: &[i64]) -> Result<(), String> {
         let curve = curve_of(bands)?;
         self.change_master(|master| master.with_curve(curve))
     }
 
-    /// Sets the master's points (as `set_equalizer_points`) and plays them in every app that
-    /// follows it.
+    /// Sets the master's points (as [`Self::set_equalizer_points`]) and plays them in every app
+    /// that follows it.
     pub fn set_master_equalizer_points(&self, points: EqPoints) -> Result<(), String> {
         self.change_master(|master| master.with_points(points))
     }
 
     fn change_master(&self, change: impl FnOnce(EqSetting) -> EqSetting) -> Result<(), String> {
         require_master(&self.shared)?;
-        self.shared
-            .set_master_equalizer(change, Apply::Async)
-            .map(|_| ())
+        self.shared.set_master_equalizer(change, Apply::Async)?;
+        Ok(())
     }
 
     /// The user's own equalizer presets, in the order they were made.
@@ -590,7 +568,7 @@ impl AudioHandle {
     /// Saves what `source` plays as a new preset, which the app or the master then plays,
     /// without waiting. `reserved` are the names it may not take, ignoring case: the ids
     /// commands use and the labels on screen. Refused, as every change of the presets, where
-    /// this system offers no app equalizer. A tap that does not start shows up in `apps()`.
+    /// this system offers no app equalizer. A tap that does not start shows up in [`Self::apps`].
     pub fn save_preset(
         &self,
         name: &str,
@@ -614,7 +592,7 @@ impl AudioHandle {
             .map(|saved| saved.preset)
     }
 
-    /// Renames a preset; `reserved` as in `save_preset`.
+    /// Renames a preset; `reserved` as in [`Self::save_preset`].
     pub fn rename_preset(
         &self,
         id: u32,
@@ -650,29 +628,24 @@ impl AudioHandle {
         require_master(&self.shared).is_ok()
     }
 
-    /// Resets one app (or all with `None`) without waiting; the same path `audio.reset` uses.
+    /// Sets one app back to 100 %, unmuted, centred and following the master equalizer, without
+    /// waiting. `None` does so for every app and sets the master equalizer to flat; the user's
+    /// own presets stay.
     pub fn reset(&self, bundle_id: Option<&str>) -> Result<(), String> {
         self.shared.reset(bundle_id, Apply::Async).map(|_| ())
     }
 
     /// Sets every app back to 100 %, unmuted and centred without waiting; each keeps its
-    /// equalizer choice and the master equalizer stays. The Settings button "Reset all"
-    /// (`saved_count`).
+    /// equalizer choice and the master equalizer stays.
     pub fn reset_volumes(&self) {
         self.shared.reset_volumes(Apply::Async);
     }
 
     /// Sets an app back to 100 % and unmuted without waiting; its balance and equalizer stay.
     pub fn reset_volume(&self, bundle_id: &str) -> Result<(), String> {
-        self.shared
-            .update(
-                bundle_id,
-                |setting| {
-                    *setting = volume_reset(*setting).with_balance(setting.balance.into());
-                },
-                Apply::Async,
-            )
-            .map(|_| ())
+        self.change_app(bundle_id, |setting| {
+            *setting = volume_reset(*setting).with_balance(setting.balance.into());
+        })
     }
 
     /// The output devices now and the default one's UID.
@@ -682,37 +655,35 @@ impl AudioHandle {
 
     /// Makes `uid` the default output device (the answer arrives with the next update).
     pub fn set_default_output(&self, uid: &str) -> Result<(), String> {
-        self.shared
-            .set_default_output(uid, Apply::Async)
-            .map(|_| ())
+        self.shared.set_default_output(uid, Apply::Async)?;
+        Ok(())
     }
 
     /// Plays `bundle_id` on `uid`, or on the system default with `None`.
     pub fn set_app_output(&self, bundle_id: &str, uid: Option<&str>) -> Result<(), String> {
-        self.shared
-            .set_app_output(bundle_id, uid, Apply::Async)
-            .map(|_| ())
+        self.shared.set_app_output(bundle_id, uid, Apply::Async)?;
+        Ok(())
     }
 
-    /// How many apps `reset_volumes` would change.
+    /// How many apps [`Self::reset_volumes`] would change.
     pub fn saved_count(&self) -> usize {
         self.shared.saved_count()
     }
 
-    /// Keeps passive level meters running for about a second; call it repeatedly while the
-    /// mixer or the media buttons are on screen. Returns at once.
+    /// Keeps passive level meters running for [`service::METER_LEASE`]; call it repeatedly while
+    /// the mixer or the media buttons are on screen. Returns at once.
     pub fn keep_metering(&self) {
         self.shared.keep_metering();
     }
 
-    /// Keeps the app meters and the device levels running for about a second; call it
+    /// Keeps the app meters and the device levels running for [`service::METER_LEASE`]; call it
     /// repeatedly while the sound panel is on screen (only there: it may record the mic).
     pub fn keep_panel(&self) {
         self.shared.keep_panel();
     }
 
-    /// `keep_panel` while the panel shows its strips: the device levels run even with the rows'
-    /// device controls closed.
+    /// [`Self::keep_panel`] while the panel shows its strips: the device levels run even with the
+    /// rows' device controls closed.
     pub fn keep_strips(&self) {
         self.shared.keep_strips();
     }
@@ -723,7 +694,7 @@ impl AudioHandle {
     }
 
     /// Tries the volume taps the audio server refused again each second for `period`, while
-    /// the user may be allowing audio capture; see `Shared::retry_refused_for`.
+    /// the user may be allowing audio capture; see [`Shared::retry_refused_for`].
     pub fn retry_refused_for(&self, period: std::time::Duration) {
         self.shared.retry_refused_for(period);
     }
@@ -738,7 +709,8 @@ impl AudioHandle {
         self.shared.device_controls_open()
     }
 
-    /// Opens or closes the device controls; closed, no device level runs (not even the mic).
+    /// Opens or closes the device controls; closed, no device level runs (not even the mic) unless
+    /// the strips show.
     pub fn set_device_controls_open(&self, open: bool) {
         self.shared.set_device_controls_open(open);
     }
@@ -802,8 +774,8 @@ impl AudioHandle {
         self.shared.set_device_volume(side, volume, None)
     }
 
-    /// `set_device_volume` for a step of a slider drag; `start` is the device's `device_level`
-    /// when the drag began.
+    /// [`Self::set_device_volume`] for a step of a slider drag; `start` is the device's
+    /// [`Self::device_level`] when the drag began.
     pub fn drag_device_volume(
         &self,
         side: toolcrab_platform::AudioSide,
@@ -823,6 +795,14 @@ impl AudioHandle {
         self.shared.app_level(bundle_id)
     }
 
+    /// The default device of `side` as the system last answered (`Missing` while stopped).
+    pub fn default_device(
+        &self,
+        side: toolcrab_platform::AudioSide,
+    ) -> toolcrab_platform::DefaultDevice {
+        self.shared.answered_default(side)
+    }
+
     /// The input devices now and the default one's UID.
     pub fn inputs(&self) -> (Vec<toolcrab_platform::OutputDevice>, Option<String>) {
         (self.shared.inputs(), self.shared.default_input())
@@ -839,31 +819,42 @@ impl AudioHandle {
     }
 
     /// The spectrum bands (0..=1, low first) of every playing metered app; keeps the taps
-    /// collecting samples while it is called. One reader only: the narrow mixer.
+    /// collecting samples while it is called.
     pub fn spectra(&self) -> std::collections::BTreeMap<String, [f32; service::spectrum::BANDS]> {
         self.shared.spectra()
     }
 
-    /// The system output mute (`None`: the device has no mute control, or not running).
+    /// The mute of the default device of `side` as the system last answered (`Absent` while
+    /// stopped).
+    pub fn device_mute(
+        &self,
+        side: toolcrab_platform::AudioSide,
+    ) -> toolcrab_platform::ControlState<bool> {
+        self.shared.answered_mute(side)
+    }
+
+    /// The system output mute (`None`: the device has no mute control, it could not be read, or
+    /// not running).
     pub fn output_muted(&self) -> Option<bool> {
         self.shared.output_muted()
     }
 
     /// Mutes or unmutes all sound (the system output mute) without waiting; `None` toggles.
-    /// The same path `audio.mute_all` uses.
     pub fn mute_all(&self, muted: Option<bool>) -> Result<bool, String> {
-        self.shared.mute_all(muted, Apply::Async)
+        let muted = self.shared.mute_all(muted, Apply::Async)?;
+        Ok(muted)
     }
 
-    /// The microphone mute (`None`: the input device has no mute control, or not running).
+    /// The microphone mute (`None`: the input device has no mute control, it could not be read,
+    /// or not running).
     pub fn input_muted(&self) -> Option<bool> {
         self.shared.input_muted()
     }
 
-    /// Mutes or unmutes the microphone without waiting; `None` toggles. The same path
-    /// `audio.mic_mute` uses.
+    /// Mutes or unmutes the microphone without waiting; `None` toggles.
     pub fn mic_mute(&self, muted: Option<bool>) -> Result<bool, String> {
-        self.shared.mic_mute(muted, Apply::Async)
+        let muted = self.shared.mic_mute(muted, Apply::Async)?;
+        Ok(muted)
     }
 
     /// The output balance, -100 (left) to 100 (right); `None`: the device has none.
@@ -881,7 +872,7 @@ impl AudioHandle {
         self.shared.set_output_balance(balance)
     }
 
-    /// True while at least one app's volume is being changed (a tap runs).
+    /// True while at least one app's sound is being changed (a volume tap runs).
     pub fn has_taps(&self) -> bool {
         self.shared.has_taps()
     }
@@ -906,7 +897,7 @@ impl Feature for AudioFeature {
         cfg!(test) || toolcrab_platform::capabilities().offers(self.needs())
     }
 
-    /// What the service offers now, so a command's `needs` follows the same session as its
+    /// What the service offers now, so what a command needs follows the same session as its
     /// handler (in tests, the fake one).
     fn offers(&self, capability: Option<toolcrab_platform::Capability>) -> bool {
         capability.is_none_or(|capability| self.shared.offers(capability))
@@ -980,14 +971,15 @@ impl Feature for AudioFeature {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use std::cell::Cell;
     use std::sync::Mutex;
     use std::time::{Duration, Instant};
     use toolcrab_core::duck::{DuckHold, Ducking};
     use toolcrab_core::{ErrorCode, Registry};
     use toolcrab_platform::equalizer::{BANDS, EqPreset};
     use toolcrab_platform::{
-        AudioProcess, AudioSide, AudioSnapshot, AudioSource, AudioWatch, OnAudioUpdate, Pid,
-        TapError, TapGain, TapMeter, VolumeTap,
+        AudioProcess, AudioSide, AudioSnapshot, AudioSource, AudioWatch, ControlState,
+        OnAudioUpdate, Pid, TapError, TapGain, TapMeter, VolumeTap,
     };
 
     pub(crate) use toolcrab_core::testing::TempDir;
@@ -1007,13 +999,27 @@ pub(crate) mod tests {
     pub(crate) struct FakeState {
         callback: Option<OnAudioUpdate>,
         snapshot: AudioSnapshot,
+        /// The sides whose default device the next snapshots cannot find, and why.
+        lookup_fails: std::collections::BTreeMap<AudioSide, TapError>,
+        /// The sides whose mute (whose volume) the next snapshots cannot read, and why.
+        mute_lookup_fails: std::collections::BTreeMap<AudioSide, TapError>,
+        volume_lookup_fails: std::collections::BTreeMap<AudioSide, TapError>,
         watches: usize,
+        /// The watches beside the service's own that live now, and all that ever came.
+        second_watches: usize,
+        looks: usize,
+        /// Why such a watch gets an error in place of its snapshot.
+        look_fails: Option<&'static str>,
+        /// The default output as last emitted, whether its lookup failed or not.
+        emitted_output: Option<String>,
         /// Live taps: pids → meter, and the device each plays to.
         taps: Vec<(Vec<u32>, Arc<TapMeter>, String)>,
         /// The output devices the next snapshot lists.
         outputs: Vec<toolcrab_platform::OutputDevice>,
         /// Each `set_default_output` call, in order.
         default_calls: Vec<String>,
+        /// Why the system refuses every `set_default_output`.
+        default_fails: Option<&'static str>,
         /// Every `start_tap` call, in order, when it came and the equalizer it was given.
         started: Vec<Vec<u32>>,
         /// The pids of the taps that were relative from the start.
@@ -1038,7 +1044,8 @@ pub(crate) mod tests {
         own_outputs: std::collections::BTreeMap<u32, String>,
         /// Each `set_output_mute` call, in order.
         mute_calls: Vec<bool>,
-        mute_fails: bool,
+        /// Why the system refuses every mute, of the output and of the input.
+        mute_fails: Option<&'static str>,
         /// The device's mute as the next snapshot reports it (`None`: no mute control).
         output_muted: Option<bool>,
         input_muted: Option<bool>,
@@ -1070,6 +1077,7 @@ pub(crate) mod tests {
         mic_tries: usize,
         /// What the microphone permission reads (`None`: not needed).
         mic_permission: Option<toolcrab_platform::Permission>,
+        mic_permission_reads: usize,
         /// Runs once, on the controller thread, when the next tap has started.
         on_start: Option<Box<dyn FnOnce() + Send>>,
     }
@@ -1093,15 +1101,23 @@ pub(crate) mod tests {
     #[derive(Clone, Default)]
     pub(crate) struct FakeSource(Arc<Mutex<FakeState>>);
 
-    struct FakeWatch(Arc<Mutex<FakeState>>);
+    /// The service's own watch, or one more beside it (`second`), which gets no later update.
+    struct FakeWatch {
+        state: Arc<Mutex<FakeState>>,
+        second: bool,
+    }
 
     impl AudioWatch for FakeWatch {}
 
     impl Drop for FakeWatch {
         fn drop(&mut self) {
-            let mut state = self.0.lock().unwrap();
-            state.watches -= 1;
-            state.callback = None;
+            let mut state = self.state.lock().unwrap();
+            if self.second {
+                state.second_watches -= 1;
+            } else {
+                state.watches -= 1;
+                state.callback = None;
+            }
         }
     }
 
@@ -1148,6 +1164,37 @@ pub(crate) mod tests {
         }
     }
 
+    impl FakeState {
+        /// Makes and keeps the snapshot with `processes` and the default output `output`.
+        fn read(&mut self, processes: Vec<AudioProcess>, output: Option<String>) -> AudioSnapshot {
+            let answered = |side, uid| match self.lookup_fails.get(&side) {
+                Some(error) => Err(error.clone()),
+                None => Ok(uid),
+            };
+            let mute = |side, muted: Option<bool>| match self.mute_lookup_fails.get(&side) {
+                Some(error) => ControlState::Failed(error.clone()),
+                None => muted.into(),
+            };
+            let volume = |side, volume: Option<f32>| match self.volume_lookup_fails.get(&side) {
+                Some(error) => ControlState::Failed(error.clone()),
+                None => volume.into(),
+            };
+            let snapshot = AudioSnapshot {
+                processes,
+                default_output: answered(AudioSide::Output, output).into(),
+                output_muted: mute(AudioSide::Output, self.output_muted),
+                input_muted: mute(AudioSide::Input, self.input_muted),
+                output_volume: volume(AudioSide::Output, self.output_volume),
+                outputs: self.outputs.clone(),
+                default_input: answered(AudioSide::Input, self.default_input.clone()).into(),
+                input_volume: volume(AudioSide::Input, self.input_volume),
+                inputs: self.inputs.clone(),
+            };
+            self.snapshot = snapshot.clone();
+            snapshot
+        }
+    }
+
     impl FakeSource {
         pub(crate) fn emit(&self, processes: Vec<AudioProcess>, output: Option<&str>) {
             // One delivery at a time, in the order the state changed.
@@ -1164,25 +1211,44 @@ pub(crate) mod tests {
             };
             let snapshot = {
                 let mut state = self.0.lock().unwrap();
-                let snapshot = AudioSnapshot {
-                    processes,
-                    default_output: output.map(str::to_string),
-                    output_muted: state.output_muted,
-                    input_muted: state.input_muted,
-                    output_volume: state.output_volume,
-                    outputs: state.outputs.clone(),
-                    default_input: state.default_input.clone(),
-                    input_volume: state.input_volume,
-                    inputs: state.inputs.clone(),
-                };
-                state.snapshot = snapshot.clone();
-                snapshot
+                state.emitted_output = output.map(str::to_string);
+                let output = state.emitted_output.clone();
+                state.read(processes, output)
             };
             callback(Ok(snapshot));
             let mut state = self.0.lock().unwrap();
             if state.watches > 0 {
                 state.callback = Some(callback);
             }
+        }
+
+        /// From the next snapshot on, the lookup of `side`'s default device fails with `error`
+        /// (`None`: it works again).
+        pub(crate) fn fail_lookup(&self, side: AudioSide, error: Option<TapError>) {
+            let fails = &mut self.0.lock().unwrap().lookup_fails;
+            match error {
+                Some(error) => fails.insert(side, error),
+                None => fails.remove(&side),
+            };
+        }
+
+        /// From the next snapshot on, the mute of `side`'s default device cannot be read because
+        /// of `error` (`None`: it can again).
+        pub(crate) fn fail_mute_lookup(&self, side: AudioSide, error: Option<TapError>) {
+            let fails = &mut self.0.lock().unwrap().mute_lookup_fails;
+            match error {
+                Some(error) => fails.insert(side, error),
+                None => fails.remove(&side),
+            };
+        }
+
+        /// Like [`Self::fail_mute_lookup`], for the volume.
+        fn fail_volume_lookup(&self, side: AudioSide, error: Option<TapError>) {
+            let fails = &mut self.0.lock().unwrap().volume_lookup_fails;
+            match error {
+                Some(error) => fails.insert(side, error),
+                None => fails.remove(&side),
+            };
         }
 
         /// Live taps as (pids, gain rounded to 4 places, to compare floats exactly).
@@ -1255,7 +1321,7 @@ pub(crate) mod tests {
                 let snapshot = &state.snapshot;
                 (snapshot.processes.clone(), snapshot.default_output.clone())
             };
-            self.emit(processes, output.as_deref());
+            self.emit(processes, output.uid());
         }
 
         /// The system volume changes (the volume keys); the watcher reports it.
@@ -1266,7 +1332,7 @@ pub(crate) mod tests {
                 let snapshot = &state.snapshot;
                 (snapshot.processes.clone(), snapshot.default_output.clone())
             };
-            self.emit(processes, output.as_deref());
+            self.emit(processes, output.uid());
         }
 
         /// The device's mute changes outside Toolcrab (the mute key); the watcher reports it.
@@ -1277,7 +1343,7 @@ pub(crate) mod tests {
                 let snapshot = &state.snapshot;
                 (snapshot.processes.clone(), snapshot.default_output.clone())
             };
-            self.emit(processes, output.as_deref());
+            self.emit(processes, output.uid());
         }
 
         fn mute_calls(&self) -> Vec<bool> {
@@ -1318,7 +1384,6 @@ pub(crate) mod tests {
                 .collect()
         }
 
-        /// The live tap meter of `pids`.
         fn tap_meter(&self, pids: &[u32]) -> Arc<TapMeter> {
             let state = self.0.lock().unwrap();
             let tap = state
@@ -1354,12 +1419,33 @@ pub(crate) mod tests {
         }
 
         fn watch(&self, on_update: OnAudioUpdate) -> Result<Box<dyn AudioWatch>> {
-            let snapshot = self.0.lock().unwrap().snapshot.clone();
-            on_update(Ok(snapshot));
             let mut state = self.0.lock().unwrap();
-            state.callback = Some(on_update);
-            state.watches += 1;
-            Ok(Box::new(FakeWatch(self.0.clone())))
+            let second = state.watches > 0;
+            let update = if second {
+                state.looks += 1;
+                state.second_watches += 1;
+                match state.look_fails {
+                    Some(why) => Err(anyhow::anyhow!(why)),
+                    None => {
+                        let processes = state.snapshot.processes.clone();
+                        let output = state.emitted_output.clone();
+                        Ok(state.read(processes, output))
+                    }
+                }
+            } else {
+                Ok(state.snapshot.clone())
+            };
+            drop(state);
+            on_update(update);
+            if !second {
+                let mut state = self.0.lock().unwrap();
+                state.callback = Some(on_update);
+                state.watches += 1;
+            }
+            Ok(Box::new(FakeWatch {
+                state: self.0.clone(),
+                second,
+            }))
         }
 
         fn start_tap(
@@ -1408,14 +1494,9 @@ pub(crate) mod tests {
         fn set_output_mute(&self, muted: bool) -> Result<()> {
             let (processes, output) = {
                 let mut state = self.0.lock().unwrap();
-                let failure = if state.mute_fails {
-                    Some("the audio server said no")
-                } else if state.output_muted.is_none() {
-                    Some("this output device has no mute control")
-                } else {
-                    None
-                };
-                if let Some(failure) = failure {
+                let no_control = state.output_muted.is_none();
+                let no_control = no_control.then_some("this output device has no mute control");
+                if let Some(failure) = state.mute_fails.or(no_control) {
                     state.mute_calls.push(muted);
                     anyhow::bail!(failure);
                 }
@@ -1424,20 +1505,27 @@ pub(crate) mod tests {
                 (snapshot.processes.clone(), snapshot.default_output.clone())
             };
             // Like the real watcher: the device reports its new state, then the call counts as done.
-            self.emit(processes, output.as_deref());
+            self.emit(processes, output.uid());
             self.0.lock().unwrap().mute_calls.push(muted);
             Ok(())
         }
 
         fn set_default_output(&self, uid: &str) -> Result<()> {
-            self.0.lock().unwrap().default_calls.push(uid.to_string());
-            Ok(())
+            let mut state = self.0.lock().unwrap();
+            state.default_calls.push(uid.to_string());
+            match state.default_fails {
+                Some(failure) => anyhow::bail!(failure),
+                None => Ok(()),
+            }
         }
 
         fn set_input_mute(&self, muted: bool) -> Result<()> {
             let (processes, output) = {
                 let mut state = self.0.lock().unwrap();
                 state.mic_calls.push(muted);
+                if let Some(failure) = state.mute_fails {
+                    anyhow::bail!(failure);
+                }
                 if state.input_muted.is_none() {
                     anyhow::bail!("this input device has no mute control");
                 }
@@ -1445,7 +1533,7 @@ pub(crate) mod tests {
                 let snapshot = &state.snapshot;
                 (snapshot.processes.clone(), snapshot.default_output.clone())
             };
-            self.emit(processes, output.as_deref());
+            self.emit(processes, output.uid());
             Ok(())
         }
 
@@ -1496,9 +1584,9 @@ pub(crate) mod tests {
         }
 
         fn microphone(&self) -> toolcrab_platform::Permission {
-            self.0
-                .lock()
-                .unwrap()
+            let mut state = self.0.lock().unwrap();
+            state.mic_permission_reads += 1;
+            state
                 .mic_permission
                 .unwrap_or(toolcrab_platform::Permission::NotNeeded)
         }
@@ -1531,6 +1619,7 @@ pub(crate) mod tests {
                 .collect()
         }
 
+        /// Decision record: `docs/adr/0033-audio-level-meters.md`.
         fn start_meter(&self, pids: &[Pid]) -> Result<Box<dyn VolumeTap>, TapError> {
             let mut state = self.0.lock().unwrap();
             state.meter_tries += 1;
@@ -1538,7 +1627,9 @@ pub(crate) mod tests {
             if !there.iter().any(|process| pids.contains(&process.pid)) {
                 return Err(TapError::ProcessesGone);
             }
-            // Audio capture is one permission for both kinds of taps.
+            if state.fail_with == Some(TapError::NoAudioThread) {
+                return Err(TapError::NoAudioThread);
+            }
             let refused = matches!(state.fail_with, Some(TapError::Refused { .. }));
             if state.fail_meters || refused {
                 return Err(TapError::Refused {
@@ -1623,23 +1714,33 @@ pub(crate) mod tests {
         registry.dispatch(Command::new(name, args))
     }
 
-    /// The numbers of `pids`, as the fake records them.
     fn raw(pids: &[Pid]) -> Vec<u32> {
         pids.iter().map(|pid| pid.0).collect()
     }
 
-    /// Waits until the controller thread has caught up (10 s at most).
+    /// Waits until `done` (10 s at most).
     pub(crate) fn wait_until(what: &str, done: impl Fn() -> bool) {
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while !done() {
-            assert!(Instant::now() < deadline, "timed out waiting for {what}");
-            std::thread::sleep(Duration::from_millis(2));
-        }
+        wait_until_within(what, Duration::from_secs(10), done);
     }
 
     /// Waits until the controller thread has handled everything queued before this call.
     pub(crate) fn drained(setup: &Setup) {
         setup.handle.shared.handled();
+    }
+
+    /// Waits until the controller has written every change queued before this call and is done with
+    /// what follows the write.
+    pub(crate) fn no_save_due(setup: &Setup) {
+        wait_until("no save due", || !setup.handle.shared.save_due());
+    }
+
+    /// Asserts that the controller does nothing more by itself: no retry, poll, lease end or write
+    /// is due, so only a new message can change anything.
+    ///
+    /// Decision record: `docs/adr/0131-tests-wait-on-state.md`.
+    fn nothing_scheduled(setup: &Setup, what: &str) {
+        no_save_due(setup);
+        assert_eq!(setup.handle.shared.next_wake(), None, "{what}");
     }
 
     fn wait_until_within(what: &str, limit: Duration, done: impl Fn() -> bool) {
@@ -1681,6 +1782,20 @@ pub(crate) mod tests {
         wait_until("input", || setup.handle.inputs().1.is_some());
     }
 
+    /// From the next snapshot on, `uid` is the default input (`None`: there is none).
+    pub(crate) fn give_default_input(setup: &Setup, uid: Option<&str>) {
+        setup.source.0.lock().unwrap().default_input = uid.map(str::to_string);
+    }
+
+    /// The speakers and the microphone have a mute control, both off, and there is a second output
+    /// device; call it before the start.
+    pub(crate) fn give_mutes_and_desk(setup: &Setup) {
+        let mut state = setup.source.0.lock().unwrap();
+        state.outputs = vec![device("speakers", "Speakers"), device("desk", "Desk")];
+        state.output_muted = Some(false);
+        state.input_muted = Some(false);
+    }
+
     /// The output device has a balance control, at `balance`.
     pub(crate) fn give_output_balance(setup: &Setup, balance: i32) {
         setup.source.0.lock().unwrap().balance = Some(service::balance_to_platform(balance));
@@ -1715,7 +1830,8 @@ pub(crate) mod tests {
         start(&mut setup);
         setup.source.emit(loud_scene(), Some("speakers"));
         wait_until("rows", || setup.handle.apps().len() == 4);
-        std::thread::sleep(Duration::from_millis(50));
+        drained(&setup);
+        nothing_scheduled(&setup, "no meter is about to start");
         assert!(
             setup.source.meters().is_empty(),
             "nothing before the mixer asks"
@@ -1724,7 +1840,6 @@ pub(crate) mod tests {
         wait_until("meters", || setup.source.meters().len() == 2);
         let mut meters = setup.source.meters();
         meters.sort();
-        // Zoom plays but is deny-listed; the daemon is silent.
         assert_eq!(meters, [vec![101, 102], vec![200]]);
         assert!(setup.source.taps().is_empty(), "no volume taps");
     }
@@ -1817,14 +1932,52 @@ pub(crate) mod tests {
     fn renewed_requests_keep_the_meters_running() {
         let mut setup = setup("au-meter-renew");
         metered(&mut setup);
-        let first = setup.source.meter_on(&[200]);
-        for _ in 0..15 {
-            std::thread::sleep(Duration::from_millis(100));
+        let meters = || setup.source.0.lock().unwrap().meters.clone();
+        stays_over_lease_ends(
+            &setup,
+            || setup.handle.keep_metering(),
+            meters,
+            |before| {
+                let now = meters();
+                now.len() == 2
+                    && before.len() == 2
+                    && now.iter().zip(before).all(|(a, b)| Arc::ptr_eq(&a.1, &b.1))
+            },
+            "the same two meters",
+        );
+    }
+
+    #[test]
+    fn a_renewed_request_moves_the_end_the_controller_waits_for() {
+        let mut setup = setup("au-meter-renew-end");
+        metered(&mut setup);
+        let half = service::METER_LEASE / 2;
+        let next_wake = || setup.handle.shared.next_wake();
+        let moved_four_times = || {
+            let mut renewed = Instant::now();
             setup.handle.keep_metering();
-        }
+            drained(&setup);
+            for _ in 0..4 {
+                wait_until("half of the lease", || {
+                    next_wake().is_none_or(|left| left <= half)
+                });
+                let asked = Instant::now();
+                setup.handle.keep_metering();
+                let left = next_wake();
+                if renewed.elapsed() >= service::METER_LEASE || asked.elapsed() >= half {
+                    return false;
+                }
+                assert!(
+                    left.is_some_and(|left| left > half),
+                    "the controller waits for the renewed end: {left:?}"
+                );
+                renewed = asked;
+            }
+            true
+        };
         assert!(
-            Arc::ptr_eq(&first, &setup.source.meter_on(&[200])),
-            "the same meter after 1.5 s, longer than one lease"
+            (0..5).any(|_| moved_four_times()),
+            "this test never renewed in time"
         );
     }
 
@@ -1852,7 +2005,8 @@ pub(crate) mod tests {
         setup.source.emit(loud_scene(), Some("speakers"));
         wait_until("rows", || setup.handle.apps().len() == 4);
         setup.handle.keep_metering();
-        std::thread::sleep(Duration::from_millis(50));
+        drained(&setup);
+        assert!(meter_tries(&setup) >= 1, "tried");
         assert!(setup.source.meters().is_empty());
         for app in setup.handle.apps() {
             assert_eq!(app.tap_error, None, "{}", app.name);
@@ -1963,12 +2117,60 @@ pub(crate) mod tests {
 
     /// Renews the meters' lease, as the mixer does while shown, until `done` (3 s at most).
     fn keep_metering_until(setup: &Setup, what: &str, done: impl Fn() -> bool) {
-        let deadline = Instant::now() + Duration::from_secs(3);
-        while !done() {
-            assert!(Instant::now() < deadline, "timed out waiting for {what}");
-            setup.handle.keep_metering();
-            std::thread::sleep(Duration::from_millis(20));
-        }
+        renew_until(what, || setup.handle.keep_metering(), done);
+    }
+
+    /// Calls `renew` again and again until `done` (3 s at most).
+    fn renew_until(what: &str, renew: impl Fn(), done: impl Fn() -> bool) {
+        wait_until_within(what, Duration::from_secs(3), || {
+            done() || {
+                renew();
+                false
+            }
+        });
+    }
+
+    /// Asserts that `same` holds for what `read` gave, after the controller has acted by itself at
+    /// the old ends of two leases. `renew` runs all the time and sends the controller no message
+    /// while the lease runs. An attempt in which this test itself let the lease lapse does not count.
+    ///
+    /// Decision record: `docs/adr/0131-tests-wait-on-state.md`.
+    fn stays_over_lease_ends<T>(
+        setup: &Setup,
+        renew: impl Fn(),
+        read: impl Fn() -> T,
+        same: impl Fn(&T) -> bool,
+        what: &str,
+    ) {
+        let shared = &setup.handle.shared;
+        let lasted = || {
+            let renewed = Cell::new(Instant::now());
+            renew();
+            drained(setup);
+            let before = read();
+            let ended = shared.lone_rounds();
+            let lapsed = Cell::new(false);
+            wait_until("two old lease ends", || {
+                let last = renewed.replace(Instant::now());
+                renew();
+                lapsed.set(last.elapsed() >= service::METER_LEASE);
+                lapsed.get() || shared.lone_rounds() >= ended + 2
+            });
+            let stayed = same(&before);
+            if lapsed.get() || renewed.get().elapsed() >= service::METER_LEASE {
+                return false;
+            }
+            assert!(stayed, "{what}");
+            true
+        };
+        assert!(
+            (0..5).any(|_| lasted()),
+            "this test never renewed in time: {what}"
+        );
+    }
+
+    fn meter_tries(setup: &Setup) -> usize {
+        setup.source.0.lock().unwrap().meter_tries
     }
 
     #[test]
@@ -1979,7 +2181,8 @@ pub(crate) mod tests {
         setup.source.emit(loud_scene(), Some("speakers"));
         wait_until("rows", || setup.handle.apps().len() == 4);
         setup.handle.keep_metering();
-        std::thread::sleep(Duration::from_millis(100));
+        drained(&setup);
+        assert!(meter_tries(&setup) >= 1, "tried");
         assert!(setup.source.meters().is_empty());
         setup.source.fail_meters(false);
         let fixed = Instant::now();
@@ -2002,10 +2205,8 @@ pub(crate) mod tests {
         keep_metering_until(&setup, "browser meter", || {
             setup.source.meters() == [vec![101, 102]]
         });
-        // Music starts playing later.
         setup.source.emit(loud_scene(), Some("speakers"));
         keep_metering_until(&setup, "music meter", || setup.source.meters().len() == 2);
-        // The browser's sound moves to a new helper.
         let mut moved = loud_scene();
         moved.push(process(103, None, true));
         setup.source.emit(moved, Some("speakers"));
@@ -2017,7 +2218,6 @@ pub(crate) mod tests {
             2,
             "the old browser meter is gone"
         );
-        // Music stops: its meter goes.
         setup.source.emit(scene(), Some("speakers"));
         keep_metering_until(&setup, "music meter gone", || {
             setup.source.meters().len() == 1
@@ -2130,7 +2330,6 @@ pub(crate) mod tests {
             error.message
         );
         assert_eq!(setup.handle.input_muted(), None);
-        // A new default input with a mute control, muted from outside.
         setup.source.0.lock().unwrap().input_muted = Some(true);
         setup.source.emit(scene(), Some("speakers"));
         wait_until("new input device read", || {
@@ -2252,7 +2451,6 @@ pub(crate) mod tests {
             cx.set_global(ui::contract::AudioUi(model));
         });
 
-        // The controller hangs in another change, so an answer would come after the 3 s only.
         let (entered, permit) = gate_balance_sets(&setup);
         assert_eq!(setup.handle.set_output_balance(-50), Ok(-50));
         let wait = Duration::from_secs(10);
@@ -2406,7 +2604,6 @@ pub(crate) mod tests {
         assert_eq!(setup.handle.set_output_balance(60), Ok(60));
         setup.handle.refresh_balance();
         permit.send(()).unwrap();
-        // The second set has started, so the first one's answer is handled.
         entered.recv_timeout(wait).expect("the second set started");
         assert_eq!(balance_calls(&setup), [0.25]);
         assert_eq!(
@@ -2426,14 +2623,12 @@ pub(crate) mod tests {
             "read after the set"
         );
 
-        // A read that went out before a set does not show the old value over it.
         let (entered, permit) = gate_balance_sets(&setup);
         assert_eq!(setup.handle.set_output_balance(-20), Ok(-20));
         entered.recv_timeout(wait).expect("the set started");
         setup.handle.refresh_balance();
         assert_eq!(setup.handle.set_output_balance(30), Ok(30));
         permit.send(()).unwrap();
-        // The second set has started: the read queued between them is handled.
         entered.recv_timeout(wait).expect("the second set started");
         assert_eq!(
             setup.handle.output_balance(),
@@ -2480,24 +2675,20 @@ pub(crate) mod tests {
         let setup = with_balance("au-balance-reread", Some(0.5));
         let reads = || setup.source.0.lock().unwrap().balance_reads;
         let before = reads();
-        // The same device again (a volume change): not read.
         setup.source.external_volume(Some(0.3));
         setup.source.emit(scene(), Some("speakers"));
-        std::thread::sleep(Duration::from_millis(30));
+        drained(&setup);
         assert_eq!(reads(), before);
-        // A new default device with its own balance.
         setup.source.0.lock().unwrap().balance = Some(1.0);
         setup.source.emit(scene(), Some("headphones"));
         wait_until("new device", || setup.handle.output_balance() == Some(100));
         assert_eq!(reads(), before + 1);
-        // Changed in the Sound settings: only a refresh sees it.
         setup.source.0.lock().unwrap().balance = Some(0.25);
         setup.source.emit(scene(), Some("headphones"));
-        std::thread::sleep(Duration::from_millis(30));
+        drained(&setup);
         assert_eq!(setup.handle.output_balance(), Some(100));
         setup.handle.refresh_balance();
         wait_until("refreshed", || setup.handle.output_balance() == Some(-50));
-        // No device at all: read again, and there is no balance.
         let before = reads();
         setup.source.0.lock().unwrap().balance = None;
         setup.source.emit(scene(), None);
@@ -2530,10 +2721,74 @@ pub(crate) mod tests {
     #[test]
     fn a_failed_mute_is_the_command_error_and_changes_nothing() {
         let mut setup = with_mute("au-mute-fail");
-        setup.source.0.lock().unwrap().mute_fails = true;
+        setup.source.0.lock().unwrap().mute_fails = Some("the audio server said no");
         let error = run(&mut setup.registry, MUTE_ALL, json!({ "muted": true })).unwrap_err();
         assert!(error.message.contains("said no"), "{}", error.message);
         assert_eq!(setup.handle.output_muted(), Some(false));
+    }
+
+    #[test]
+    fn a_mute_the_system_refuses_is_logged_once_and_says_so() {
+        use toolcrab_core::testing::{capture_logs, logged};
+        const WHY: &str = "the mute was refused with 0x2a";
+        capture_logs();
+        let lines = || {
+            let mut lines = logged();
+            lines.retain(|line| line.contains(WHY));
+            lines
+        };
+        let mut setup = setup("au-mute-one-line");
+        {
+            let mut state = setup.source.0.lock().unwrap();
+            state.output_muted = Some(false);
+            state.input_muted = Some(false);
+        }
+        started(&mut setup);
+        wait_until("the mutes", || {
+            setup.handle.output_muted() == Some(false) && setup.handle.input_muted() == Some(false)
+        });
+        run(&mut setup.registry, MUTE_ALL, json!({ "muted": false })).unwrap();
+        setup.source.0.lock().unwrap().mute_fails = Some(WHY);
+        let output = format!("cannot change the output mute: {WHY}");
+        let microphone = format!("cannot change the microphone mute: {WHY}");
+        for (name, line) in [(MUTE_ALL, &output), (MIC_MUTE, &microphone)] {
+            let before = lines().len();
+            let refused = run(&mut setup.registry, name, json!({})).unwrap_err();
+            assert_eq!(&lines()[before..], std::slice::from_ref(line), "{name}");
+            assert_eq!(refused.message, WHY, "{name}: the caller's text");
+            assert_eq!(refused.code, ErrorCode::Failed, "{name}");
+            assert!(refused.is_logged(), "{name}: the app's buttons add no line");
+        }
+
+        let before = lines().len();
+        assert_eq!(setup.handle.mute_all(None), Ok(true), "the panel's button");
+        assert_eq!(setup.handle.mic_mute(None), Ok(true));
+        drained(&setup);
+        assert_eq!(lines()[before..], [output, microphone]);
+    }
+
+    #[test]
+    fn a_mute_that_never_reached_the_system_is_left_for_the_caller_to_log() {
+        let mut none = setup("au-mute-unlogged");
+        started(&mut none);
+        for name in [MUTE_ALL, MIC_MUTE] {
+            let refused = run(&mut none.registry, name, json!({})).unwrap_err();
+            assert!(refused.message.contains("no mute control"), "{refused}");
+            assert!(!refused.is_logged(), "{name}");
+        }
+
+        let mut slow = with_balance("au-mute-no-answer", Some(0.5));
+        slow.source.external_mute(Some(false));
+        wait_until("the mute", || slow.handle.output_muted() == Some(false));
+        let (entered, permit) = gate_balance_sets(&slow);
+        assert_eq!(slow.handle.set_output_balance(-50), Ok(-50));
+        let wait = Duration::from_secs(10);
+        entered.recv_timeout(wait).expect("the set started");
+        let refused = run(&mut slow.registry, MUTE_ALL, json!({})).unwrap_err();
+        assert!(refused.message.contains("did not answer"), "{refused}");
+        assert!(!refused.is_logged(), "no answer in time");
+        slow.source.0.lock().unwrap().balance_gate = None;
+        permit.send(()).unwrap();
     }
 
     fn device(uid: &str, name: &str) -> toolcrab_platform::OutputDevice {
@@ -2570,6 +2825,229 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn outputs_tell_no_default_device_from_one_that_could_not_be_read() {
+        let mut setup = with_devices("au-outputs-unread");
+        let mut listed = |error: Option<TapError>, output| {
+            setup.source.fail_lookup(AudioSide::Output, error);
+            setup.source.emit(scene(), output);
+            drained(&setup);
+            run(&mut setup.registry, OUTPUTS, json!({})).unwrap()
+        };
+        let speakers = |rest: Value| {
+            let mut row =
+                json!({ "id": "speakers", "name": "Speakers", "transport": "headphones" });
+            let rest = rest.as_object().unwrap().clone();
+            row.as_object_mut().unwrap().extend(rest);
+            row
+        };
+        let present = listed(None, Some("speakers"));
+        assert_eq!(present[0], speakers(json!({ "default": true })));
+        let missing = listed(None, None);
+        assert_eq!(missing[0], speakers(json!({ "default": false })));
+
+        let step = "find the listed output";
+        let failed = TapError::Failed { step, status: -50 };
+        let unread = listed(Some(failed.clone()), Some("speakers"));
+        let why = json!({ "default": null, "default_error": failed.to_string() });
+        assert_eq!(unread[0], speakers(why));
+        assert_eq!(unread[1]["default_error"], unread[0]["default_error"]);
+        assert!(failed.to_string().contains("0xffffffce"), "with its code");
+        assert_eq!(listed(None, Some("speakers")), present, "it works again");
+    }
+
+    /// The captured log lines that hold `text`.
+    fn lines_with(text: &str) -> Vec<String> {
+        let mut lines = toolcrab_core::testing::logged();
+        lines.retain(|line| line.contains(text));
+        lines
+    }
+
+    /// Runs a command as the app's own buttons do: an error without the mark is logged with the
+    /// command's name.
+    fn pressed(
+        setup: &mut Setup,
+        name: &str,
+        args: Value,
+    ) -> Result<Value, toolcrab_core::CommandError> {
+        let answer = run(&mut setup.registry, name, args);
+        if let Err(error) = &answer
+            && !error.is_logged()
+        {
+            log::error!("{name}: {}", error.message);
+        }
+        answer
+    }
+
+    #[test]
+    fn an_output_switch_the_system_refuses_is_logged_once_and_says_so() {
+        const WHY: &str = "the switch was refused with 0x2b";
+        const LINE: &str = "cannot switch the output device: the switch was refused with 0x2b";
+        toolcrab_core::testing::capture_logs();
+        let mut setup = with_devices("au-switch-one-line");
+        let to = |device: &str| json!({ "device": device });
+        pressed(&mut setup, SET_OUTPUT, to("desk")).unwrap();
+        let switches = lines_with("cannot switch the output device");
+        assert!(switches.is_empty(), "{switches:?}");
+        let unknown = pressed(&mut setup, SET_OUTPUT, to("no-such-output")).unwrap_err();
+        assert_eq!(
+            lines_with("no-such-output"),
+            [format!("{SET_OUTPUT}: {}", unknown.message)],
+            "the caller's line"
+        );
+
+        setup.source.0.lock().unwrap().default_fails = Some(WHY);
+        let refused = pressed(&mut setup, SET_OUTPUT, to("desk")).unwrap_err();
+        assert_eq!(lines_with(WHY), [LINE]);
+        assert_eq!(refused.message, WHY, "the caller's text");
+        assert_eq!(refused.code, ErrorCode::Failed);
+
+        assert_eq!(setup.handle.set_default_output("desk"), Ok(()));
+        drained(&setup);
+        assert_eq!(lines_with(WHY), [LINE, LINE], "the mixer's picker");
+    }
+
+    #[test]
+    fn an_output_switch_without_an_answer_is_left_for_the_caller_to_log() {
+        let mut slow = with_balance("au-switch-no-answer", Some(0.5));
+        slow.source.0.lock().unwrap().outputs = vec![device("desk", "Desk")];
+        slow.source.emit(scene(), Some("speakers"));
+        drained(&slow);
+        let (entered, permit) = gate_balance_sets(&slow);
+        assert_eq!(slow.handle.set_output_balance(-50), Ok(-50));
+        let wait = Duration::from_secs(10);
+        entered.recv_timeout(wait).expect("the set started");
+        let to_desk = json!({ "device": "desk" });
+        let refused = run(&mut slow.registry, SET_OUTPUT, to_desk).unwrap_err();
+        assert_eq!(
+            refused.message,
+            "the audio server did not answer within 3 seconds"
+        );
+        assert!(!refused.is_logged());
+        slow.source.0.lock().unwrap().balance_gate = None;
+        permit.send(()).unwrap();
+    }
+
+    /// Two devices and one app, `id`, which no other test's log lines name; the master is on.
+    fn with_app_of_its_own(name: &str, id: &str) -> Setup {
+        toolcrab_core::testing::capture_logs();
+        let mut setup = setup(name);
+        setup.source.0.lock().unwrap().outputs =
+            vec![device("speakers", "Speakers"), device("desk", "Desk")];
+        start(&mut setup);
+        setup
+            .source
+            .emit(vec![process(600, Some(id), false)], Some("speakers"));
+        wait_until("the app", || setup.handle.apps().len() == 1);
+        setup.handle.set_master_equalizer_on(true);
+        drained(&setup);
+        setup
+    }
+
+    /// Every command that starts a tap of `app` on the default device.
+    fn tap_commands(app: &str) -> [(&'static str, Value); 5] {
+        [
+            (SET, json!({ "app": app, "volume": 40 })),
+            (BALANCE, json!({ "app": app, "balance": 50 })),
+            (EQUALIZER, json!({ "app": app, "preset": "rock" })),
+            (MUTE, json!({ "app": app })),
+            (MASTER_EQUALIZER, json!({ "preset": "rock" })),
+        ]
+    }
+
+    #[test]
+    fn a_tap_that_does_not_start_is_logged_once_and_says_so() {
+        const APP: &str = "com.example.one-line";
+        let mut setup = with_app_of_its_own("au-tap-one-line", APP);
+        let to = |device: &str| json!({ "app": APP, "device": device });
+        for (name, args) in tap_commands(APP) {
+            pressed(&mut setup, name, args).unwrap();
+            assert_eq!(setup.source.taps().len(), 1, "{name}");
+            run(&mut setup.registry, RESET, json!({})).unwrap();
+            wait_until("no tap", || setup.source.taps().is_empty());
+            drained(&setup);
+        }
+        pressed(&mut setup, APP_OUTPUT, to("desk")).unwrap();
+        pressed(&mut setup, APP_OUTPUT, to("default")).unwrap();
+        wait_until("no routed tap", || setup.source.taps().is_empty());
+        drained(&setup);
+        assert!(lines_with(APP).is_empty(), "{:?}", lines_with(APP));
+
+        let step = "create the one-line tap";
+        for error in [
+            TapError::Refused { step, status: 42 },
+            TapError::Failed { step, status: 43 },
+        ] {
+            let why = error.to_string();
+            setup.source.fail_taps(Some(error));
+            for (name, args) in tap_commands(APP) {
+                let before = lines_with(&why).len();
+                let refused = pressed(&mut setup, name, args).unwrap_err();
+                let lines = lines_with(&why).split_off(before);
+                assert_eq!(lines.len(), 1, "{name}: {lines:?}");
+                assert!(lines[0].contains(APP), "{name}: {lines:?}");
+                assert_eq!(refused.message, why, "{name}: the caller's text");
+                assert_eq!(refused.code, ErrorCode::Failed, "{name}");
+                drained(&setup);
+            }
+        }
+
+        let error = TapError::NoAudioThread;
+        let before = lines_with(APP).len();
+        setup.source.fail_taps(Some(error.clone()));
+        let refused = pressed(&mut setup, APP_OUTPUT, to("desk")).unwrap_err();
+        assert_eq!(
+            lines_with(APP)[before..],
+            [format!("{APP} cannot play on its chosen device ({error})")]
+        );
+        assert_eq!(
+            refused.message,
+            format!("{APP} on Desk: saved, not applied: {error}")
+        );
+    }
+
+    #[test]
+    fn a_tap_that_was_not_tried_has_one_log_line_whoever_wrote_it() {
+        const APP: &str = "com.example.not-tried";
+        let mut setup = with_app_of_its_own("au-tap-not-tried", APP);
+        let to_unknown = json!({ "app": APP, "device": "no-such-desk" });
+        let unknown = pressed(&mut setup, APP_OUTPUT, to_unknown).unwrap_err();
+        assert_eq!(
+            lines_with("no-such-desk"),
+            [format!("{APP_OUTPUT}: {}", unknown.message)]
+        );
+
+        let app = || vec![process(600, Some(APP), false)];
+        setup.source.emit(app(), None);
+        drained(&setup);
+        for (name, args) in tap_commands(APP) {
+            let before = toolcrab_core::testing::logged_here().len();
+            let refused = pressed(&mut setup, name, args).unwrap_err();
+            assert_eq!(refused.message, "there is no audio output device", "{name}");
+            assert_eq!(
+                toolcrab_core::testing::logged_here()[before..],
+                [format!("{name}: there is no audio output device")],
+                "the caller's line"
+            );
+            run(&mut setup.registry, RESET, json!({})).unwrap();
+        }
+        assert!(lines_with(APP).is_empty(), "{:?}", lines_with(APP));
+
+        let step = "find the output of a tap not tried";
+        let failed = TapError::Failed { step, status: -50 };
+        setup
+            .source
+            .fail_lookup(AudioSide::Output, Some(failed.clone()));
+        setup.source.emit(app(), Some("speakers"));
+        drained(&setup);
+        for (name, args) in tap_commands(APP) {
+            let refused = pressed(&mut setup, name, args).unwrap_err();
+            assert_eq!(refused.message, failed.to_string(), "{name}");
+            assert_eq!(lines_with(step), [failed.to_string()], "{name}: the lookup");
+            run(&mut setup.registry, RESET, json!({})).unwrap();
+        }
+    }
+
+    #[test]
     fn a_routed_app_plays_on_its_device_and_falls_back_while_it_is_gone() {
         let mut setup = with_devices("au-route");
         let routed = run(
@@ -2591,7 +3069,6 @@ pub(crate) mod tests {
             Some(false),
             "a routed tap is no duck tap"
         );
-        // The device goes: the app plays on the default again, never silent.
         setup.source.0.lock().unwrap().outputs = vec![device("speakers", "Speakers")];
         setup.source.emit(scene(), Some("speakers"));
         wait_until("no tap", || setup.source.taps().is_empty());
@@ -2610,14 +3087,12 @@ pub(crate) mod tests {
             }),
             "the choice stays, shown as not connected"
         );
-        // It comes back.
         setup.source.0.lock().unwrap().outputs =
             vec![device("speakers", "Speakers"), device("desk", "Desk")];
         setup.source.emit(scene(), Some("speakers"));
         wait_until("routed again", || {
             setup.source.tap_outputs() == [(vec![200], "desk".to_string())]
         });
-        // The default becomes that device: no routing needed.
         setup.source.emit(scene(), Some("desk"));
         wait_until("no tap on the default", || setup.source.taps().is_empty());
         run(
@@ -2687,7 +3162,6 @@ pub(crate) mod tests {
                 TapError::NoOutputDevice
             )
         );
-        // The retry comes after the backoff; the fallback right after it, with no new snapshot.
         wait_until("on the default", || {
             setup.source.tap_outputs() == [(vec![200], "speakers".to_string())]
         });
@@ -2737,6 +3211,7 @@ pub(crate) mod tests {
         assert_eq!(setup.source.taps(), [(vec![200], 0.25)], "the volume stays");
     }
 
+    /// Decision record: `docs/adr/0029-audio-command-answers.md`.
     #[test]
     fn a_route_neither_saved_nor_applied_says_so() {
         let mut setup = with_devices("au-route-unsaved");
@@ -2751,7 +3226,6 @@ pub(crate) mod tests {
             )
             .map_err(|error| error.message)
         };
-        // Applied but not saved: the route works, as before, and the error is logged.
         assert!(route(&mut setup, "desk").is_ok());
         assert!(route(&mut setup, "default").is_ok());
         // A route back to the default does not wait; a desk tap still there would serve the next.
@@ -2895,6 +3369,313 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_failed_device_lookup_is_logged_once_per_failure_and_keeps_the_apps() {
+        use toolcrab_core::testing::{capture_logs, logged};
+        capture_logs();
+        let setup = with_devices("au-lookup-log");
+        let step = "find the default test output";
+        let failed = TapError::Failed { step, status: -50 };
+        let lines = || logged().iter().filter(|line| line.contains(step)).count();
+        let read = |error: Option<&TapError>| {
+            setup.source.fail_lookup(AudioSide::Output, error.cloned());
+            setup.source.emit(scene(), Some("speakers"));
+            drained(&setup);
+            assert_eq!(setup.handle.apps().len(), 4, "the snapshot goes on");
+            assert_eq!(setup.handle.outputs().1.is_none(), error.is_some());
+            lines()
+        };
+        assert_eq!(read(None), 0);
+        assert_eq!(read(Some(&failed)), 1);
+        assert_eq!(read(Some(&failed)), 1, "the same failure");
+        assert_eq!(read(None), 1, "it works again");
+        assert_eq!(read(Some(&failed)), 2, "it failed again");
+        assert!(logged().contains(&failed.to_string()), "with its code");
+    }
+
+    /// The speakers and a microphone; then the lookup of both default devices fails with an error
+    /// of `step`, and the system reports nothing more.
+    fn with_unread_devices(name: &str, step: &'static str) -> Setup {
+        toolcrab_core::testing::capture_logs();
+        let setup = with_devices(name);
+        plug_in_mic(&setup);
+        for side in [AudioSide::Output, AudioSide::Input] {
+            let failed = TapError::Failed { step, status: -50 };
+            setup.source.fail_lookup(side, Some(failed));
+        }
+        setup.source.emit(scene(), Some("speakers"));
+        drained(&setup);
+        for side in [AudioSide::Output, AudioSide::Input] {
+            assert!(setup.handle.default_device(side).failure().is_some());
+        }
+        setup
+    }
+
+    #[test]
+    fn a_failed_default_lookup_is_tried_again_until_the_system_answers() {
+        use toolcrab_platform::DefaultDevice;
+        let step = "find a device that comes back";
+        let setup = with_unread_devices("au-lookup-again", step);
+        let state = || setup.source.0.lock().unwrap();
+        wait_until("two more tries", || state().looks >= 2);
+        drained(&setup);
+        assert_eq!(setup.handle.outputs().1, None);
+        assert_eq!(lines_with(step).len(), 2, "one line for each side");
+
+        for side in [AudioSide::Output, AudioSide::Input] {
+            setup.source.fail_lookup(side, None);
+        }
+        wait_until("both devices", || {
+            [AudioSide::Output, AudioSide::Input].map(|side| setup.handle.default_device(side))
+                == ["speakers", "mic"].map(|uid| DefaultDevice::Present(uid.into()))
+        });
+        assert_eq!(setup.handle.outputs().1.as_deref(), Some("speakers"));
+        drained(&setup);
+        nothing_scheduled(&setup, "no try after the answer");
+        assert_eq!(lines_with(step).len(), 2);
+        assert_eq!(state().second_watches, 0, "each try ends its watch");
+
+        setup.source.emit(scene(), Some("desk"));
+        drained(&setup);
+        let now = setup.handle.default_device(AudioSide::Output);
+        assert_eq!(now.uid(), Some("desk"), "the service still hears changes");
+    }
+
+    #[test]
+    fn a_missing_default_device_ends_the_tries() {
+        use toolcrab_platform::DefaultDevice;
+        let setup = with_unread_devices("au-lookup-missing", "find a device that is gone");
+        {
+            let mut state = setup.source.0.lock().unwrap();
+            state.lookup_fails.clear();
+            state.emitted_output = None;
+            state.default_input = None;
+        }
+        wait_until("both answers", || {
+            [AudioSide::Output, AudioSide::Input].map(|side| setup.handle.default_device(side))
+                == [DefaultDevice::Missing, DefaultDevice::Missing]
+        });
+        drained(&setup);
+        nothing_scheduled(&setup, "no try after the answer");
+    }
+
+    #[test]
+    fn a_default_lookup_that_waiting_cannot_cure_is_not_tried_again() {
+        let setup = with_unread_devices("au-lookup-stays", "find a device that stays away");
+        for side in [AudioSide::Output, AudioSide::Input] {
+            let ended = Some(TapError::NoAudioThread);
+            setup.source.fail_lookup(side, ended);
+        }
+        setup.source.emit(scene(), Some("speakers"));
+        drained(&setup);
+        nothing_scheduled(&setup, "no try");
+    }
+
+    #[test]
+    fn a_try_that_gets_no_snapshot_is_logged_once_and_the_tries_go_on() {
+        let setup = with_unread_devices("au-lookup-no-answer", "find a device in a dead system");
+        let state = || setup.source.0.lock().unwrap();
+        let why = "the test system answers nothing";
+        state().look_fails = Some(why);
+        wait_until("two more tries", || state().looks >= 2);
+        drained(&setup);
+        let line = format!("cannot look up the default devices again: {why}");
+        assert_eq!(lines_with(why), [line]);
+        assert_eq!(setup.handle.apps().len(), 4, "the last snapshot stays");
+        {
+            let mut state = state();
+            state.look_fails = None;
+            state.lookup_fails.clear();
+        }
+        wait_until("the speakers", || {
+            setup.handle.outputs().1.as_deref() == Some("speakers")
+        });
+    }
+
+    #[test]
+    fn a_failed_control_lookup_is_logged_once_per_device_side_and_control() {
+        use toolcrab_core::testing::{capture_logs, logged};
+        capture_logs();
+        let setup = with_devices("au-control-log");
+        plug_in_mic(&setup);
+        let step = "look up the test device's control";
+        let failed = TapError::Failed { step, status: -50 };
+        let lines = || logged().iter().filter(|line| line.contains(step)).count();
+        let read = |output: &str| {
+            setup.source.emit(scene(), Some(output));
+            drained(&setup);
+            lines()
+        };
+        assert_eq!(read("speakers"), 0);
+        let fail = |error: Option<&TapError>| {
+            for side in [AudioSide::Output, AudioSide::Input] {
+                setup.source.fail_mute_lookup(side, error.cloned());
+                setup.source.fail_volume_lookup(side, error.cloned());
+            }
+        };
+        fail(Some(&failed));
+        assert_eq!(read("speakers"), 4);
+        for side in ["output", "input"] {
+            for control in ["mute", "volume"] {
+                let line = format!("cannot read the {side} {control}: {failed}");
+                assert!(logged().contains(&line), "{line}");
+            }
+        }
+        assert_eq!(read("speakers"), 4, "the same failures");
+        assert_eq!(read("desk"), 6, "another output, the same input");
+        fail(None);
+        assert_eq!(read("desk"), 6, "it works again");
+        fail(Some(&failed));
+        assert_eq!(read("desk"), 10, "it failed again");
+        setup
+            .source
+            .fail_lookup(AudioSide::Output, Some(failed.clone()));
+        assert_eq!(read("desk"), 11, "the device's own failure says it all");
+    }
+
+    #[test]
+    fn a_mute_that_could_not_be_read_is_answered_with_the_systems_error() {
+        let mut setup = setup("au-mute-unread");
+        give_mutes_and_desk(&setup);
+        started(&mut setup);
+        plug_in_mic(&setup);
+        let failed = |status| {
+            let step = "look up the device's mute control";
+            TapError::Failed { step, status }
+        };
+        let read = |setup: &Setup| {
+            setup.source.emit(scene(), Some("speakers"));
+            drained(setup);
+        };
+        let keys = ["output_muted", "input_muted"];
+        let errors = ["output_mute_error", "input_mute_error"];
+        let status = |setup: &mut Setup| run(&mut setup.registry, STATUS, json!({})).unwrap();
+        read(&setup);
+        let known = status(&mut setup);
+        for (key, error) in keys.iter().zip(errors) {
+            assert_eq!(known[key], false);
+            assert!(known.get(error).is_none(), "{known}");
+        }
+
+        for (side, status) in [(AudioSide::Output, -50), (AudioSide::Input, 7)] {
+            setup.source.fail_mute_lookup(side, Some(failed(status)));
+        }
+        read(&setup);
+        assert_eq!(
+            [AudioSide::Output, AudioSide::Input].map(|side| setup.handle.device_mute(side)),
+            [
+                ControlState::Failed(failed(-50)),
+                ControlState::Failed(failed(7))
+            ]
+        );
+        let unread = status(&mut setup);
+        for ((side, code), (key, error)) in [("output", "0xffffffce"), ("input", "0x00000007")]
+            .into_iter()
+            .zip(keys.iter().zip(errors))
+        {
+            assert!(unread[key].is_null());
+            let why = unread[error].as_str().unwrap();
+            assert!(why.contains(code), "{why}");
+            let command = if side == "output" { MUTE_ALL } else { MIC_MUTE };
+            for args in [json!({}), json!({ "muted": true })] {
+                let refused = run(&mut setup.registry, command, args).unwrap_err();
+                let wanted = format!("cannot read the {side} mute: {why}");
+                assert_eq!(refused.message, wanted);
+            }
+        }
+        assert!(setup.source.mute_calls().is_empty());
+
+        for side in [AudioSide::Output, AudioSide::Input] {
+            setup.source.fail_mute_lookup(side, None);
+        }
+        read(&setup);
+        assert_eq!(status(&mut setup), known, "it works again");
+        setup
+            .source
+            .fail_mute_lookup(AudioSide::Output, Some(failed(-50)));
+        read(&setup);
+        setup.registry.sync(&|_| false);
+        assert_eq!(
+            setup.handle.device_mute(AudioSide::Output),
+            ControlState::Absent,
+            "forgotten while stopped"
+        );
+    }
+
+    #[test]
+    fn a_volume_that_could_not_be_read_is_not_a_device_without_a_volume() {
+        let mut setup = setup("au-volume-unread");
+        started(&mut setup);
+        let set = || setup.handle.set_device_volume(AudioSide::Output, 0.5);
+        setup.source.external_volume(None);
+        drained(&setup);
+        assert_eq!(set(), Err("this device has no volume control".into()));
+
+        let step = "look up the device's volume control";
+        let failed = TapError::Failed { step, status: -50 };
+        setup
+            .source
+            .fail_volume_lookup(AudioSide::Output, Some(failed.clone()));
+        setup.source.external_volume(Some(0.4));
+        drained(&setup);
+        assert_eq!(setup.handle.device_volume(AudioSide::Output), None);
+        assert_eq!(
+            set(),
+            Err(format!("cannot read the output volume: {failed}"))
+        );
+
+        setup.source.fail_volume_lookup(AudioSide::Output, None);
+        setup.source.external_volume(Some(0.4));
+        drained(&setup);
+        assert_eq!(set(), Ok(0.5));
+    }
+
+    #[test]
+    fn a_default_device_is_present_missing_or_failed_and_missing_while_stopped() {
+        use toolcrab_platform::DefaultDevice;
+        let mut setup = with_devices("au-default-device");
+        plug_in_mic(&setup);
+        let failed = |status| {
+            let step = "find a default device";
+            TapError::Failed { step, status }
+        };
+        let sides = |setup: &Setup| {
+            [AudioSide::Output, AudioSide::Input].map(|side| setup.handle.default_device(side))
+        };
+        let read = |setup: &Setup, output: Option<&str>| {
+            setup.source.emit(scene(), output);
+            drained(setup);
+            sides(setup)
+        };
+        let speakers = DefaultDevice::Present("speakers".into());
+        let mic = DefaultDevice::Present("mic".into());
+        assert_eq!(
+            read(&setup, Some("speakers")),
+            [speakers.clone(), mic.clone()]
+        );
+        assert_eq!(read(&setup, None), [DefaultDevice::Missing, mic.clone()]);
+
+        setup.source.fail_lookup(AudioSide::Output, Some(failed(1)));
+        let output_failed = DefaultDevice::Failed(failed(1));
+        assert_eq!(read(&setup, Some("speakers")), [output_failed.clone(), mic]);
+        setup.source.fail_lookup(AudioSide::Input, Some(failed(2)));
+        let input_failed = DefaultDevice::Failed(failed(2));
+        assert_eq!(
+            read(&setup, Some("speakers")),
+            [output_failed, input_failed.clone()],
+            "each side keeps its own error"
+        );
+        setup.source.fail_lookup(AudioSide::Output, None);
+        assert_eq!(read(&setup, Some("speakers")), [speakers, input_failed]);
+
+        setup.registry.sync(&|_| false);
+        assert_eq!(
+            sides(&setup),
+            [DefaultDevice::Missing, DefaultDevice::Missing],
+            "forgotten while stopped"
+        );
+    }
+
+    #[test]
     fn a_restart_on_another_default_output_posts_no_switch_notice() {
         let (mut setup, got) = with_notices("au-output-restart");
         setup.source.0.lock().unwrap().outputs =
@@ -2909,8 +3690,7 @@ pub(crate) mod tests {
             (Vec::new(), None),
             "forgotten while stopped"
         );
-        // The default changed while the feature was off.
-        setup.source.0.lock().unwrap().snapshot.default_output = Some("desk".into());
+        setup.source.0.lock().unwrap().snapshot.default_output = Some("desk".to_string()).into();
         start(&mut setup);
         wait_until("the desk", || {
             setup.handle.outputs().1.as_deref() == Some("desk")
@@ -3023,7 +3803,6 @@ pub(crate) mod tests {
         wait_until("mute key seen", || {
             setup.handle.output_muted() == Some(true)
         });
-        // A new default device without a mute control.
         setup.source.external_mute(None);
         setup.source.emit(scene(), Some("headphones"));
         wait_until("new device read", || setup.handle.output_muted().is_none());
@@ -3190,7 +3969,6 @@ pub(crate) mod tests {
         for (name, args, field, value) in cases {
             let mut setup = setup(&format!("au-gone-{field}"));
             started(&mut setup);
-            // Music's stream closes while the command waits for its tap.
             let shared = setup.handle.shared.clone();
             setup.source.0.lock().unwrap().on_start = Some(Box::new(move || {
                 let rows = shared.rows().into_iter();
@@ -3456,7 +4234,6 @@ pub(crate) mod tests {
         let setup = speakers_at_40("au-device-stale-mute");
         assert_eq!(setup.handle.set_device_volume(Output, 0.0), Ok(0.0));
         wait_until("muted", || setup.source.mute_calls() == [true]);
-        // A snapshot read before both changes landed arrives last.
         {
             let mut state = setup.source.0.lock().unwrap();
             state.output_muted = Some(false);
@@ -3712,7 +4489,6 @@ pub(crate) mod tests {
             "{}",
             error.message
         );
-        // Another snapshot does not retry the same target.
         setup.source.emit(scene(), Some("speakers"));
         wait_until("rows again", || setup.handle.apps().len() == 4);
         assert_eq!(setup.source.started().len(), 1);
@@ -3725,7 +4501,6 @@ pub(crate) mod tests {
         assert_eq!(music.volume, 100, "the failed change was put back");
         assert!(music.reason.unwrap().contains("refused"));
         assert!(matches!(music.tap_error, Some(TapError::Refused { .. })));
-        // The user tries again: it is retried once.
         setup.source.fail_taps(None);
         run(
             &mut setup.registry,
@@ -3735,6 +4510,47 @@ pub(crate) mod tests {
         .unwrap();
         assert_eq!(setup.source.started().len(), 2);
         assert_eq!(setup.source.taps(), [(vec![200], 0.36)]);
+    }
+
+    #[test]
+    fn a_failed_tap_gives_its_step_and_number_to_the_agent_and_once_to_the_log() {
+        use toolcrab_core::testing::{capture_logs, logged};
+        capture_logs();
+        for (name, error, detail) in [
+            (
+                "au-detail-refused",
+                TapError::Refused {
+                    step: "create the refused test tap",
+                    status: -50,
+                },
+                "(create the refused test tap, error -50)",
+            ),
+            (
+                "au-detail-failed",
+                TapError::Failed {
+                    step: "run the failed test step",
+                    status: 0x8889_0004_u32 as i32,
+                },
+                "could not run the failed test step (error 0x88890004)",
+            ),
+        ] {
+            let mut setup = setup(name);
+            started(&mut setup);
+            setup.source.fail_taps(Some(error));
+            let args = json!({ "app": "Music", "volume": 50 });
+            let answer = run(&mut setup.registry, SET, args).unwrap_err();
+            assert!(answer.message.contains(detail), "{}", answer.message);
+            let mut apps = setup.handle.apps().into_iter();
+            let music = apps.find(|app| app.name == "Music").unwrap();
+            let listed = commands::app_json(&music, None, None);
+            let reason = listed["reason"].as_str().unwrap();
+            assert!(reason.contains(detail), "{reason}");
+            setup.source.emit(scene(), Some("speakers"));
+            drained(&setup);
+            let lines = logged();
+            let ours = lines.iter().filter(|line| line.contains(detail));
+            assert_eq!(ours.count(), 1, "{detail}");
+        }
     }
 
     #[test]
@@ -3759,10 +4575,9 @@ pub(crate) mod tests {
         };
         assert!(refused());
         setup.handle.retry_refused_for(Duration::from_secs(5));
-        std::thread::sleep(Duration::from_millis(1300));
+        wait_until("tried again while allowing", || meter_tries(&setup) >= 1);
+        drained(&setup);
         assert!(refused(), "still refused: the notice stays");
-        let tries = setup.source.0.lock().unwrap().meter_tries;
-        assert!(tries >= 1, "tried again while allowing: {tries}");
         assert_eq!(
             setup.source.started().len(),
             1,
@@ -3794,7 +4609,6 @@ pub(crate) mod tests {
             .collect();
         setup.source.emit(without_browser, Some("speakers"));
         wait_until("tap removed on quit", || setup.source.taps().is_empty());
-        // It comes back: the remembered volume is applied again.
         setup.source.emit(scene(), Some("speakers"));
         wait_until("tap again", || {
             setup.source.taps() == [(vec![101, 102], 0.25)]
@@ -3972,9 +4786,30 @@ pub(crate) mod tests {
             (30, None),
             "the saved volume stays"
         );
-        std::thread::sleep(Duration::from_millis(1200));
+        nothing_scheduled(&setup, "healed: no more tries");
         assert_eq!(setup.source.taps().len(), 2, "no duplicate taps");
         assert_eq!(starts_on(&setup, &[200]), 2, "tried twice in all");
+    }
+
+    #[test]
+    fn a_saved_volume_comes_back_once_the_sound_server_answers_again() {
+        let failed = TapError::Failed {
+            step: "read the app's streams",
+            status: 111,
+        };
+        let mut setup = saved_volumes_failing("au-heal-server", failed.clone());
+        started(&mut setup);
+        let shown = || {
+            let mut apps = setup.handle.apps().into_iter();
+            let music = apps.find(|app| app.name == "Music").unwrap();
+            (music.volume, music.tap_error)
+        };
+        wait_until("the failure shows", || {
+            shown() == (30, Some(failed.clone()))
+        });
+        setup.source.fail_taps(None);
+        wait_until_within("healed", Duration::from_secs(3), || shown() == (30, None));
+        assert!(setup.source.taps().contains(&(vec![200], 0.09)));
     }
 
     #[test]
@@ -4010,7 +4845,7 @@ pub(crate) mod tests {
         );
         started(&mut setup);
         wait_until("first try", || starts_on(&setup, &[200]) == 1);
-        std::thread::sleep(Duration::from_millis(1500));
+        nothing_scheduled(&setup, "refused: no try is due");
         assert_eq!(starts_on(&setup, &[200]), 1, "no retry loop");
         assert!(setup.handle.apps().iter().any(|a| a.name == "Music"
             && matches!(a.tap_error, Some(TapError::Refused { .. }))));
@@ -4019,6 +4854,63 @@ pub(crate) mod tests {
         wait_until("retried on the user's change", || {
             setup.source.taps().contains(&(vec![200], 0.16))
         });
+    }
+
+    #[test]
+    fn a_saved_volume_is_tried_once_without_an_audio_thread() {
+        let mut setup = saved_volumes_failing("au-no-thread", TapError::NoAudioThread);
+        started(&mut setup);
+        wait_until("first try", || starts_on(&setup, &[200]) == 1);
+        nothing_scheduled(&setup, "no retry can help");
+        assert_eq!(starts_on(&setup, &[200]), 1);
+        let shown = || {
+            let mut apps = setup.handle.apps().into_iter();
+            let music = apps.find(|app| app.name == "Music").unwrap();
+            (music.volume, music.tap_error)
+        };
+        assert_eq!(shown(), (30, Some(TapError::NoAudioThread)));
+        setup.handle.set_volume(MUSIC, 40).unwrap();
+        wait_until("tried on the user's change", || {
+            starts_on(&setup, &[200]) == 2
+        });
+        nothing_scheduled(&setup, "and only once");
+    }
+
+    #[test]
+    fn a_duck_tap_is_tried_once_without_an_audio_thread() {
+        let (setup, ducking) = ducked_at_once("au-duck-no-thread");
+        setup.source.fail_taps(Some(TapError::NoAudioThread));
+        ducking.set(Some(0.2));
+        wait_until("tried", || starts_on(&setup, BROWSER) == 1);
+        nothing_scheduled(&setup, "no retry can help");
+        assert_eq!(starts_on(&setup, BROWSER), 1);
+        assert_eq!(app_named(&setup, "com.example.Browser").tap_error, None);
+    }
+
+    #[test]
+    fn a_route_is_tried_once_without_an_audio_thread() {
+        let setup = with_devices("au-route-no-thread");
+        setup.handle.set_volume(MUSIC, 50).unwrap();
+        wait_until("the volume", || starts_on(&setup, &[200]) == 1);
+        drained(&setup);
+        setup.source.fail_taps(Some(TapError::NoAudioThread));
+        let _ = setup.handle.set_app_output(MUSIC, Some("desk"));
+        wait_until("the default tried too", || starts_on(&setup, &[200]) == 3);
+        nothing_scheduled(&setup, "no retry can help");
+        assert_eq!(starts_on(&setup, &[200]), 3, "volume, desk, default");
+    }
+
+    #[test]
+    fn a_meter_is_tried_once_without_an_audio_thread() {
+        let mut setup = setup("au-meter-no-thread");
+        start(&mut setup);
+        setup.source.fail_taps(Some(TapError::NoAudioThread));
+        setup.source.emit(loud_scene(), Some("speakers"));
+        wait_until("rows", || setup.handle.apps().len() == 4);
+        setup.handle.keep_metering();
+        drained(&setup);
+        nothing_scheduled(&setup, "no retry can help");
+        assert_eq!(meter_tries(&setup), 2, "once for each playing app");
     }
 
     #[test]
@@ -4047,7 +4939,6 @@ pub(crate) mod tests {
         setup.handle.set_volume("com.apple.Music", 50).unwrap();
         // The service's own view of the tap: the fake records it a moment earlier.
         wait_until("tap", || setup.handle.has_taps());
-        // A slider drag: many changes in a row.
         for volume in [60, 70, 80, 90, 120] {
             setup.handle.set_volume("com.apple.Music", volume).unwrap();
         }
@@ -4226,8 +5117,12 @@ pub(crate) mod tests {
         assert_eq!(after, before, "the same taps at the same gains");
 
         starve(&new);
-        std::thread::sleep(Duration::from_millis(300));
-        drained(&setup);
+        let shared = &setup.handle.shared;
+        let checked = shared.starved_checks();
+        wait_until("a whole check of the starved tap", || {
+            shared.starved_checks() >= checked + 2
+        });
+        assert!(!new.take_starved_run(), "the check saw the starved run");
         assert_eq!(starts(&[200]), 2, "not again within a minute");
         assert_eq!(starts(&browser), 1, "the other app's tap is untouched");
         assert!(Arc::ptr_eq(&new, &setup.source.tap_meter(&[200])));
@@ -4805,7 +5700,6 @@ pub(crate) mod tests {
             "the same tap, a new balance"
         );
         assert_eq!(setup.source.started().len(), 1);
-        // Within the snap zone is the centre: at 100 % no tap is needed.
         let centred = run(
             &mut setup.registry,
             BALANCE,
@@ -4987,7 +5881,6 @@ pub(crate) mod tests {
             "rock, band 5 moved"
         );
         assert_eq!(generation(), before + 1);
-        // A drag: many quick edits, each value reaching the running tap.
         let mut last = generation();
         for db in -12..=12 {
             handle.set_equalizer_band("com.apple.Music", 0, db).unwrap();
@@ -5030,7 +5923,6 @@ pub(crate) mod tests {
             saved_file(&setup.dir).unwrap()["apps"]["com.apple.Music"]["equalizer"],
             "custom"
         );
-        // A preset again keeps the curve for "Custom".
         handle
             .set_equalizer("com.apple.Music", EqPreset::Jazz.into())
             .unwrap();
@@ -5045,7 +5937,6 @@ pub(crate) mod tests {
             music(&setup).equalizer_bands,
             [12, 4, 3, 1, -1, 7, 1, 3, 4, -12]
         );
-        // From Custom a band edit moves only that band.
         handle.set_equalizer_band("com.apple.Music", 4, 2).unwrap();
         assert_eq!(
             music(&setup).equalizer_bands,
@@ -5113,7 +6004,6 @@ pub(crate) mod tests {
             })
         });
         wait_until("flat custom: no tap", || setup.source.taps().is_empty());
-        // Under a preset the same call drops the preset for a flat Custom.
         handle
             .set_equalizer_bands("com.apple.Music", &curve)
             .unwrap();
@@ -5153,7 +6043,6 @@ pub(crate) mod tests {
         let curve = json!([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
         let refused = set(&mut setup, json!({ "preset": "rock", "bands": curve })).unwrap_err();
         assert!(refused.message.contains("only with"), "{}", refused.message);
-        // An explicit null counts as absent.
         for neither in [json!({}), json!({ "bands": null })] {
             let error = set(&mut setup, neither.clone()).unwrap_err();
             assert!(
@@ -5230,7 +6119,6 @@ pub(crate) mod tests {
             row["equalizer_bands"],
             json!([-12, 0, 0, 0, 0, 0, 0, 0, 0, 12])
         );
-        // The volume reset keeps the curve; `audio.reset` clears it.
         setup.handle.reset_volume("com.apple.Music").unwrap();
         assert_eq!(
             music(&setup).equalizer_bands,
@@ -5649,7 +6537,6 @@ pub(crate) mod tests {
         let app = music(&setup);
         assert_eq!((app.equalizer, app.equalizer_own), (EqChoice::Points, None));
         assert_eq!(app.equalizer_points.to_json(), points);
-        // A slider moved while the master's points play leaves the app's own points alone.
         setup
             .handle
             .set_equalizer_band("com.apple.Music", 0, 6)
@@ -5857,7 +6744,6 @@ pub(crate) mod tests {
     fn points_whose_tap_fails_go_back_to_the_points_before() {
         let mut setup = setup("au-handle-points-fail");
         started(&mut setup);
-        // A point at 0 dB is flat, so it needs no tap yet.
         let before = points(&[(500.0, 0.0)]);
         setup
             .handle
@@ -6018,7 +6904,7 @@ pub(crate) mod tests {
         entered: std::sync::mpsc::Receiver<Vec<u32>>,
     }
 
-    type Outcome = std::thread::JoinHandle<Result<EqSetting, String>>;
+    type Outcome = std::thread::JoinHandle<Result<EqSetting, service::Refused>>;
 
     impl Overlap {
         /// Only `followers` follow the master; the others play their own flat.
@@ -6120,7 +7006,6 @@ pub(crate) mod tests {
         let overlap = Overlap::new("au-overlap-second-refused", &[MUSIC]);
         let first = overlap.command(EqPreset::Rock);
         overlap.held(&[200]);
-        // The first one's tap is made again for the new device, and refused there.
         overlap.setup.source.emit(scene(), Some("headphones"));
         let second = overlap.command(EqPreset::Pop);
         overlap.start();
@@ -6463,7 +7348,6 @@ pub(crate) mod tests {
         let (seen, notices) = std::sync::mpsc::channel();
         let shared = setup.handle.shared.clone();
         setup.handle.on_change(move || {
-            // The module's stop gives a notice too, with no apps left.
             if let Some(app) = shared.apps().into_iter().find(|app| app.name == name) {
                 let _ = seen.send(shown(app));
             }
@@ -6502,7 +7386,6 @@ pub(crate) mod tests {
         let old = setup.source.tap_meter(&[200]);
         let notices = read_at_each_notice(&setup, "Music", |_| ());
 
-        // Heard before and not yet after: a level, which the meters' own polling shows.
         old.record(0.5, 0.5, Instant::now());
         starve(&old);
         wait_until("rebuilt", || setup.source.started_at(&[200]).len() == 2);
@@ -6974,7 +7857,7 @@ pub(crate) mod tests {
         let setup = refused_after("au-undone-allowed", |setup| {
             setup.handle.set_volume(MUSIC, 60).unwrap()
         });
-        let tries = || setup.source.0.lock().unwrap().meter_tries;
+        let tries = || meter_tries(&setup);
         assert_eq!(tries(), 0, "not before the user asks");
         setup.handle.retry_refused_for(Duration::from_secs(30));
         wait_until("two tries while still refused", || tries() >= 2);
@@ -6985,10 +7868,7 @@ pub(crate) mod tests {
         });
         assert_eq!(shown_and_saved_volume(&setup), (100, 100));
         assert!(setup.source.taps().is_empty(), "100 % needs no tap");
-        let answered = tries();
-        std::thread::sleep(Duration::from_millis(1300));
-        assert_eq!(tries(), answered, "nothing refused: no more tries");
-        // The next change starts its tap, also on the target refused before.
+        nothing_scheduled(&setup, "nothing refused: no more tries");
         setup.handle.set_volume(MUSIC, 50).unwrap();
         drained(&setup);
         assert_eq!(setup.source.taps(), [(vec![200], 0.25)]);
@@ -7003,11 +7883,7 @@ pub(crate) mod tests {
         started(&mut retrying);
         retrying.handle.retry_refused_for(Duration::from_secs(30));
         for (what, setup) in [("refused", refused), ("retrying", retrying)] {
-            // The delayed save of the changes gives a notice of its own.
-            std::thread::sleep(Duration::from_secs(1));
-            let notices = read_at_each_notice(&setup, "Music", |_| ());
-            let polled = notices.recv_timeout(Duration::from_millis(1500));
-            assert!(polled.is_err(), "{what}: woke up with nothing to try");
+            nothing_scheduled(&setup, what);
         }
     }
 
@@ -7036,7 +7912,6 @@ pub(crate) mod tests {
         setup.handle.set_volume(browser, 50).unwrap();
         drained(&setup);
         assert_eq!(tap_errors(&setup), (true, true));
-        // Music, the first in the order, quits.
         let mut left = scene();
         left.retain(|process| process.pid.0 != 200);
         setup.source.emit(left, Some("speakers"));
@@ -7070,7 +7945,6 @@ pub(crate) mod tests {
         let setup = with_devices("au-route-refused-fallback");
         setup.handle.set_volume(MUSIC, 50).unwrap();
         drained(&setup);
-        // The desk refuses twice for a reason of its own: a meter starts all the time.
         let (_entered, answers) = gate_tap_starts(&setup);
         answers.send(refusal()).unwrap();
         answers.send(refusal()).unwrap();
@@ -7095,13 +7969,11 @@ pub(crate) mod tests {
         setup.handle.set_volume(MUSIC, 50).unwrap();
         entered.recv_timeout(Duration::from_secs(10)).unwrap();
         let shared = setup.handle.shared.clone();
+        let before = shared.replans_queued();
         let refuse = std::thread::spawn(move || {
-            wait_until("the command's volume", || {
-                let mut apps = shared.apps().into_iter();
-                apps.any(|app| app.name == "Music" && app.volume == 60)
+            wait_until("the command's re-plan is queued", || {
+                shared.replans_queued() > before
             });
-            // The command queues its re-plan right after its volume shows.
-            std::thread::sleep(Duration::from_millis(50));
             answers.send(refusal()).unwrap();
         });
         let args = json!({ "app": "Music", "volume": 60 });
@@ -7187,7 +8059,6 @@ pub(crate) mod tests {
             .unwrap();
         let limit = Duration::from_secs(10);
         assert_eq!(entered.recv_timeout(limit).unwrap(), [101, 102]);
-        // The browser's start is held, so a command that waited for the plan would time out.
         let pop = setup.handle.shared.set_master_equalizer(
             |master| master.with_choice(EqPreset::Pop),
             service::Apply::Wait,
@@ -7275,8 +8146,12 @@ pub(crate) mod tests {
         let (entered, answers) = gate_tap_starts(&setup);
         setup.handle.set_volume(MUSIC, 50).unwrap();
         entered.recv_timeout(Duration::from_secs(10)).unwrap();
+        let shared = setup.handle.shared.clone();
+        let before = shared.replans_queued();
         let refuse = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(50));
+            wait_until("the command's re-plan is queued", || {
+                shared.replans_queued() > before
+            });
             answers.send(refusal()).unwrap();
         });
         let args = json!({ "app": "Music", "volume": 100 });
@@ -7907,8 +8782,12 @@ pub(crate) mod tests {
             assert_eq!(music(&setup).master_left_out, !tapped, "{what}");
 
             let permit = hold_controller(&setup, 10 + turn as i32);
+            let shared = setup.handle.shared.clone();
+            let queued = shared.replans_queued();
             let release = std::thread::spawn(move || {
-                std::thread::sleep(Duration::from_millis(50));
+                wait_until("the command's re-plan is queued", || {
+                    shared.replans_queued() > queued
+                });
                 permit.send(()).unwrap();
             });
             let mut args = args;
@@ -7926,7 +8805,6 @@ pub(crate) mod tests {
         setup.handle.set_volume(MUSIC, 50).unwrap();
         drained(&setup);
         let permit = hold_controller(&setup, 30);
-        // The fastest of three, so a busy machine does not look like a wait.
         let fastest = [60, 61, 62].map(|volume| {
             let asked = Instant::now();
             setup.handle.set_volume(MUSIC, volume).unwrap();
@@ -8089,7 +8967,6 @@ pub(crate) mod tests {
                 let app = shared.apps().into_iter().find(|app| app.name == "Music");
                 let _ = seen.send(app.is_some_and(|app| shown(&app)));
             });
-            // The switch is not saved and no lease runs, so only the re-plan gives a notice.
             for on in [true, false] {
                 setup.handle.set_master_equalizer_on(on);
                 let limit = Instant::now() + Duration::from_secs(5);
@@ -8260,7 +9137,6 @@ pub(crate) mod tests {
         assert_eq!(setup.source.tap_balances(), [(vec![200], 1.0, 1.0)]);
         assert_eq!(set(&mut setup, json!(-100)).unwrap()["balance"], -100);
         assert_eq!(setup.source.tap_balances(), [(vec![200], 1.0, -1.0)]);
-        // The UI path clamps instead.
         setup.handle.set_balance("com.apple.Music", 250).unwrap();
         assert_eq!(music(&setup).balance, 100);
         setup
@@ -8346,7 +9222,6 @@ pub(crate) mod tests {
         let before = started_levels(&setup, BROWSER);
         assert_eq!(before, [(before[0].0, true, 0.0)], "ducked only");
 
-        // Both taps are made again; Music's comes first and the balance arrives during it.
         let handle = setup.handle.clone();
         setup.source.0.lock().unwrap().on_start = Some(Box::new(move || {
             handle.set_balance("com.example.Browser", -70).unwrap();
@@ -8367,14 +9242,11 @@ pub(crate) mod tests {
         assert_eq!(setup.source.tap_balances(), [(vec![200], 0.25, 0.4)]);
         setup.handle.set_muted("com.apple.Music", true).unwrap();
         assert_eq!(setup.source.tap_balances(), [(vec![200], 0.0, 0.4)]);
-        // The row's volume reset keeps the balance, so the tap stays.
         setup.handle.reset_volume("com.apple.Music").unwrap();
         assert_eq!(setup.source.tap_balances(), [(vec![200], 1.0, 0.4)]);
         assert_eq!((music(&setup).volume, music(&setup).balance), (100, 40));
-        // Centring the balance at 100 % removes it.
         setup.handle.set_balance("com.apple.Music", 0).unwrap();
         wait_until("tap removed", || setup.source.taps().is_empty());
-        // `audio.reset` resets everything.
         setup.handle.set_balance("com.apple.Music", -60).unwrap();
         setup.handle.set_volume("com.apple.Music", 80).unwrap();
         wait_until("tap again", || setup.source.taps().len() == 1);
@@ -8435,17 +9307,14 @@ pub(crate) mod tests {
     struct PlayersState {
         players: Vec<service::PlayerFacts>,
         commands: Vec<(String, toolcrab_platform::PlayerCommand)>,
-        reads: usize,
     }
 
     #[derive(Clone, Default)]
-    struct FakePlayers(Arc<Mutex<PlayersState>>);
+    pub(crate) struct FakePlayers(Arc<Mutex<PlayersState>>);
 
     impl service::Players for FakePlayers {
         fn list(&self) -> Result<Vec<service::PlayerFacts>, String> {
-            let mut state = self.0.lock().unwrap();
-            state.reads += 1;
-            Ok(state.players.clone())
+            Ok(self.0.lock().unwrap().players.clone())
         }
 
         fn command(
@@ -8463,16 +9332,17 @@ pub(crate) mod tests {
     }
 
     impl FakePlayers {
+        /// How many commands the players got.
+        pub(crate) fn commands(&self) -> usize {
+            self.0.lock().unwrap().commands.len()
+        }
+
         fn set_status(&self, id: &str, status: toolcrab_platform::PlaybackStatus) {
             for facts in &mut self.0.lock().unwrap().players {
                 if facts.player.id == id {
                     facts.player.status = status;
                 }
             }
-        }
-
-        fn reads(&self) -> usize {
-            self.0.lock().unwrap().reads
         }
     }
 
@@ -8496,7 +9366,7 @@ pub(crate) mod tests {
         }
     }
 
-    fn with_players(name: &str) -> (Setup, FakePlayers) {
+    pub(crate) fn with_players(name: &str) -> (Setup, FakePlayers) {
         use toolcrab_platform::PlaybackStatus::*;
         let players = FakePlayers::default();
         players.0.lock().unwrap().players = vec![
@@ -8576,18 +9446,17 @@ pub(crate) mod tests {
             playback(&setup, "Browser").is_some_and(|shown| shown.playing)
         });
         players.set_status(BROWSER_PLAYER, toolcrab_platform::PlaybackStatus::Paused);
+        let asked = setup.handle.shared.player_reads_asked();
         setup.handle.refresh_players();
+        setup.handle.refresh_players();
+        assert_eq!(
+            setup.handle.shared.player_reads_asked(),
+            asked + 1,
+            "the mixer's tick asks at most every 2 s"
+        );
         wait_until("the paused state", || {
             playback(&setup, "Browser").is_some_and(|shown| !shown.playing)
         });
-        let reads = players.reads();
-        setup.handle.refresh_players();
-        std::thread::sleep(Duration::from_millis(30));
-        assert_eq!(
-            players.reads(),
-            reads,
-            "the mixer's tick asks at most every 2 s"
-        );
         players.set_status(BROWSER_PLAYER, toolcrab_platform::PlaybackStatus::Playing);
         setup.source.emit(scene(), Some("speakers"));
         wait_until("an audio change reads at once", || {
@@ -8649,22 +9518,28 @@ pub(crate) mod tests {
 
     /// Renews the panel's lease, as the shown sound panel does, until `done` (3 s at most).
     fn keep_panel_until(setup: &Setup, what: &str, done: impl Fn() -> bool) {
-        let deadline = Instant::now() + Duration::from_secs(3);
-        while !done() {
-            assert!(Instant::now() < deadline, "timed out waiting for {what}");
-            setup.handle.keep_panel();
-            std::thread::sleep(Duration::from_millis(20));
-        }
+        renew_until(what, || setup.handle.keep_panel(), done);
     }
 
-    /// Renews the panel's lease for `time`, asserting `check` all along.
-    fn keep_panel_for(setup: &Setup, time: Duration, check: impl Fn() -> bool, what: &str) {
-        let until = Instant::now() + time;
-        while Instant::now() < until {
-            setup.handle.keep_panel();
+    /// Asserts that the controller does not look for the answer to a microphone prompt, with the
+    /// panel shown.
+    fn no_answer_poll(setup: &Setup, what: &str) {
+        setup.handle.shared.hold_panel(Duration::from_secs(60));
+        let wake = setup.handle.shared.next_wake();
+        assert!(
+            wake.is_none_or(|wake| wake > service::ANSWER_POLL),
+            "{what}: {wake:?}"
+        );
+    }
+
+    /// Asserts `check` after each of three whole re-plans with the panel shown.
+    fn stays_while_shown(setup: &Setup, check: impl Fn() -> bool, what: &str) {
+        for _ in 0..3 {
+            setup.handle.shared.hold_panel(Duration::from_secs(60));
+            setup.handle.shared.planned().unwrap();
             assert!(check(), "{what}");
-            std::thread::sleep(Duration::from_millis(20));
         }
+        setup.handle.keep_panel();
     }
 
     #[test]
@@ -8679,9 +9554,8 @@ pub(crate) mod tests {
         keep_panel_until(&setup, "speakers level", || {
             setup.source.levels() == [Output]
         });
-        keep_panel_for(
+        stays_while_shown(
             &setup,
-            Duration::from_millis(200),
             || setup.source.levels() == [Output],
             "the mic is not recorded while listening is off",
         );
@@ -8697,9 +9571,8 @@ pub(crate) mod tests {
         let setup = with_mic("au-level-closed");
         setup.handle.set_device_controls_open(false);
         setup.handle.set_mic_listening(true);
-        keep_panel_for(
+        stays_while_shown(
             &setup,
-            Duration::from_millis(400),
             || setup.source.levels().is_empty() && mic_tries(&setup) == 0,
             "closed: no speakers level, no mic level, no mic prompt",
         );
@@ -8719,9 +9592,8 @@ pub(crate) mod tests {
             setup.handle.mic_listening(),
             "closing keeps the listening choice"
         );
-        keep_panel_for(
+        stays_while_shown(
             &setup,
-            Duration::from_millis(300),
             || setup.source.levels().is_empty() && mic_tries(&setup) == 1,
             "still closed: nothing starts again",
         );
@@ -8739,12 +9611,7 @@ pub(crate) mod tests {
         let setup = with_mic("au-level-strips");
         setup.handle.set_device_controls_open(false);
         let keep_strips_until = |what: &str, done: &dyn Fn() -> bool| {
-            let deadline = Instant::now() + Duration::from_secs(3);
-            while !done() {
-                assert!(Instant::now() < deadline, "timed out waiting for {what}");
-                setup.handle.keep_strips();
-                std::thread::sleep(Duration::from_millis(20));
-            }
+            renew_until(what, || setup.handle.keep_strips(), done);
         };
         keep_strips_until("speakers level in strips", &|| {
             setup.source.levels() == [Output]
@@ -8760,13 +9627,11 @@ pub(crate) mod tests {
             !setup.handle.device_controls_open(),
             "the rows' choice is kept"
         );
-        // The rows' panel alone (controls closed) stops both once the strips' lease runs out.
         keep_panel_until(&setup, "rows with closed controls", || {
             setup.source.levels().is_empty()
         });
-        keep_panel_for(
+        stays_while_shown(
             &setup,
-            Duration::from_millis(300),
             || setup.source.levels().is_empty(),
             "nothing starts again in rows",
         );
@@ -8774,30 +9639,23 @@ pub(crate) mod tests {
 
     #[test]
     fn the_end_of_the_strips_lease_alone_stops_the_levels() {
-        use AudioSide::*;
         let setup = with_mic("au-level-strips-end");
         setup.handle.set_device_controls_open(false);
-        // Whether the levels stopped while the panel's lease still ran. A busy machine may see
-        // the stop too late, so one such try is enough; without the strips' own wake none is.
-        let stopped_by_the_strips = || {
-            let strips_end = Instant::now() + service::METER_LEASE;
+        setup.handle.set_mic_listening(true);
+        let renewed = Cell::new(Instant::now());
+        wait_until("both levels", || {
+            renewed.set(Instant::now());
             setup.handle.keep_strips();
             drained(&setup);
-            std::thread::sleep(service::METER_LEASE / 2);
-            let panel_end = Instant::now() + service::METER_LEASE;
-            setup.handle.keep_panel();
-            drained(&setup);
-            if setup.source.levels() != [Output] {
-                return false;
-            }
-            wait_until("levels stop", || setup.source.levels().is_empty());
-            let stopped = Instant::now();
-            assert!(stopped >= strips_end, "not while the strips show");
-            stopped < panel_end
-        };
+            mic_tries(&setup) == 1
+        });
+        setup.handle.shared.hold_panel(Duration::from_secs(60));
+        wait_until("levels stop while the panel still shows", || {
+            setup.source.levels().is_empty()
+        });
         assert!(
-            (0..5).any(|_| stopped_by_the_strips()),
-            "the levels ran on until the panel's lease ended"
+            renewed.get().elapsed() >= service::METER_LEASE,
+            "not while the strips show"
         );
     }
 
@@ -8835,12 +9693,13 @@ pub(crate) mod tests {
     fn the_media_buttons_lease_never_starts_a_device_level() {
         let setup = with_mic("au-level-media");
         setup.handle.set_mic_listening(true);
-        let until = Instant::now() + Duration::from_millis(300);
-        while Instant::now() < until {
+        keep_metering_until(&setup, "app meters", || !setup.source.meters().is_empty());
+        for _ in 0..3 {
             setup.handle.keep_metering();
-            std::thread::sleep(Duration::from_millis(20));
+            setup.handle.shared.planned().unwrap();
+            assert!(setup.source.levels().is_empty());
         }
-        assert!(setup.source.levels().is_empty());
+        assert_eq!(mic_tries(&setup), 0);
         assert!(!setup.source.meters().is_empty(), "the app meters run");
     }
 
@@ -8891,11 +9750,18 @@ pub(crate) mod tests {
         });
         assert_eq!(setup.handle.level_error(Input), None);
         let tries = mic_tries(&setup);
-        keep_panel_for(
+        no_answer_poll(&setup, "running: no more tries");
+        stays_while_shown(
             &setup,
-            Duration::from_millis(1300),
             || mic_tries(&setup) == tries,
             "running: no more tries",
+        );
+        stays_over_lease_ends(
+            &setup,
+            || setup.handle.keep_panel(),
+            || mic_tries(&setup),
+            |tries| mic_tries(&setup) == *tries,
+            "running: no more tries as the panel's lease goes on",
         );
     }
 
@@ -8911,11 +9777,18 @@ pub(crate) mod tests {
             setup.handle.level_error(Input) == Some(TapError::NoMicrophoneAccess)
         });
         let tries = mic_tries(&setup);
-        keep_panel_for(
+        no_answer_poll(&setup, "denied: not asked again");
+        stays_while_shown(
             &setup,
-            Duration::from_millis(1300),
             || mic_tries(&setup) == tries,
             "denied: not asked again",
+        );
+        stays_over_lease_ends(
+            &setup,
+            || setup.handle.keep_panel(),
+            || mic_tries(&setup),
+            |tries| mic_tries(&setup) == *tries,
+            "denied: not asked again as the panel's lease goes on",
         );
         setup.handle.set_mic_listening(false);
         wait_until("listening off clears the reason", || {
@@ -8936,12 +9809,14 @@ pub(crate) mod tests {
         });
         set_mic_access(&setup, None);
         let tries = mic_tries(&setup);
-        keep_panel_for(
-            &setup,
-            Duration::from_millis(1300),
-            || mic_tries(&setup) == tries,
-            "still blocked: not tried",
-        );
+        setup.handle.shared.hold_panel(Duration::from_secs(60));
+        let permission_reads = || setup.source.0.lock().unwrap().mic_permission_reads;
+        let read = permission_reads();
+        wait_until("the poll reads the permission", || {
+            permission_reads() > read
+        });
+        drained(&setup);
+        assert_eq!(mic_tries(&setup), tries, "still blocked: not tried");
         setup.source.0.lock().unwrap().mic_permission =
             Some(toolcrab_platform::Permission::Granted);
         keep_panel_until(&setup, "the level after the grant", || {
@@ -8969,6 +9844,58 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_failed_microphone_level_logs_its_own_error_once_whatever_the_screen_says() {
+        use toolcrab_core::testing::{capture_logs, logged};
+        use toolcrab_platform::Permission;
+        capture_logs();
+        const LINE: &str = "no Input level on the default device: ";
+        const NO_ACCESS: &str = "Toolcrab is not allowed to use the microphone";
+        let failed = |step| TapError::Failed {
+            step,
+            status: 0x8889_000A_u32 as i32,
+        };
+        let blocked = Permission::Missing { can_request: false };
+        let in_use = failed("start the blocked test input");
+        let allowed = failed("start the allowed test input");
+        let fail = |name, error: &TapError, permission, told: &TapError| {
+            let setup = with_mic(name);
+            set_mic_access(&setup, Some(error.clone()));
+            setup.source.0.lock().unwrap().mic_permission = Some(permission);
+            setup.handle.set_mic_listening(true);
+            keep_panel_until(&setup, "the reason", || {
+                setup.handle.level_error(AudioSide::Input).as_ref() == Some(told)
+            });
+            drained(&setup);
+        };
+        let no_access = TapError::NoMicrophoneAccess;
+        fail("au-level-log-blocked", &in_use, blocked, &no_access);
+        fail(
+            "au-level-log-allowed",
+            &allowed,
+            Permission::Granted,
+            &allowed,
+        );
+        fail("au-level-log-denied", &no_access, blocked, &no_access);
+
+        let lines = logged();
+        for (step, line) in [
+            (
+                "start the blocked test input",
+                format!("{LINE}{NO_ACCESS}; {in_use}"),
+            ),
+            ("start the allowed test input", format!("{LINE}{allowed}")),
+        ] {
+            let ours: Vec<_> = lines.iter().filter(|line| line.contains(step)).collect();
+            assert_eq!(ours, [&line], "one line, with the code");
+        }
+        assert!(lines.contains(&format!("{LINE}{NO_ACCESS}")));
+        assert!(
+            !lines.contains(&format!("{LINE}{NO_ACCESS}; {NO_ACCESS}")),
+            "the source's own refusal is said once"
+        );
+    }
+
+    #[test]
     fn hiding_the_panel_while_waiting_ends_the_tries() {
         let setup = with_mic("au-level-wait-hide");
         set_mic_access(&setup, Some(TapError::MicrophoneAccessPending));
@@ -8981,7 +9908,7 @@ pub(crate) mod tests {
         );
         set_mic_access(&setup, None);
         let tries = mic_tries(&setup);
-        std::thread::sleep(Duration::from_millis(1300));
+        nothing_scheduled(&setup, "hidden: no try is due");
         assert_eq!(mic_tries(&setup), tries, "hidden: nothing started");
         assert_eq!(setup.source.levels(), [] as [AudioSide; 0]);
     }
@@ -9107,7 +10034,6 @@ pub(crate) mod tests {
         wait_until("the playing browser lowered", || {
             gain_on(&setup, BROWSER) == Some(0.04)
         });
-        // The silent Music keeps its user tap, lowered: 50 % × 0.2 = 10 %.
         assert_eq!(gain_on(&setup, &[200]), Some(0.01));
         assert_eq!(
             setup.source.relative_on(BROWSER),
@@ -9174,7 +10100,6 @@ pub(crate) mod tests {
         ducking.set(Some(0.5));
         wait_until("lowered", || gain_on(&setup, BROWSER) == Some(0.25));
         set_volume(&mut setup, "Browser", 80);
-        // 80 % × 0.5 = 40 % on the curve.
         assert_eq!(gain_on(&setup, BROWSER), Some(0.16));
         assert_eq!(
             setup.source.relative_on(BROWSER),
@@ -9279,25 +10204,29 @@ pub(crate) mod tests {
 
     #[test]
     fn the_fall_starts_once_the_new_taps_run() {
-        let slow = Duration::from_millis(300);
-        let (mut setup, ducking) = ducking_setup("au-duck-slow", slow * 2, slow * 2);
+        let short = Duration::from_millis(50);
+        let (mut setup, ducking) = ducking_setup("au-duck-slow", short, short);
         started(&mut setup);
         set_volume(&mut setup, "Music", 50);
-        let made = Arc::new(Mutex::new(None));
-        let (done, source) = (made.clone(), setup.source.clone());
+        let (enter, entered) = std::sync::mpsc::channel();
+        let (permit, permitted) = std::sync::mpsc::channel();
         setup.source.0.lock().unwrap().on_start = Some(Box::new(move || {
-            std::thread::sleep(slow);
-            *done.lock().unwrap() = Some((Instant::now(), source.taps()));
+            enter.send(()).unwrap();
+            let _ = permitted.recv();
         }));
         ducking.set(Some(0.2));
-        wait_until("the browser tap made", || made.lock().unwrap().is_some());
-        let (made_at, taps) = made.lock().unwrap().take().unwrap();
+        entered
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the browser tap starts");
+        let ramp = || setup.handle.shared.duck_ramp().unwrap();
+        assert!(ramp().waiting, "no fall while the tap starts");
         assert_eq!(
-            taps,
+            setup.source.taps(),
             [(vec![200], 0.25), (BROWSER.to_vec(), 1.0)],
             "nothing moved meanwhile"
         );
-        let ramp = || setup.handle.shared.duck_ramp().unwrap();
+        let made_at = Instant::now();
+        permit.send(()).unwrap();
         wait_until("the fall begun", || !ramp().waiting);
         assert!(
             ramp().start >= made_at,
@@ -9475,8 +10404,6 @@ pub(crate) mod tests {
 
     #[test]
     fn a_tap_starts_at_the_setting_of_that_moment_not_at_the_planned_one() {
-        // The volume at the plan, the one set before the tap starts, its first gain, and
-        // whether it is relative from the start.
         for (planned_at, now, first_gain, relative) in
             [(100, 50, 0.25, false), (200, 100, 1.0, true)]
         {
@@ -9493,7 +10420,6 @@ pub(crate) mod tests {
             planned(&setup);
             setup.source.0.lock().unwrap().started_relative.clear();
 
-            // Both taps are made again; Music's comes first and the change arrives during it.
             let first = Arc::new(Mutex::new(None));
             let (seen, source, handle) =
                 (first.clone(), setup.source.clone(), setup.handle.clone());
@@ -9578,7 +10504,6 @@ pub(crate) mod tests {
             vec![device("speakers", "Speakers"), device("desk", "Desk")];
         started(&mut setup);
         let key = "com.example.Browser";
-        // Moves the browser and gives how its new tap started.
         let relative_after = |uid: Option<&str>| {
             setup.source.0.lock().unwrap().started_relative.clear();
             setup.handle.set_app_output(key, uid).unwrap();
@@ -9605,7 +10530,6 @@ pub(crate) mod tests {
             .unwrap();
         planned(&setup);
         assert!(!relative_after(Some("desk")), "routed, flat");
-        // Without a curve only the ducking keeps a tap on an app that is not routed.
         ducking.set(Some(0.2));
         wait_until("lowered", || gain_on(&setup, BROWSER) == Some(0.04));
         assert!(relative_after(None), "not routed, flat");
@@ -9620,7 +10544,6 @@ pub(crate) mod tests {
         let mut setup = saved_setup("au-eq-problem", ROCK_MASTER, native_boost());
         started(&mut setup);
         let handle = setup.handle.clone();
-        // What Music shows while the system refuses the copy of its sound.
         let refused = || {
             drained(&setup);
             if gain_on(&setup, &[200]).is_some() {
@@ -10397,7 +11320,6 @@ pub(crate) mod tests {
                 handle.set_master_equalizer_bands(&bands).unwrap();
                 handle.set_equalizer_bands(MUSIC, &bands).unwrap();
                 drained(&setup);
-                // The first notice after the list changed is the earliest a listener can act.
                 let picked = Arc::new(Mutex::new(false));
                 let (user, seen) = (handle.clone(), picked.clone());
                 handle.on_change(move || {
@@ -10625,7 +11547,6 @@ pub(crate) mod tests {
                 }
             };
             let not_running = "per-app audio is not running";
-            // Before the start the answer is this session's own system, and Linux has no app equalizer.
             let app_equalizer = Some(toolcrab_platform::Capability::AppEqualizer);
             let offered = toolcrab_platform::capabilities().offers(app_equalizer);
             stopped(
@@ -10663,7 +11584,6 @@ pub(crate) mod tests {
             let calls = Arc::new(Mutex::new(0));
             let counted = calls.clone();
             handle.on_change(move || *counted.lock().unwrap() += 1);
-            // Each change finds no earlier notice and no save still to come.
             let settled = || {
                 drained(&setup);
                 *calls.lock().unwrap() = 0;

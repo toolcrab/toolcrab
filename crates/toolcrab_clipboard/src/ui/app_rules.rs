@@ -6,10 +6,11 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use gpui::prelude::*;
-use gpui::{App, ObjectFit, PromptLevel, SharedString, Window, div, img, px};
+use gpui::{Anchor, App, ObjectFit, PromptLevel, SharedString, Window, div, img, px};
 use gpui_component::button::Button;
-use gpui_component::menu::{DropdownMenu, PopupMenuItem};
+use gpui_component::menu::PopupMenuItem;
 use gpui_component::{ActiveTheme, Sizable, h_flex, v_flex};
+use toolcrab_ui::clicks::{MenuOnFirstClick, OnFirstClick};
 use toolcrab_ui::{icon_button, t, tokens};
 
 use super::apps_logic::{
@@ -41,7 +42,6 @@ struct Table<R> {
     set: SetRule<R>,
 }
 
-/// The app-rules list as the page's `app-rules` control draws it.
 pub fn rules_list(cx: &App) -> impl IntoElement + use<> {
     let handle = handle(cx);
     let set = handle.clone();
@@ -63,7 +63,6 @@ pub fn rules_list(cx: &App) -> impl IntoElement + use<> {
     )
 }
 
-/// The copy-on-select apps as the page's `select-apps` control draws them.
 pub fn select_apps_list(cx: &App) -> impl IntoElement + use<> {
     let handle = handle(cx);
     let set = handle.clone();
@@ -109,12 +108,17 @@ fn table<R: Copy + PartialEq + 'static>(table: Table<R>, cx: &App) -> impl IntoE
             };
             let (remove, removed) = (table.set.clone(), app.clone());
             let removed_name = look.name.to_string();
+            let remove_id = SharedString::from(format!("{id}-remove-{app}"));
+            let selector = remove_id.to_string();
             let (choose, choices) = (table.set.clone(), table.choices.clone());
             let (chosen_app, chosen_name) = (app.clone(), look.name.to_string());
-            let select = Button::new(SharedString::from(format!("{id}-select-{app}")))
+            let select_id = SharedString::from(format!("{id}-select-{app}"));
+            let select_selector = select_id.to_string();
+            let select = Button::new(select_id)
                 .label((table.label)(rule))
                 .small()
-                .dropdown_menu(move |menu, _, _| {
+                .debug_selector(move || select_selector)
+                .menu_on_first_click(Anchor::TopLeft, move |menu, _, _| {
                     choices.iter().fold(menu, |menu, (choice, label)| {
                         let (set, app, name, choice) = (
                             choose.clone(),
@@ -125,7 +129,7 @@ fn table<R: Copy + PartialEq + 'static>(table: Table<R>, cx: &App) -> impl IntoE
                         menu.item(
                             PopupMenuItem::new(label.clone())
                                 .checked(choice == rule)
-                                .on_click(move |_, window, cx| {
+                                .on_first_click(move |_, window, cx| {
                                     set(&app, &name, Some(choice), window, cx)
                                 }),
                         )
@@ -151,11 +155,12 @@ fn table<R: Copy + PartialEq + 'static>(table: Table<R>, cx: &App) -> impl IntoE
                 .child(select)
                 .child(
                     icon_button(
-                        SharedString::from(format!("{id}-remove-{app}")),
+                        remove_id,
                         gpui_component::IconName::Close,
                         (table.remove_tooltip)(&look.name),
                     )
-                    .on_click(move |_, window, cx| {
+                    .debug_selector(move || selector)
+                    .on_first_click(move |_, window, cx| {
                         remove(&removed, &removed_name, None, window, cx)
                     }),
                 )
@@ -165,7 +170,7 @@ fn table<R: Copy + PartialEq + 'static>(table: Table<R>, cx: &App) -> impl IntoE
     let add_button = Button::new(SharedString::from(format!("clipboard-add-{id}-app")))
         .label(t!("settings.clipboard.add_app"))
         .small()
-        .dropdown_menu(move |menu, _, _| {
+        .menu_on_first_click(Anchor::TopLeft, move |menu, _, _| {
             let running = toolcrab_platform::running_apps()
                 .into_iter()
                 .filter_map(|app| Some((app.app_id?, app.name)))
@@ -178,10 +183,10 @@ fn table<R: Copy + PartialEq + 'static>(table: Table<R>, cx: &App) -> impl IntoE
             choices.into_iter().fold(menu, |menu, (app, name)| {
                 let set = add.clone();
                 let rule = added(&app);
-                menu.item(
-                    PopupMenuItem::new(name.clone())
-                        .on_click(move |_, window, cx| set(&app, &name, Some(rule), window, cx)),
-                )
+                let item = PopupMenuItem::new(name.clone());
+                let item = item
+                    .on_first_click(move |_, window, cx| set(&app, &name, Some(rule), window, cx));
+                menu.item(item)
             })
         });
     v_flex()
@@ -225,12 +230,10 @@ fn set_rule(
     .detach();
 }
 
-/// The tooltip of the button that removes the rule of the app named `name`.
 fn remove_rule_tooltip(name: &str) -> String {
     t!("settings.clipboard.remove_rule", app = name)
 }
 
-/// The tooltip of the button that takes the app named `name` out of the copy-on-select list.
 fn remove_select_tooltip(name: &str) -> String {
     t!("settings.clipboard.select_remove", app = name)
 }
@@ -238,6 +241,106 @@ fn remove_select_tooltip(name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gpui::{Context, TestAppContext, VisualTestContext};
+
+    use super::super::ClipboardModel;
+    use super::super::tests::click_at;
+
+    /// Both lists of the page, one under the other.
+    struct Lists;
+
+    impl Render for Lists {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            v_flex()
+                .size_full()
+                .child(rules_list(cx))
+                .child(select_apps_list(cx))
+        }
+    }
+
+    #[gpui::test]
+    fn a_double_click_on_remove_removes_one_apps_rule(cx: &mut TestAppContext) {
+        let handle = crate::ClipboardFeature::default().clipboard_handle();
+        for app in ["com.a", "com.b", "com.c"] {
+            handle.set_app_rule(&AppId::from(app), Some(AppRule::Passwords));
+            handle.set_select_app_rule(&AppId::from(app), Some(SelectAppRule::Everywhere));
+        }
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            let model = ClipboardModel::new(handle.clone(), cx);
+            cx.set_global(ClipboardUi(model));
+        });
+        let (_, cx) = cx.add_window_view(|_, _| Lists);
+        let left = || (handle.app_rules().len(), handle.select_app_rules().len());
+        let place = |selector: &'static str, cx: &mut VisualTestContext| {
+            cx.update(|window, _| window.refresh());
+            cx.run_until_parked();
+            cx.debug_bounds(selector).expect(selector)
+        };
+        for (first, next, one, two) in [
+            ("rule-remove-com.a", "rule-remove-com.b", (2, 3), (1, 3)),
+            ("select-remove-com.a", "select-remove-com.b", (1, 2), (1, 1)),
+        ] {
+            let position = place(first, cx).center();
+            for click_count in [1, 2, 3] {
+                click_at(position, click_count, cx);
+                assert_eq!(left(), one, "{first} {click_count}");
+                assert!(place(next, cx).contains(&position), "the next app's button");
+            }
+            click_at(position, 1, cx);
+            assert_eq!(left(), two, "{first}");
+        }
+    }
+
+    #[gpui::test]
+    fn a_rule_of_the_menu_is_chosen_by_a_first_click_only(cx: &mut TestAppContext) {
+        let handle = crate::ClipboardFeature::default().clipboard_handle();
+        let app = AppId::from("com.a");
+        let [first, .., last] = select_rule_choices().map(|(rule, _)| rule);
+        handle.set_select_app_rule(&app, Some(last));
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            let model = ClipboardModel::new(handle.clone(), cx);
+            cx.set_global(ClipboardUi(model));
+        });
+        let (_, cx) = cx.add_window_view(|_, _| Lists);
+        cx.run_until_parked();
+        for (click_count, expected) in [(2, last), (3, last), (1, first)] {
+            let button = cx.debug_bounds("select-select-com.a").unwrap();
+            click_at(button.center(), 1, cx);
+            let first_item = gpui::point(button.left() + px(20.), button.bottom() + px(20.));
+            click_at(first_item, click_count, cx);
+            assert_eq!(
+                handle.select_app_rules()[&app],
+                expected,
+                "click {click_count}"
+            );
+            cx.simulate_keystrokes("escape");
+            cx.run_until_parked();
+        }
+    }
+
+    #[gpui::test]
+    fn a_double_click_on_a_rule_leaves_its_menu_open(cx: &mut TestAppContext) {
+        let handle = crate::ClipboardFeature::default().clipboard_handle();
+        let app = AppId::from("com.a");
+        let [first, .., last] = select_rule_choices().map(|(rule, _)| rule);
+        handle.set_select_app_rule(&app, Some(last));
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            let model = ClipboardModel::new(handle.clone(), cx);
+            cx.set_global(ClipboardUi(model));
+        });
+        let (_, cx) = cx.add_window_view(|_, _| Lists);
+        cx.run_until_parked();
+        let button = cx.debug_bounds("select-select-com.a").unwrap();
+        for click_count in [1, 2] {
+            click_at(button.center(), click_count, cx);
+        }
+        let first_item = gpui::point(button.left() + px(20.), button.bottom() + px(20.));
+        click_at(first_item, 1, cx);
+        assert_eq!(handle.select_app_rules()[&app], first, "the menu was open");
+    }
 
     #[test]
     fn the_remove_tooltip_names_the_app_whatever_its_name() {

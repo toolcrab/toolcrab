@@ -1,5 +1,5 @@
-//! The sections the popover, the island and the main window show: the features with a
-//! section (`FeatureUi::section`), in tab order, built by their feature.
+//! The sections the popover, the island and the main window show: the features with a section
+//! ([`FeatureUi::section`]), in tab order, built by their feature.
 
 use std::rc::Rc;
 
@@ -9,8 +9,8 @@ use toolcrab_ui::{CloseSection, DebugLog, Presentation, Section, tokens};
 
 use crate::Features;
 
-/// Every section with the key of its title, in tab order: the features with a section, in
-/// registration order. A section shows while its feature runs.
+/// Every section with the key of its title, in registration order (the default tab order). A
+/// section shows while its feature runs.
 pub fn sections() -> Vec<(&'static str, &'static str)> {
     crate::features::uis()
         .iter()
@@ -18,7 +18,7 @@ pub fn sections() -> Vec<(&'static str, &'static str)> {
         .collect()
 }
 
-/// The ids of `sections`, in tab order.
+/// The ids of [`sections()`], in the same order.
 pub fn section_ids() -> Vec<&'static str> {
     crate::features::uis().section_ids()
 }
@@ -29,7 +29,7 @@ pub(crate) fn running_section_ids(cx: &App) -> Vec<&'static str> {
     running_sections_in(crate::settings::get(cx), |id| features.is_running(id))
 }
 
-/// `running_section_ids` with `settings` where the features that `is_running` run.
+/// [`running_section_ids`] with `settings` where the features that `is_running` run.
 pub(crate) fn running_sections_in(
     settings: &toolcrab_core::Settings,
     is_running: impl Fn(&str) -> bool,
@@ -70,18 +70,17 @@ fn known_section(id: &str, cx: &App) -> Option<Rc<dyn FeatureUi>> {
     ui
 }
 
-/// The section's height before its view exists (a new popover starts with an empty search)
-/// and the share of the screen it may take; 0 for an id that is no section, which
-/// `build_sections` leaves out too.
+/// The section's height before its view exists (a new popover starts with an empty search) and the
+/// share of the screen it may take; 0 for an id that is no section, which [`build_sections`] leaves
+/// out too.
 pub(super) fn first_section_height(id: &str, cx: &App) -> (f32, f32) {
     known_section(id, cx).map_or((0.0, tokens::POPOVER_MAX_SCREEN_FRACTION), |ui| {
         (ui.first_height(cx), ui.popover_screen_fraction())
     })
 }
 
-/// Builds the view of every section in `ids`, in that order, for a window that `close` closes
-/// (the popover, the island or the main window), with the window's `debug` log if it has one.
-/// An id that is no section is left out.
+/// Builds the view of every section in `ids`, in that order, for a window that `close` closes, with
+/// the window's `debug` log if it has one. An id that is no section is left out.
 pub(crate) fn build_sections(
     ids: &[&str],
     presentation: Presentation,

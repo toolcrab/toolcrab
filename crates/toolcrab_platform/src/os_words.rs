@@ -1,7 +1,6 @@
-//! The words the UI uses for the OS's own things: its name, its file manager, settings app,
-//! terminal, tray area, the computer itself, the modifier keys of a shortcut, the processes
-//! its session needs, how its hotkeys are set and where its tray icon is kept visible. A word that
-//! depends on the language is the key of its text in the UI's locale files (`os.*`).
+//! The words the UI uses for the OS's own things, such as its name, its file manager and the
+//! modifier keys of a shortcut. A word that depends on the language is the key of its text in the
+//! UI's locale files (`os.*`).
 
 /// The OS's words; every `&str` but `name`, `texts`, `key_join`, the `*_hotkey`s, the
 /// `hotkey_*`s and the `*_hint`s is a locale key.
@@ -41,38 +40,37 @@ pub struct OsWords {
     pub media_keys_hint: &'static str,
     /// The `signal` the CLI and MCP name for a polite stop, then a forced one; never translated.
     pub stop_signals: [&'static str; 2],
-    /// What the CLI and MCP say before "<name> (pid <pid>)." for a polite stop, then a forced
+    /// What the CLI and MCP say before "`<name>` (pid `<pid>`)." for a polite stop, then a forced
     /// one; never translated.
     pub stop_sent: [&'static str; 2],
-    /// The default of `[general] hotkey`, which opens the app (`Hotkey::parse` text; empty for
-    /// none): where the desktop assigns keys it is only proposed once, so a default costs
-    /// nothing; on macOS any combination may clash with another app's.
+    /// The default of `[general] hotkey`, which opens the app ([`crate::Hotkey::parse`] text;
+    /// empty for none): where the desktop assigns keys it is only proposed once, so a default
+    /// costs nothing; on macOS any combination may clash with another app's.
     pub open_hotkey: &'static str,
-    /// The default of `[clipboard] hotkey` (`Hotkey::parse` text). On Windows Ctrl+Alt is AltGr
-    /// and many Win combinations belong to the shell, so it takes Ctrl+Alt+Shift there.
+    /// The default of `[clipboard] hotkey` ([`crate::Hotkey::parse`] text). On Windows Ctrl+Alt
+    /// is AltGr and many Win combinations belong to the shell, so it takes Ctrl+Alt+Shift there.
     pub clipboard_hotkey: &'static str,
     /// Whether the desktop, not the config file, decides the hotkeys' keys and lets the user
     /// change them in its own settings (the Linux shortcuts portal).
     pub desktop_assigns_hotkeys: bool,
-    /// How a hotkey text writes the command modifier (`Hotkey::text`): `cmd`, `super`, `win`.
+    /// How a hotkey text writes the command modifier ([`crate::Hotkey::text`]): `cmd`, `super`,
+    /// `win`.
     pub hotkey_command: &'static str,
     /// How a hotkey text writes the option modifier: `opt`, `alt`.
     pub hotkey_option: &'static str,
     /// The combinations the Settings offer per hotkey owner (`"open"`, `"island"`, a feature
-    /// id), in `Hotkey::text` form; none where the desktop assigns the keys.
+    /// id), in [`crate::Hotkey::text`] form; none where the desktop assigns the keys.
     pub hotkey_suggestions: &'static [(&'static str, &'static [&'static str])],
     /// Whether the keyboard's F1–F12 are media keys by default, so a bare function key arrives
     /// only with Fn held unless the user changed the system setting (macOS).
     pub function_keys_need_fn: bool,
-    /// The system settings page (a URL for `open_url`) where the user keeps the tray icon from
-    /// being hidden; `None` where the tray shows every app's icon.
+    /// The system settings page (a URL for [`crate::open_url`]) where the user keeps the tray icon
+    /// from being hidden; `None` where the tray shows every app's icon.
     pub tray_icon_settings: Option<&'static str>,
-    /// Whether `crate::headset_call_mode` can tell a Bluetooth headset in its call mode, so
-    /// the Settings say that a dictation does not lower other apps then.
+    /// Whether [`crate::headset_call_mode`] can tell a Bluetooth headset in its call mode.
     pub headset_call_mode: bool,
 }
 
-/// The processes macOS needs for the session.
 const MACOS_SESSION_CRITICAL: &[&str] = &[
     "loginwindow",
     "WindowServer",
@@ -83,8 +81,6 @@ const MACOS_SESSION_CRITICAL: &[&str] = &[
     "kernel_task",
 ];
 
-/// The processes a Linux desktop session needs: the shells and compositors of GNOME and KDE,
-/// the X servers, the sound server, the message bus and the user's service manager.
 const LINUX_SESSION_CRITICAL: &[&str] = &[
     "gnome-shell",
     "gnome-session-binary",
@@ -106,10 +102,8 @@ const LINUX_SESSION_CRITICAL: &[&str] = &[
     "sddm",
 ];
 
-/// The processes a Windows session needs: the shell, its host and text input, the desktop
-/// compositor, the font driver host, the service hosts, and the logon and security processes
-/// (another user's, listed in case they show as ours). Names as Toolhelp gives them; the
-/// backend spells a name that matches one in any case as it is here.
+/// Names as Toolhelp gives them; a process's name matches in any case. The logon and security
+/// processes are another user's, listed in case they show as ours.
 const WINDOWS_SESSION_CRITICAL: &[&str] = &[
     "explorer.exe",
     "sihost.exe",
@@ -202,6 +196,7 @@ pub const LINUX: OsWords = OsWords {
     stop_sent: ["Sent SIGTERM to", "Sent SIGKILL to"],
 };
 
+/// Decision record: `docs/adr/0016-synthetic-keys.md`.
 pub const WINDOWS: OsWords = OsWords {
     name: "Windows",
     computer: "os.computer.pc",
@@ -216,7 +211,6 @@ pub const WINDOWS: OsWords = OsWords {
         ("open", &["ctrl+alt+shift+t"]),
         ("island", &["ctrl+alt+shift+i"]),
         ("clipboard", &["ctrl+alt+shift+v"]),
-        // Not Alt twice: a lone Alt tap opens the menu bar.
         (
             "dictation",
             &["ctrl+ctrl", "ctrl+alt+shift+d", "ctrl+alt+shift+space"],

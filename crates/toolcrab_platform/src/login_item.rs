@@ -1,7 +1,7 @@
 //! Launch at login, the part every OS shares: the command a login start runs, the state of the
 //! OS's entry for it against the command wanted, and what to do so it matches the setting. Each
-//! OS writes its own format (`macos::login_item`, `linux::login_item`, `windows::run_key`); the
-//! file-based ones read, write and remove their file through the helpers here.
+//! OS writes its own format; the file-based ones read, write and remove their file through the
+//! helpers here.
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -16,8 +16,38 @@ use crate::Support;
 pub const ENTRY_NAME: &str = "Toolcrab";
 
 /// The entry's file name and label (the LaunchAgent, the autostart entry): the release app id
-/// in every build, for the same reason as `ENTRY_NAME`.
+/// in every build, for the same reason as [`ENTRY_NAME`].
 pub const ENTRY_ID: &str = "org.toolcrab.Toolcrab";
+
+/// Why the running program cannot be put into an entry; the person can put it right. Carried inside
+/// `anyhow::Error`, so callers can `downcast_ref` it.
+///
+/// Decision record: `docs/adr/0140-failures-say-why-in-the-apps-language.md`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProgramProblem {
+    /// No file is at this path, or only one that goes away with this process: the program, or the
+    /// AppImage it runs from, was moved, replaced or deleted while it runs.
+    Gone(PathBuf),
+    /// macOS runs it from a copy that is gone after a restart.
+    TemporaryCopy,
+}
+
+impl std::fmt::Display for ProgramProblem {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Gone(program) => write!(
+                f,
+                "{} is no longer there; start Toolcrab again from where it is now",
+                program.display()
+            ),
+            Self::TemporaryCopy => f.write_str(
+                "Toolcrab runs from a temporary copy; move it to the Applications folder first",
+            ),
+        }
+    }
+}
+
+impl std::error::Error for ProgramProblem {}
 
 /// What the OS starts at login: a program and its arguments.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -27,7 +57,7 @@ pub struct LoginCommand {
 }
 
 impl LoginCommand {
-    /// This program, by the path that starts it again (`lasting_program`), with `args`.
+    /// This program, by the path that starts it again ([`crate::lasting_program`]), with `args`.
     pub fn this_program(args: &[&str]) -> Result<Self> {
         Ok(Self {
             program: crate::lasting_program().context("cannot find this program's path")?,
@@ -42,14 +72,11 @@ impl LoginCommand {
             .with_context(|| format!("the path {} is not Unicode", self.program.display()))
     }
 
-    /// An error unless the program is a file now (`is_file`): this program's path goes stale
+    /// [`ProgramProblem::Gone`] unless `is_file` accepts the program. This program's path goes stale
     /// when it is replaced or moved while it runs, and an entry must never start nothing.
     pub fn check_program(&self, is_file: impl Fn(&Path) -> bool) -> Result<()> {
         if !is_file(&self.program) {
-            anyhow::bail!(
-                "{} is no longer there; start Toolcrab again from where it is now",
-                self.program.display()
-            );
+            return Err(ProgramProblem::Gone(self.program.clone()).into());
         }
         Ok(())
     }
@@ -109,9 +136,10 @@ pub fn login_action(wanted: bool, item: LoginItem) -> LoginAction {
 }
 
 /// The action of a recheck while the app runs: only a wanted entry that is missing is written.
-/// A stale entry and an unwanted one are left for the next start or change of the setting, since
-/// another copy of Toolcrab (another path, its own setting) may have written them, and two copies
-/// would rewrite each other's entry at every recheck.
+/// A stale entry and an unwanted one are left for the next start or change of the setting (or for
+/// the round that repeats such a change after a failed read), since another copy of Toolcrab
+/// (another path, its own setting) may have written them, and two copies would rewrite each other's
+/// entry at every recheck.
 pub fn login_recheck_action(wanted: bool, item: LoginItem) -> LoginAction {
     match login_action(wanted, item) {
         LoginAction::Write if item == LoginItem::Off => LoginAction::Write,
@@ -130,7 +158,6 @@ pub enum SystemSwitch {
     DesktopTool,
 }
 
-/// This OS's switch.
 pub const SYSTEM_SWITCH: Option<SystemSwitch> = if cfg!(target_os = "macos") {
     Some(SystemSwitch::LoginItems)
 } else if cfg!(target_os = "windows") {
@@ -154,22 +181,50 @@ impl SystemSwitch {
     }
 }
 
-/// Always there, but never in a test build (this crate's tests or feature `test-support`), so
-/// no test writes the user's login items.
-pub(crate) fn support() -> Support {
-    if cfg!(any(test, feature = "test-support")) {
-        Support::Absent
-    } else {
+/// The value of [`crate::Capabilities::launch_at_login`], without probing the session: it is fixed
+/// per build, never blocks and starts no thread. Available on macOS, Linux and Windows, but never in
+/// a test build (this crate's tests or feature `test-support`), so no test writes the user's login
+/// items.
+pub fn support() -> Support {
+    let has_backend = cfg!(any(
+        target_os = "macos",
+        target_os = "linux",
+        target_os = "windows"
+    ));
+    if has_backend && !cfg!(any(test, feature = "test-support")) {
         Support::Available
+    } else {
+        Support::Absent
     }
+}
+
+/// The file of the entry that starts the app at login, whether it exists or not; `None` on an OS
+/// that keeps the entry in no file (Windows: a `Run` value in the registry). An error when the home
+/// folder is unknown. Reads only the environment, also in a test build.
+pub fn entry_file() -> Result<Option<PathBuf>> {
+    #[cfg(target_os = "macos")]
+    return crate::macos::login_item::path().map(Some);
+    #[cfg(target_os = "linux")]
+    return crate::linux::login_item::path().map(Some);
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    Ok(None)
+}
+
+/// Whether `error` proves that nothing is at the path asked for: it is missing, or one of its
+/// parents is a plain file.
+pub(crate) fn is_missing(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+    )
 }
 
 /// The entry in the file `path`, read with `parse`; `None` when there is no file. A file that
 /// is not UTF-8 is read as far as it is, so it shows as stale and is rewritten.
-pub fn read_entry(path: &Path, parse: fn(&str) -> LoginEntry) -> Result<Option<LoginEntry>> {
+pub fn read_entry<T>(path: &Path, parse: fn(&str) -> T) -> Result<Option<T>> {
     match std::fs::read(path) {
         Ok(bytes) => Ok(Some(parse(&String::from_utf8_lossy(&bytes)))),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) if is_missing(&error) => Ok(None),
         Err(error) => Err(error).with_context(|| format!("cannot read {}", path.display())),
     }
 }
@@ -182,7 +237,7 @@ pub fn write_entry(path: &Path, text: &str) -> Result<()> {
 /// Removes the file `path`; none there is no error.
 pub fn remove_entry(path: &Path) -> Result<()> {
     match std::fs::remove_file(path) {
-        Err(error) if error.kind() != io::ErrorKind::NotFound => {
+        Err(error) if !is_missing(&error) => {
             Err(error).with_context(|| format!("cannot remove {}", path.display()))
         }
         _ => Ok(()),
@@ -287,8 +342,13 @@ mod tests {
     fn only_a_program_that_is_a_file_now_may_be_written() {
         let command = command(APP);
         assert!(command.check_program(|path| path == Path::new(APP)).is_ok());
-        let error = command.check_program(|_| false).unwrap_err().to_string();
-        assert!(error.starts_with(APP), "{error}");
+        let error = command.check_program(|_| false).unwrap_err();
+        assert!(error.to_string().starts_with(APP), "{error}");
+        assert_eq!(
+            error.context("not written").downcast_ref(),
+            Some(&ProgramProblem::Gone(APP.into())),
+            "the kind is found under a context"
+        );
         let replaced = LoginCommand {
             program: "/usr/bin/toolcrab (deleted)".into(),
             args: vec![],
@@ -312,6 +372,21 @@ mod tests {
             args: vec![],
         };
         assert!(folder.check_program(Path::is_file).is_err(), "a folder");
+    }
+
+    #[test]
+    fn the_entry_has_a_file_only_where_the_os_keeps_one() {
+        let file = entry_file().unwrap();
+        assert_eq!(
+            file.is_some(),
+            cfg!(any(target_os = "macos", target_os = "linux")),
+            "Windows keeps a registry value"
+        );
+        if let Some(file) = file {
+            let name = file.file_name().unwrap().to_str().unwrap();
+            assert!(name.starts_with(ENTRY_ID), "{name}");
+            assert!(file.is_absolute(), "{}", file.display());
+        }
     }
 
     #[test]
@@ -401,8 +476,57 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// A path with a plain file where one of its parent folders should be.
+    fn under_a_file(dir: &Path) -> PathBuf {
+        std::fs::create_dir_all(dir).unwrap();
+        let file = dir.join("LaunchAgents");
+        std::fs::write(&file, "a file").unwrap();
+        file.join("org.toolcrab.Toolcrab.plist")
+    }
+
+    #[test]
+    fn reading_under_a_plain_file_finds_no_entry() {
+        let dir = temp_dir("read-under-file");
+        let read = read_entry(&under_a_file(&dir), parse_lines);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(read.unwrap(), None);
+    }
+
+    #[test]
+    fn removing_under_a_plain_file_is_no_error_and_keeps_that_file() {
+        let dir = temp_dir("remove-under-file");
+        let path = under_a_file(&dir);
+        let removed = remove_entry(&path);
+        let file = std::fs::read_to_string(path.parent().unwrap());
+        std::fs::remove_dir_all(&dir).unwrap();
+        removed.unwrap();
+        assert_eq!(file.unwrap(), "a file");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_entry_in_a_folder_that_may_not_be_entered_is_an_error() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = temp_dir("locked");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("entry");
+        let lock =
+            |mode| std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(mode)).unwrap();
+        lock(0o000);
+        let (read, removed) = (read_entry(&path, parse_lines), remove_entry(&path));
+        lock(0o700);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(read.is_err(), "{read:?}");
+        assert!(removed.is_err(), "{removed:?}");
+    }
+
     #[test]
     fn a_test_build_never_offers_launch_at_login() {
         assert_eq!(support(), Support::Absent);
+    }
+
+    #[test]
+    fn the_support_is_the_one_of_the_capabilities() {
+        assert_eq!(support(), crate::capabilities().launch_at_login);
     }
 }

@@ -1,18 +1,19 @@
-//! Read aloud as a service, without UI. The app builds one `ReadAloudService`, and each user of it
-//! holds a clone. The Read aloud module (`toolcrab_read_aloud`) starts and stops it. While it is
-//! stopped, a holder gets no model (`ReadAloudService::model` is `None`), and
-//! `ReadAloudService::read_text` reads nothing and returns `None`.
+//! Read aloud as a service, without UI. The app builds one [`ReadAloudService`], and each user of
+//! it holds a clone. The Read aloud module starts and stops it. While it is stopped, a holder gets
+//! no model ([`ReadAloudService::model`] is `None`), and [`ReadAloudService::read_text`] reads
+//! nothing and returns `None`.
 //!
 //! The crate root is the voice model: the set of files this machine's tier gets, its download,
-//! cancel and deletion (`toolcrab_fetch::set`), and the holder that keeps it in memory
-//! (`toolcrab_tts::SpeechHolder`, in the app's shared memory budget). Every slow step (a look at
+//! cancel and deletion ([`toolcrab_fetch::set`]), and the holder that keeps it in memory
+//! ([`toolcrab_tts::SpeechHolder`], in the app's shared memory budget). Every slow step (a look at
 //! the disk, the search for the helper, a download, a deletion, the drop of the holder) runs on
 //! a thread of its own; the calls of the feature only read and change the cached state. Each
-//! change is published as a `Status`. At quit, `finish_stops` waits for the holders a stop drops.
+//! change is published as a [`Status`]. At quit, [`finish_stops`] waits for the holders a
+//! stop drops.
 //!
-//! `service` is the shared service, `system` its real parts on this computer. `read` reads text
-//! aloud with the model; `languages` has the languages read and their sample sentences; `samples`
-//! decodes the voices' samples shipped in the app.
+//! [`service`] is the shared service, [`system`] its real parts on this computer. [`read`] reads
+//! text aloud with the model; [`languages`] has the languages read and their sample sentences;
+//! [`samples`] decodes the voices' samples shipped in the app.
 
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
@@ -21,8 +22,11 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
 use std::time::{Duration, Instant};
 
 use toolcrab_core::duck::Ducking;
+use toolcrab_core::fault::Fault;
 use toolcrab_engine_kit::{Budget, Clock, Holder, Keep, NoRoom};
-use toolcrab_fetch::set::{self, DownloadFailure, Downloads, Fetch, ModelState, Report};
+use toolcrab_fetch::set::{
+    self, DownloadFailure, Downloads, FailureCause, Fetch, ModelState, Report,
+};
 use toolcrab_fetch::{DownloadError, File};
 use toolcrab_platform::TextBlock;
 use toolcrab_speech::arbiter::Arbiter;
@@ -41,8 +45,8 @@ pub use languages::{LANGUAGES, code_of, language_of, sample};
 #[cfg(any(test, feature = "test-support"))]
 pub use read::prepared;
 pub use read::{
-    Chosen, Control, ControlError, Found, MAX_READ_CHARS, Moved, Outcome, PAUSE_LIMIT, ReadError,
-    ReadPlace, Reading, Sampled, Sounds, Source, Sources, UnitText,
+    Chosen, Control, ControlError, Failure, Found, MAX_READ_CHARS, Moved, Outcome, PAUSE_LIMIT,
+    ReadError, ReadPlace, Reading, Sampled, Sounds, Source, Sources, UnitText,
 };
 use read::{Job, silence};
 pub use service::{AsSet, Hooks, ReadAloudService, StartModel, Stopped, Tell};
@@ -72,8 +76,8 @@ pub enum Reason {
     Starting,
     /// The `toolcrab-tts` helper program is not at this path: the app is installed incompletely.
     HelperMissing(PathBuf),
-    /// The engine or its holder did not start for another reason: the error as written.
-    EngineFailed(String),
+    /// The engine or its holder did not start for another reason.
+    EngineFailed(Fault),
     NoModel,
     /// Bytes of the whole set.
     Downloading {
@@ -84,13 +88,15 @@ pub enum Reason {
 }
 
 /// Why the last deletion failed: it stopped at a file it could not delete, and the files after
-/// it stay.
+/// it stay. The error itself, with the file's path, is in the log only.
+///
+/// Decision record: `docs/adr/0140-failures-say-why-in-the-apps-language.md`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeleteFailure {
-    /// The kind of the error, which names no path.
+    /// What a window says.
+    pub cause: FailureCause,
+    /// The kind of the error, for the CLI and MCP.
     pub kind: ErrorKind,
-    /// The error as written, with the file's path: for the log and the page's tooltip.
-    pub detail: String,
 }
 
 /// What the page and `read_aloud.status` show, as the service last found it.
@@ -106,7 +112,7 @@ pub struct Status {
     pub delete_failure: Option<DeleteFailure>,
     /// A reading runs: from its command until its speech ends or it is stopped.
     pub reading: bool,
-    /// The number of the reading that runs (`Model::read`'s); `None` while none runs.
+    /// The number of the reading that runs ([`Model::read`]'s); `None` while none runs.
     pub reading_number: Option<u64>,
     /// The reading that runs is paused.
     pub paused: bool,
@@ -125,7 +131,7 @@ pub struct Deps<E> {
     pub set: &'static ModelSet,
     pub fetch: Arc<dyn Fetch>,
     /// Prepares the folders and finds the helper, giving the engine over it, or why not
-    /// (`Error::HelperMissing` with the path where it is missing); looks at the disk, so it runs
+    /// ([`Error::HelperMissing`] with the path where it is missing); looks at the disk, so it runs
     /// on the start thread.
     pub engine: Box<dyn FnOnce() -> Result<E, Error> + Send>,
     pub clock: Arc<dyn Clock>,
@@ -133,30 +139,30 @@ pub struct Deps<E> {
     pub budget: Option<Arc<Budget>>,
     /// Sampling steps per unit: the machine's tier.
     pub steps: u32,
-    /// The most characters a reading takes: `MAX_READ_CHARS`.
+    /// The most characters a reading takes: [`MAX_READ_CHARS`].
     pub max_chars: usize,
     /// The app's one arbiter, which the speech takes the floor of.
     pub arbiter: Arbiter,
     pub sounds: Arc<dyn Sounds>,
     pub sources: Arc<dyn Sources>,
-    /// How long a reading may stay paused in one stretch: `PAUSE_LIMIT`.
+    /// How long a reading may stay paused in one stretch: [`PAUSE_LIMIT`].
     pub pause_limit: Duration,
-    /// Told when the reading's place moves (`Model::place`).
+    /// Told when the reading's place moves ([`Model::place`]).
     pub moved: Moved,
-    /// Where each reading holds other apps lower while it sounds (`Model::set_duck`).
+    /// Where each reading holds other apps lower while it sounds ([`Model::set_duck`]).
     pub ducking: Ducking,
 }
 
-/// Gets each new `Status`, on the thread that made the change.
+/// Gets each new [`Status`], on the thread that made the change.
 pub type Publish = Arc<dyn Fn(Status) + Send + Sync>;
 
-/// What the feature asks of the running service; `VoiceModel` is the one there is.
+/// What the feature asks of the running service.
 pub trait Model: Send + Sync {
     fn status(&self) -> Status;
     /// How long the model stays in memory after a reading.
     fn set_keep(&self, keep: Keep);
     /// The level other apps play at while a reading sounds and is not paused
-    /// (`toolcrab_core::duck::DuckHold::set`); `None`: they are not lowered. Reaches the
+    /// ([`toolcrab_core::duck::DuckHold::set`]); `None`: they are not lowered. Reaches the
     /// reading that runs at once.
     fn set_duck(&self, level: Option<f32>);
     /// Downloads the set; nothing when it is there or coming. When the files were there at the
@@ -169,17 +175,18 @@ pub trait Model: Send + Sync {
     /// service starts or the model downloads.
     fn delete(&self) -> Result<(), String>;
     /// Stops the reading, the download and a deletion that waits for the folder, and hands the
-    /// holder to a thread that unloads and drops it (which stops the helper; `finish_stops` waits
+    /// holder to a thread that unloads and drops it (which stops the helper; [`finish_stops`] waits
     /// for it); it leaves the budget once no deletion holds it. Nothing is published after this.
     fn stop(&self);
-    /// Starts a reading on a thread of its own, stopping the one before: an `Accepted` cue once
-    /// there is text, then the speech. Its number for `outcome`, unique while the app runs, or
-    /// why it cannot start now (with its cue). Never blocks. `Source::Given` is for `read_given`
-    /// only: through `read` it ends as nothing selected.
+    /// Starts a reading on a thread of its own, stopping the one before: a
+    /// [`toolcrab_speech::cue::Cue::Accepted`] cue once there is text, then the speech. Its number
+    /// for [`Self::outcome`], unique while the app runs, or why it cannot start now (with its cue).
+    /// Never blocks. [`Source::Given`] is for [`Self::read_given`] only: through `read` it ends as
+    /// nothing selected.
     fn read(&self, reading: Reading) -> Result<u64, ReadError>;
-    /// `read` of `text` and its `blocks` (as `SelectionRead::blocks`), handed over in the app,
-    /// with `reading`'s settings: read as a selection is (its blocks, its cut, its "nothing
-    /// selected"); `reading.source` is taken as `Source::Given`.
+    /// [`Self::read`] of `text` and its `blocks` (as [`toolcrab_platform::SelectionRead::blocks`]),
+    /// handed over in the app, with `reading`'s settings: read as a selection is (its blocks, its
+    /// cut, its "nothing selected"); `reading.source` is taken as [`Source::Given`].
     fn read_given(
         &self,
         text: String,
@@ -191,7 +198,7 @@ pub trait Model: Send + Sync {
     /// Stops the reading at once, a load or a speech under way too; nothing when none runs, and
     /// with `only` nothing unless reading `only` runs. The number of the reading stopped.
     fn stop_reading(&self, only: Option<u64>) -> Option<u64>;
-    /// A read the app refused before asking for it, for `error`, as a refused `read`: the
+    /// A read the app refused before asking for it, for `error`, as a refused [`Self::read`]: the
     /// reading that runs stops, then the user is told.
     fn refuse(&self, error: ReadError);
     /// Does `control` on the reading that runs; refused when none runs, and a speed change on a
@@ -219,17 +226,17 @@ pub struct VoiceModel<E: Engine + 'static> {
     moved: Moved,
     ducking: Ducking,
     me: Weak<Self>,
-    /// Set by `stop` under `inner`; also the cancel of the claims the service waits for.
+    /// Set by [`Model::stop`] under `inner`; also the cancel of the claims the service waits for.
     stopped: AtomicBool,
     inner: Mutex<Inner<E>>,
 }
 
 struct Inner<E: Engine + 'static> {
     keep: Keep,
-    /// `Model::set_duck`'s level, for each reading begun.
+    /// [`Model::set_duck`]'s level, for each reading begun.
     duck: Option<f32>,
     /// `None` until the start thread looked; then the holder over the helper, or why there is
-    /// none (`Reason::HelperMissing` or `Reason::EngineFailed`).
+    /// none ([`Reason::HelperMissing`] or [`Reason::EngineFailed`]).
     helper: Option<Result<Arc<SpeechHolder<E>>, Reason>>,
     /// Every file of the set was on disk with its size at the last look.
     present: bool,
@@ -265,7 +272,7 @@ struct Busy {
     waiting: Vec<PathBuf>,
 }
 
-/// A folder claimed in `BUSY`, given back when dropped.
+/// A folder claimed in [`BUSY`], given back when dropped.
 struct Claim(PathBuf);
 
 impl Claim {
@@ -318,11 +325,11 @@ pub(crate) fn waiting_for(dir: &Path) -> usize {
         .count()
 }
 
-/// The holders `stop` handed to their drop threads, not dropped yet, of every service.
+/// The holders [`Model::stop`] handed to their drop threads, not dropped yet, of every service.
 static DROPPING: Mutex<usize> = Mutex::new(0);
 static DROPPED: Condvar = Condvar::new();
 
-/// A holder counted in `DROPPING` until this is dropped, an unwind too.
+/// A holder counted in [`DROPPING`] until this is dropped, an unwind too.
 struct Dropping;
 
 impl Dropping {
@@ -360,7 +367,7 @@ pub fn finish_stops(within: Duration) -> bool {
     true
 }
 
-/// A `Fetch` that claims the folder for each file, so a `.part` never has two writers.
+/// A [`Fetch`] that claims the folder for each file, so a `.part` never has two writers.
 struct OneWriter(Arc<dyn Fetch>);
 
 impl Fetch for OneWriter {
@@ -387,13 +394,15 @@ fn engine_failed(error: Error) -> Reason {
         }
         other => {
             log::error!("read aloud: the speech engine did not start: {other}");
-            Reason::EngineFailed(other.to_string())
+            Reason::EngineFailed(Fault::other(other.to_string()))
         }
     }
 }
 
-/// Starts the service: publishes `Reason::Starting` at once, then looks for the helper and the
+/// Starts the service: publishes [`Reason::Starting`] at once, then looks for the helper and the
 /// files on a thread of its own.
+///
+/// Decision record: `docs/adr/0105-voice-model-files.md`.
 pub fn start<E: Engine + 'static>(
     deps: Deps<E>,
     keep: Keep,
@@ -460,11 +469,11 @@ pub fn start<E: Engine + 'static>(
                     None => Holder::start(loads, clock, THREAD),
                 };
                 holder.map_err(|error| {
-                    log::error!("read aloud: the voice model's holder did not start: {error}");
-                    Reason::EngineFailed(format!("the voice model's holder did not start: {error}"))
+                    let why = format!("the voice model's holder did not start: {error}");
+                    log::error!("read aloud: {why}");
+                    Reason::EngineFailed(Fault::other(why))
                 })
             });
-            // A deletion or a download of a stopped service may still change the files.
             let Some(claim) = Claim::take(&model.dir, &model.stopped) else {
                 return;
             };
@@ -607,6 +616,8 @@ impl<E: Engine + 'static> VoiceModel<E> {
 
     /// Downloads the set after all when a look at the disk finds a file gone since the last
     /// look (deleted by hand); on a thread of its own. Publishes once it has looked.
+    ///
+    /// Decision record: `docs/adr/0105-voice-model-files.md`.
     fn look_again(&self) {
         let Some(me) = self.me.upgrade() else { return };
         let spawned = std::thread::Builder::new()
@@ -614,7 +625,6 @@ impl<E: Engine + 'static> VoiceModel<E> {
             .spawn(move || {
                 let present = me.on_disk();
                 let mut inner = lock(&me.inner);
-                // Only a gone file corrects the cache: a deletion since the look knows better.
                 if !present && inner.present && !inner.deleting && inner.helper.is_some() {
                     log::info!("read aloud: a voice model file is gone; downloading it again");
                     inner.present = false;
@@ -652,8 +662,8 @@ impl<E: Engine + 'static> VoiceModel<E> {
             Err(error) => {
                 log::warn!("read aloud: the voice model was not deleted: {error}");
                 Some(DeleteFailure {
+                    cause: FailureCause::of_disk(&error),
                     kind: error.kind(),
-                    detail: error.to_string(),
                 })
             }
         };
@@ -713,9 +723,9 @@ impl<E: Engine + 'static> Model for VoiceModel<E> {
         self.changed(&inner);
     }
 
+    /// Decision record: `docs/adr/0105-voice-model-files.md`.
     fn delete(&self) -> Result<(), String> {
         let mut inner = lock(&self.inner);
-        // The start thread's look at the disk would overwrite what the deletion finds.
         if inner.helper.is_none() {
             return Err(STARTING.into());
         }
@@ -747,6 +757,7 @@ impl<E: Engine + 'static> Model for VoiceModel<E> {
         }
     }
 
+    /// Decision record: `docs/adr/0105-voice-model-files.md`.
     fn stop(&self) {
         let (helper, reading) = {
             let mut inner = lock(&self.inner);
@@ -755,8 +766,6 @@ impl<E: Engine + 'static> Model for VoiceModel<E> {
             (inner.helper.take(), Self::halt_reading(&mut inner))
         };
         silence(reading);
-        // The unload stops the helper process and waits for it to exit. A deletion may hold the
-        // holder too, so the unload is here and not left to the last drop.
         if let Some(Ok(holder)) = helper {
             let counted = Dropping::count();
             let dropped = std::thread::Builder::new()

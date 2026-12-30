@@ -61,7 +61,7 @@ pub fn days_text(first: i64, last: i64) -> String {
     }
 }
 
-/// The seconds east of UTC at a time. Any two are equal: `Times` are compared by their days.
+/// The seconds east of UTC at a time. Any two are equal: [`Times`] are compared by their days.
 #[derive(Clone)]
 struct Offset(Rc<dyn Fn(i64) -> i32>);
 
@@ -85,7 +85,7 @@ pub struct Times {
     /// The local day number they are seen from.
     today: i64,
     spans: Spans,
-    /// Those of `spans`, without the last one, which is `NoDate`.
+    /// Those of `spans`, without the last one, which is [`Period::NoDate`].
     periods: Vec<Period>,
     /// The periods that words can name, the newest month first.
     named: Vec<Named>,
@@ -114,7 +114,6 @@ impl Times {
         self.today
     }
 
-    /// What to ask the file search with.
     pub fn spans(&self) -> &Spans {
         &self.spans
     }
@@ -194,8 +193,8 @@ pub fn today(now: u64, offset: impl Fn(i64) -> i32) -> i64 {
     day.clamp(0, days_from_civil(9999, 12, 31))
 }
 
-/// The last second of the first period, and each period but `NoDate` with its first second, the
-/// newest first. None is empty.
+/// The last second of the first period, and each period but [`Period::NoDate`] with its first
+/// second, the newest first. None is empty.
 fn cuts(now: u64, offset: &impl Fn(i64) -> i32) -> (i64, Vec<(i64, Period)>) {
     let today = today(now, offset);
     let (this_year, ..) = civil_from_days(today);
@@ -279,7 +278,6 @@ fn named_times(
 /// The first second of the local day `day`, also when the clocks skip or repeat its midnight.
 fn day_start(day: i64, offset: impl Fn(i64) -> i32) -> i64 {
     let midnight = day * DAY_SECONDS;
-    // The offsets before and after a change of the clocks near this midnight.
     let around = [midnight - DAY_SECONDS, midnight + DAY_SECONDS];
     let [one, other] = around.map(|at| midnight - i64::from(offset(at)));
     let (early, late) = (one.min(other), one.max(other));
@@ -518,7 +516,6 @@ mod tests {
     #[test]
     fn named_days_begin_and_end_at_local_midnights() {
         for zone in [-11 * 3600, 14 * 3600] {
-            // 01:00 of the 24th there.
             let now = utc(2026, 12, 24, 1, 0, 0) - i64::from(zone);
             let times = Times::at(now as u64, move |_| zone);
             let today = times.today();
@@ -529,7 +526,6 @@ mod tests {
             let named = times.days(today - 2, today).unwrap();
             assert_eq!(named.between, between(first, first + 4 * DAY_SECONDS - 1));
         }
-        // Kyiv: 25 hours on 25 October 2026.
         let autumn = utc(2026, 10, 25, 1, 0, 0);
         let times = Times::at(noon(2026, 10, 27) as u64, move |at| {
             if at < autumn { 10_800 } else { 7200 }
@@ -604,7 +600,6 @@ mod tests {
 
     #[test]
     fn a_day_is_as_long_as_the_clocks_make_it() {
-        // Kyiv: 23 hours on 29 March 2026, 25 hours on 25 October 2026.
         let (spring, autumn) = (utc(2026, 3, 29, 1, 0, 0), utc(2026, 10, 25, 1, 0, 0));
         let kyiv = |at| {
             if (spring..autumn).contains(&at) {

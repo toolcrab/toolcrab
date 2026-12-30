@@ -1,4 +1,4 @@
-//! The user's own equalizer presets (`EqChoice::Saved`): one list for all apps and the master,
+//! The user's own equalizer presets ([`EqChoice::Saved`]): one list for all apps and the master,
 //! its rules for names and its form in `volumes.json`. Pure logic.
 
 use serde::{Deserialize, Serialize};
@@ -18,7 +18,7 @@ pub const MAX_NAME_CHARS: usize = 24;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SavedCurve {
-    /// Whole dB per band (`BAND_HZ` order), each within ±12.
+    /// Whole dB per band ([`toolcrab_platform::equalizer::BAND_HZ`] order), each within ±12.
     Bands([i8; BANDS]),
     /// The points of the curve; none is a flat one.
     Points(EqPoints),
@@ -109,7 +109,7 @@ impl Preset {
 pub enum PresetError {
     /// Nothing but whitespace and invisible characters.
     Empty,
-    /// Longer than `MAX_NAME_CHARS`.
+    /// Longer than [`MAX_NAME_CHARS`].
     TooLong,
     /// A control character in the name.
     Control,
@@ -117,7 +117,7 @@ pub enum PresetError {
     Taken(String),
     /// The name is one of the caller's reserved names.
     Reserved,
-    /// `MAX_PRESETS` are saved already.
+    /// [`MAX_PRESETS`] are saved already.
     Full,
     /// No preset has this id.
     Unknown,
@@ -176,7 +176,6 @@ impl Presets {
         &self.list
     }
 
-    /// No presets: the file is written without the key then.
     pub(super) fn is_empty(&self) -> bool {
         self.list.is_empty()
     }
@@ -230,7 +229,7 @@ impl Presets {
     }
 
     /// Renames the preset `id`; its own name in another case is free to it. `reserved` as in
-    /// `save`.
+    /// [`Self::save`].
     pub fn rename(&mut self, id: u32, name: &str, reserved: &[String]) -> Result<(), PresetError> {
         let index = self.position(id).ok_or(PresetError::Unknown)?;
         self.list[index].name = self.free_name(name, Some(id), reserved)?;

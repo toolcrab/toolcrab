@@ -25,8 +25,8 @@ pub fn is_cloud_only(metadata: &Metadata) -> bool {
     }
 }
 
-/// `is_cloud_only` for metadata read by path (`std::fs::metadata`), not from a listing. On Windows
-/// it can miss a folder that only a listing marks.
+/// [`is_cloud_only`] for metadata read by path (`std::fs::metadata`), not from a listing. On
+/// Windows it can miss a folder that only a listing marks.
 pub fn is_cloud_only_by_path(metadata: &Metadata) -> bool {
     #[cfg(target_os = "windows")]
     return windows_cloud_only_by_path(std::os::windows::fs::MetadataExt::file_attributes(
@@ -37,19 +37,19 @@ pub fn is_cloud_only_by_path(metadata: &Metadata) -> bool {
     is_cloud_only(metadata)
 }
 
-/// `is_cloud_only` for the `st_flags` of a macOS `stat`.
+/// [`is_cloud_only`] for the `st_flags` of a macOS `stat`.
 pub fn macos_cloud_only(st_flags: u32) -> bool {
     const SF_DATALESS: u32 = 0x4000_0000;
     st_flags & SF_DATALESS != 0
 }
 
-/// `is_cloud_only` for the file attributes of a Windows folder listing.
+/// [`is_cloud_only`] for the file attributes of a Windows folder listing.
 pub fn windows_cloud_only(attributes: u32) -> bool {
     const RECALL_ON_OPEN: u32 = 0x0004_0000;
     attributes & RECALL_ON_OPEN != 0 || windows_cloud_only_by_path(attributes)
 }
 
-/// `is_cloud_only_by_path` for Windows file attributes: outside a listing the bit of
+/// [`is_cloud_only_by_path`] for Windows file attributes: outside a listing the bit of
 /// `RECALL_ON_OPEN` means "has extended attributes".
 pub fn windows_cloud_only_by_path(attributes: u32) -> bool {
     const RECALL_ON_DATA_ACCESS: u32 = 0x0040_0000;
@@ -57,8 +57,8 @@ pub fn windows_cloud_only_by_path(attributes: u32) -> bool {
 }
 
 /// Forbids macOS to download cloud-only items for the calling thread, until the thread ends:
-/// reading or listing one then fails with `EDEADLK`. Threads it starts do not inherit this, so
-/// each must call it itself. Other systems have no such switch: `Unsupported`.
+/// reading or listing one then fails with `EDEADLK`. Threads it starts do not inherit this, so each
+/// must call it itself. Other systems have no such switch: [`crate::Unsupported`].
 pub fn forbid_downloads_on_this_thread() -> Result<()> {
     #[cfg(target_os = "macos")]
     return crate::macos::forbid_downloads_on_this_thread();

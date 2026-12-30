@@ -139,25 +139,21 @@ const WINDOWS: &[&str] = &[
 ];
 
 /// Types whose execute bit means nothing: some disks (exFAT, network shares) set it on every file.
+///
+/// Decision record: `docs/adr/0007-file-run-safety.md`.
 #[rustfmt::skip]
 const DOCUMENTS: &[&str] = &[
-    // Text and data
     "cfg", "conf", "css", "csv", "htm", "html", "ini", "json", "log", "markdown", "md", "rtf",
     "srt", "tex", "toml", "tsv", "txt", "vcf", "ics", "xml", "yaml", "yml",
-    // Source code that no OS here runs when it is opened
     "c", "cc", "cpp", "cs", "go", "h", "hpp", "java", "js", "jsx", "kt", "rs", "sql", "swift",
     "ts", "tsx",
-    // Office and books
     "doc", "docx", "epub", "key", "mobi", "numbers", "odp", "ods", "odt", "pages", "pdf", "ppt",
     "pptx", "ps", "xls", "xlsx",
-    // Pictures and design
     "ai", "arw", "avif", "bmp", "cr2", "cr3", "dng", "eps", "fig", "gif", "heic", "heif", "ico",
     "jpeg", "jpg", "jxl", "nef", "orf", "png", "psd", "raf", "raw", "rw2", "sketch", "svg", "tif",
     "tiff", "webp", "xcf",
-    // Sound and video
     "aac", "aif", "aiff", "avi", "flac", "m4a", "m4v", "mid", "mkv", "mov", "mp3", "mp4", "mpeg",
     "mpg", "mts", "oga", "ogg", "ogv", "opus", "wav", "webm", "wma", "wmv",
-    // Archives, disk images and fonts
     "7z", "bz2", "dmg", "gz", "iso", "otf", "rar", "tar", "tgz", "ttf", "woff", "woff2", "xz",
     "zip", "zst",
 ];
@@ -166,11 +162,9 @@ const DOCUMENTS: &[&str] = &[
 /// by what it leads to. An error when `path` is gone or a link leads nowhere. It blocks on a slow
 /// disk.
 ///
-/// Reads metadata only and downloads nothing. On macOS that is the item's `stat`, its Finder flags
-/// and the presence of its own "open with" (`getxattr`), for a folder also the `stat` of `Contents`
-/// and `Contents/PkgInfo`, and last macOS's own answer (`NSURLIsApplicationKey`), never asked for a
-/// cloud-only item. The one content read is macOS's own, of the few bytes of `PkgInfo` in a local
-/// document package (`.band`). What macOS does not tell counts as running.
+/// Reads metadata only and downloads nothing. The one exception is macOS itself, which may read
+/// the few bytes of `Contents/PkgInfo` in a local document package. What macOS does not tell
+/// counts as running.
 pub fn file_runs(path: &Path) -> io::Result<bool> {
     let own = std::fs::symlink_metadata(path)?;
     if !own.is_symlink() {
@@ -226,8 +220,8 @@ fn has_execute_bit(_: &std::fs::Metadata) -> bool {
 }
 
 /// The macOS rule for the item `name`. A folder name runs only as a package of a kind that holds a
-/// program; a document package (`.rtfd`) and a plain folder do not. `file_runs` also looks at the
-/// item itself.
+/// program; a document package (`.rtfd`) and a plain folder do not. [`file_runs()`] also looks at
+/// the item itself.
 pub fn macos_file_runs(name: &OsStr, folder: bool, execute_bit: bool) -> bool {
     let extension = extension(name);
     if folder {
@@ -243,8 +237,9 @@ pub fn linux_file_runs(name: &OsStr, folder: bool, execute_bit: bool) -> bool {
 }
 
 /// The Windows rule for the item `name`; a folder never runs.
+///
+/// Decision record: `docs/adr/0007-file-run-safety.md`.
 pub fn windows_file_runs(name: &OsStr, folder: bool) -> bool {
-    // Win32 drops trailing dots and spaces, so `a.exe. ` opens `a.exe`.
     let name = name.to_string_lossy();
     let extension = extension(OsStr::new(name.trim_end_matches(['.', ' '])));
     !folder && listed(&extension, WINDOWS)

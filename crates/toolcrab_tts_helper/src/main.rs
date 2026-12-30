@@ -1,5 +1,5 @@
 //! `toolcrab-tts` entry: arguments, model load, the stdin request loop. The protocol is in the
-//! crate docs (`src/lib.rs`).
+//! docs of [`toolcrab_tts_helper`].
 
 #[cfg(target_os = "macos")]
 mod engine;

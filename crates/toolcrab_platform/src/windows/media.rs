@@ -1,7 +1,7 @@
 //! The media keys and the per-app play button through the system's media sessions
 //! (`GlobalSystemMediaTransportControlsSessionManager`). Every WinRT call runs on the thread
 //! `toolcrab-media`, in the MTA, where its async results are awaited by blocking; a caller
-//! waits within `media::BUDGET` (`LIST_BUDGET` for the list). A session call (or the session
+//! waits within [`BUDGET`] ([`LIST_BUDGET`] for the list). A session call (or the session
 //! manager's request) that does not end in time (a frozen player) is cancelled, so the thread is
 //! free for the next one, and one is not started with too little time left. A key that no
 //! session takes goes out as the media key itself (`SendInput`).
@@ -88,8 +88,8 @@ struct Request {
 }
 
 /// Runs `work` on the media thread, with the time its answer is due; `None` without an answer
-/// within `budget`. A request still queued at its deadline is dropped unrun, so a key never
-/// acts after its caller gave up.
+/// within `budget`. A request still queued at its deadline is dropped unrun, so a queued
+/// key never acts after its caller gave up.
 fn on_thread<T: Send + 'static>(
     budget: Duration,
     work: impl FnOnce(&mut Sessions, Instant) -> T + Send + 'static,
@@ -159,6 +159,7 @@ impl Sessions {
             .collect())
     }
 
+    /// Decision record: `docs/adr/0021-windows-api-answers.md`.
     fn press(&mut self, key: MediaKey, by: Instant) -> SessionAnswer {
         let Ok(manager) = self.manager(by) else {
             return SessionAnswer::Unreachable;
@@ -171,7 +172,6 @@ impl Sessions {
                 Ok(Called::NotStarted) => SessionAnswer::NoTime,
                 Err(_) => SessionAnswer::Unreachable,
             },
-            // A null session comes back as an error without a failure code.
             Err(error) if error.code().is_ok() => SessionAnswer::NoSession,
             Err(_) => SessionAnswer::Unreachable,
         }
@@ -240,7 +240,7 @@ impl Sessions {
 enum Called {
     /// Whether the session took it.
     Answered(bool),
-    /// No answer by its `media_names::call_deadline`; the call was cancelled.
+    /// No answer by its [`media_names::call_deadline`]; the call was cancelled.
     Late,
     /// Too little time was left: the call was not started.
     NotStarted,
@@ -261,7 +261,7 @@ fn call(session: &Session, call: SessionCall, by: Instant) -> ::windows::core::R
 }
 
 /// The result of the started `operation`, or `None` (after cancelling it) when it does not end
-/// by `deadline` (`media_names::running_wait`).
+/// by `deadline`.
 fn await_by<T: RuntimeType + Send + 'static>(
     operation: IAsyncOperation<T>,
     deadline: Instant,

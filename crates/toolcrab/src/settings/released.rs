@@ -334,7 +334,7 @@ mod guard {
     }
 }
 
-/// The `config.toml` text of `release` and its path in a fresh directory.
+/// A copy of `release`'s config file `from` in a fresh directory, and its path.
 fn copied_config(release: &str, from: &std::path::Path) -> (TempDir, PathBuf) {
     let dir = TempDir::new(&format!("released-config-{release}"));
     let path = dir.join("config.toml");

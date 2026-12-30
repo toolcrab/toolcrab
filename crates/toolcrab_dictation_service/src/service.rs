@@ -1,5 +1,5 @@
-//! The dictation as the app shares it: built once, its parts made at `start`, the running
-//! `DictationHandle` lent to whoever holds a clone.
+//! The dictation as the app shares it: built once, its parts made at [`DictationService::start`],
+//! the running [`DictationHandle`] lent to whoever holds a clone.
 
 use std::sync::{Arc, Mutex};
 
@@ -7,7 +7,8 @@ use anyhow::Result;
 
 use crate::{Deps, DictationHandle, DictationSettings, TextService, lock};
 
-/// Makes the service's parts over the text model service; called by `start` only.
+/// Makes the service's parts over the text model service; called by [`DictationService::start`]
+/// only.
 pub type MakeDeps = Box<dyn Fn(TextService) -> Result<Deps> + Send + Sync>;
 
 struct Shared {
@@ -15,12 +16,12 @@ struct Shared {
     make: MakeDeps,
     /// `Some` while started.
     running: Mutex<Option<DictationHandle>>,
-    /// Taken by `start` and `stop`: one controller at a time.
+    /// Taken by [`DictationService::start`] and [`DictationService::stop`]: one controller at a
+    /// time.
     life: Mutex<()>,
 }
 
-/// The app's dictation (see the module doc); clones share it. The Dictation module starts and
-/// stops it, so nothing is heard anywhere while that module is off.
+/// The app's dictation (see the module doc); clones share it.
 #[derive(Clone)]
 pub struct DictationService(Arc<Shared>);
 
@@ -58,8 +59,8 @@ impl DictationService {
         Ok(handle)
     }
 
-    /// Ends the dictation and waits for its threads (`DictationHandle::shutdown`); nothing while
-    /// stopped. `start` starts it anew.
+    /// Ends the dictation and waits for its threads ([`DictationHandle::shutdown`]); nothing while
+    /// stopped. [`Self::start`] starts it anew.
     pub fn stop(&self) {
         let _life = lock(&self.0.life);
         let handle = lock(&self.0.running).take();
@@ -69,8 +70,8 @@ impl DictationService {
     }
 
     /// The running dictation; `None` while stopped. Ask for it at each use: a kept one is dead
-    /// after a `stop`. Its changing calls wait for the controller, so never make them on the main
-    /// thread, and it does not ask for the microphone permission.
+    /// after a [`Self::stop`]. Its changing calls wait for the controller, so never make them on
+    /// the main thread, and it does not ask for the microphone permission.
     pub fn handle(&self) -> Option<DictationHandle> {
         lock(&self.0.running).clone()
     }

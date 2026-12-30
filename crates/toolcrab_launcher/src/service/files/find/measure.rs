@@ -69,7 +69,6 @@ const BETWEEN: &[&str] = &[" ", " ", "_", "-", "."];
 
 /// Queries that no name was made for: what they show is noise. Many are near a word that is there.
 const NO_ANSWER: &[&str] = &[
-    // Latin, one word.
     "gazebo",
     "tractor",
     "sock",
@@ -119,7 +118,6 @@ const NO_ANSWER: &[&str] = &[
     "poetry",
     "display",
     "gostinik",
-    // Latin, more words.
     "audit to do",
     "album no 3",
     "sad on a hill",
@@ -154,7 +152,6 @@ const NO_ANSWER: &[&str] = &[
     "otchet o kitah",
     "dogovor na korovu",
     "pismo k slonu",
-    // Cyrillic, one word.
     "беседка",
     "трактор",
     "зуб",
@@ -185,7 +182,6 @@ const NO_ANSWER: &[&str] = &[
     "ель9",
     "кон",
     "тест8",
-    // Cyrillic, more words.
     "договор на корову",
     "отчёт о китах",
     "трактор на даче",
@@ -231,7 +227,6 @@ const ACROSS: &[(&str, &str)] = &[
     ("харків", "kharkiv-2019.jpg"),
     ("цветы", "tsvety.png"),
     ("фотография", "fotografiya.jpg"),
-    // With a short word.
     ("spravka iz banka", "Справка из банка.pdf"),
     ("dogovor na arendu", "Договор на аренду.pdf"),
     ("otchet za kvartal", "Отчёт за квартал.pdf"),
@@ -240,26 +235,21 @@ const ACROSS: &[(&str, &str)] = &[
     ("заявка на пропуск", "zayavka_na_propusk.docx"),
     ("счет за садик", "schet-za-sadik.pdf"),
     ("doverennost ot babushki", "Доверенность от бабушки.pdf"),
-    // Letters that melt together.
     ("ooo romashka", "Договор ООО Ромашка.pdf"),
     ("fio", "ФИО.xlsx"),
     ("ооо василек", "ooo_vasilek.pdf"),
-    // A number right after the word.
     ("shkaf", "Шкаф1.jpg"),
     ("zabor", "Забор2.docx"),
     ("чехол", "chehol3.jpg"),
     ("klub 2024", "Клуб2 2024.pdf"),
-    // A soft sign before `о`.
     ("bulyon", "Бульон.txt"),
     ("batalyon", "Батальон.jpg"),
     ("павильон", "pavilion.pdf"),
     ("syohodni", "Сьогодні.txt"),
-    // An apostrophe.
     ("объяснение", "ob'yasnenie.doc"),
     ("поздравительное письмо", "pozdravitel'noe pis'mo.pdf"),
     ("ob'ekt", "Объект.pdf"),
     ("kompyuter", "Комп'ютер.jpg"),
-    // Not typed to the end.
     ("vozduk", "Воздух.txt"),
     ("solovy", "Соловьёв.pdf"),
     ("informat", "Информация.txt"),
@@ -386,7 +376,6 @@ fn measure_noise_and_right_answers() {
         let query = Query::new(text);
         let as_typed = |hit: &&Hit| query.words().all(|word| hit.entry.folded().contains(word));
         let hits = pass(&index, text, false);
-        // One query may count for both.
         strict.extend(hits.iter().find(as_typed).map(|hit| (text, *hit)));
         let other = hits.iter().find(|hit| !as_typed(hit));
         across.extend(other.map(|hit| (text, *hit)));
@@ -491,7 +480,6 @@ fn measure_time_at_a_million_names() {
                 .unwrap();
                 start.elapsed()
             };
-            // The least of a few, as other programs run at the same time.
             ((0..RUNS).map(run).min().unwrap(), text)
         })
         .collect();

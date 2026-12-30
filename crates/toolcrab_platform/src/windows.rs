@@ -1,16 +1,5 @@
-//! Windows backend. The tray icon is a notification-area icon (`Shell_NotifyIconW`) owned by a
-//! hidden window on its own thread; the displays come from the monitors' work areas; the
-//! hotkeys live on their own thread, a paste is a synthetic Ctrl+V, keep awake is a power
-//! request and the island is GPUI's pop-up window made a layered, never-activated overlay. The
-//! screen arithmetic, the tray glyph, the tray menu's model, the keys' numbers, the clipboard's
-//! formats, the naming of apps, the app list's rules, the machine load's arithmetic, the
-//! process table's rules, the colour loupe's rules, the settings pages, the media sessions'
-//! names, the sound model, the per-app volume's rules, the overlay's rules, the selection
-//! reader's rules and the key and app watches' rules are plain Rust, so they build and are
-//! tested on every OS; `shell`, `monitors`, `hotkeys`, `paste`, `caret`, `clipboard`, `apps`,
-//! `app_list`, `imaging`, `awake`, `sampler`, `processes`, `autostart`, `color`, `audio`,
-//! `audio_boost`, `overlay`, `selection` (with UI Automation), `watches` and `console` (its
-//! Win32 half) talk to Win32, `media` to WinRT.
+//! Windows backend. What talks to Win32 or WinRT builds on Windows only; the rules and models
+//! behind it are plain Rust, so they build and are tested on every OS.
 
 #[cfg(target_os = "windows")]
 pub(crate) mod app_list;
@@ -157,6 +146,41 @@ pub(crate) fn sound_support() -> crate::Support {
     }
 }
 
+/// The user's preferred languages: the `display` languages of Windows, then those of the `profile`
+/// (the language list in Settings) not among them, each list in its order. Tags that differ only
+/// in case are one language.
+///
+/// Decision record: `docs/adr/0126-portuguese-number-words.md`.
+pub fn joined_languages(
+    display: impl IntoIterator<Item = String>,
+    profile: impl IntoIterator<Item = String>,
+) -> Vec<String> {
+    let mut joined: Vec<String> = Vec::new();
+    for tag in display.into_iter().chain(profile) {
+        if !joined.iter().any(|known| known.eq_ignore_ascii_case(&tag)) {
+            joined.push(tag);
+        }
+    }
+    joined
+}
+
+/// The language list of Settings → Time & language → Language & region, most preferred first, as
+/// BCP 47 tags; empty when Windows does not give it.
+#[cfg(target_os = "windows")]
+pub(crate) fn profile_languages() -> Vec<String> {
+    use ::windows::System::UserProfile::GlobalizationPreferences;
+    match GlobalizationPreferences::Languages() {
+        Ok(languages) => languages.into_iter().map(|tag| tag.to_string()).collect(),
+        Err(error) => {
+            log::warn!(
+                "could not read the user's language list: {:?}",
+                error.code()
+            );
+            Vec::new()
+        }
+    }
+}
+
 /// Seconds east of UTC of a local time read at about the same moment as a UTC time, both as
 /// `[year, month, day, hour, minute, second]`; rounded to a quarter hour, as every time zone is,
 /// so a second that ticked between the two reads does not show.
@@ -186,7 +210,7 @@ pub(crate) fn utc_offset_now() -> i32 {
 
 /// Opens `url` (a web page or a `ms-settings:` page) with the program the user set for it.
 /// Waits up to about 2 s for the shell's answer; past that the shell is still opening it and
-/// this returns `Ok`.
+/// this returns `Ok`, and a later failure is only logged.
 #[cfg(target_os = "windows")]
 pub(crate) fn open_url(url: &str) -> anyhow::Result<()> {
     let target = url.to_owned();
@@ -194,7 +218,8 @@ pub(crate) fn open_url(url: &str) -> anyhow::Result<()> {
 }
 
 /// Runs `call` (a shell call named `what` in errors) on a thread of its own with COM, and waits
-/// up to about 2 s for its result; past that the shell is still at it and this returns `Ok`.
+/// up to about 2 s for its result; past that the shell is still at it and this returns `Ok`, and
+/// a later failure is only logged.
 #[cfg(target_os = "windows")]
 fn on_shell_thread(
     what: &str,
@@ -204,7 +229,9 @@ fn on_shell_thread(
 }
 
 /// Runs `call` like [`on_shell_thread`] and gives its value; `None` when it is still at it
-/// after `wait`.
+/// after `wait`, and then a failure is only logged, by its code.
+///
+/// Decision record: `docs/adr/0026-windows-shell-calls.md`.
 #[cfg(target_os = "windows")]
 fn on_shell_thread_within<T: Send + 'static>(
     what: &str,
@@ -215,16 +242,21 @@ fn on_shell_thread_within<T: Send + 'static>(
         COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoUninitialize,
     };
     use std::sync::mpsc;
-    let (sender, receiver) = mpsc::channel();
-    // Shell calls pump window messages, which on the UI thread re-enter GPUI's window procedure
-    // while it is borrowed (a panic there aborts the app), so they run on their own thread.
+    let (give, receiver) = answer_or_late(move |result: anyhow::Result<T>| {
+        if let Err(error) = result {
+            log::warn!(
+                "the shell failed late, after {wait:?}: {}",
+                loggable_code(&error)
+            );
+        }
+    });
     std::thread::Builder::new()
         .name("toolcrab-open".into())
         .spawn(move || {
             // SAFETY: no reserved pointer; a success is balanced by `CoUninitialize` below.
             let com =
                 unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) };
-            let _ = sender.send(call());
+            give(call());
             if com.is_ok() {
                 // SAFETY: balances the successful `CoInitializeEx` above on this thread.
                 unsafe { CoUninitialize() };
@@ -240,7 +272,57 @@ fn on_shell_thread_within<T: Send + 'static>(
     }
 }
 
+/// Gives one answer to the receiver, or to `late` once the receiver is dropped: never to both, and
+/// never to neither.
+#[cfg(any(target_os = "windows", test))]
+fn answer_or_late<T>(late: impl FnOnce(T)) -> (impl FnOnce(T), std::sync::mpsc::Receiver<T>) {
+    let (sender, receiver) = std::sync::mpsc::sync_channel(0);
+    let give = move |answer| {
+        if let Err(std::sync::mpsc::SendError(answer)) = sender.send(answer) {
+            late(answer);
+        }
+    };
+    (give, receiver)
+}
+
+/// A shell call that failed: `what` it could not do, which may quote a path or a URL.
+#[cfg(target_os = "windows")]
+#[derive(Debug)]
+struct ShellError {
+    what: String,
+    error: ::windows::core::Error,
+}
+
+#[cfg(target_os = "windows")]
+impl std::fmt::Display for ShellError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}: {}", self.what, self.error)
+    }
+}
+
+#[cfg(target_os = "windows")]
+impl std::error::Error for ShellError {}
+
+/// The Windows error code in `error` for a log line, never its text, which may quote a path or a
+/// URL.
+#[cfg(target_os = "windows")]
+fn loggable_code(error: &anyhow::Error) -> String {
+    error
+        .chain()
+        .find_map(|error| {
+            error
+                .downcast_ref::<::windows::core::Error>()
+                .or_else(|| error.downcast_ref::<ShellError>().map(|shell| &shell.error))
+        })
+        .map_or_else(
+            || "other error".to_string(),
+            |error| format!("{:?}", error.code()),
+        )
+}
+
 /// The shell's "open" of `target` (a URL, a file or a folder) on this thread, which has COM.
+///
+/// Decision record: `docs/adr/0026-windows-shell-calls.md`.
 #[cfg(target_os = "windows")]
 fn shell_open(target: impl Into<::windows::core::HSTRING>) -> anyhow::Result<()> {
     use ::windows::Win32::UI::Shell::{
@@ -249,8 +331,6 @@ fn shell_open(target: impl Into<::windows::core::HSTRING>) -> anyhow::Result<()>
     use ::windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
     use ::windows::core::{PCWSTR, w};
     let target = target.into();
-    // NOASYNC: this thread exits right after the call; NO_UI: a missing handler fails fast
-    // instead of opening a dialog that would block it.
     let mut info = SHELLEXECUTEINFOW {
         cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
         fMask: SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI,
@@ -260,13 +340,95 @@ fn shell_open(target: impl Into<::windows::core::HSTRING>) -> anyhow::Result<()>
         ..Default::default()
     };
     // SAFETY: `info` and its strings are live for the call, which keeps no pointer.
-    unsafe { ShellExecuteExW(&mut info) }
-        .map_err(|error| anyhow::anyhow!("could not open {target}: {error}"))
+    unsafe { ShellExecuteExW(&mut info) }.map_err(|error| {
+        let what = format!("could not open {target}");
+        ShellError { what, error }.into()
+    })
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{SOUND_EVENTS, offset_between, sound_event};
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    use super::{SOUND_EVENTS, answer_or_late, joined_languages, offset_between, sound_event};
+
+    #[test]
+    fn an_answer_goes_to_the_one_who_waits_or_is_told_late() {
+        let (told, late) = mpsc::channel();
+        let (give, waiting) = answer_or_late(move |answer| told.send(answer).unwrap());
+        let giver = std::thread::spawn(move || give(7));
+        assert_eq!(waiting.recv(), Ok(7));
+        giver.join().unwrap();
+        assert_eq!(late.recv(), Err(mpsc::RecvError), "it was not late");
+
+        let (told, late) = mpsc::channel();
+        let (give, waiting) = answer_or_late(move |answer| told.send(answer).unwrap());
+        assert_eq!(
+            waiting.recv_timeout(Duration::ZERO),
+            Err(mpsc::RecvTimeoutError::Timeout)
+        );
+        drop(waiting);
+        give(8);
+        assert_eq!(late.recv(), Ok(8));
+    }
+
+    #[test]
+    fn an_answer_that_comes_as_the_wait_ends_is_never_lost() {
+        for round in 0..500 {
+            let (told, late) = mpsc::channel();
+            let (give, waiting) = answer_or_late(move |answer| told.send(answer).unwrap());
+            let (ready, started) = mpsc::channel();
+            let giver = std::thread::spawn(move || {
+                ready.send(()).unwrap();
+                give(1);
+            });
+            started.recv().unwrap();
+            for _ in 0..round {
+                std::hint::spin_loop();
+            }
+            let in_time = (round % 2 == 0).then(|| waiting.try_recv().ok()).flatten();
+            drop(waiting);
+            giver.join().unwrap();
+            let late = late.try_recv().ok();
+            assert_eq!(in_time.xor(late), Some(1), "{in_time:?} {late:?}");
+        }
+    }
+
+    #[test]
+    fn a_call_that_never_answers_is_told_apart_from_a_slow_one() {
+        let (give, waiting) = answer_or_late(|()| panic!("there was no answer"));
+        drop(give);
+        assert_eq!(
+            waiting.recv_timeout(Duration::from_secs(30)),
+            Err(mpsc::RecvTimeoutError::Disconnected)
+        );
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn a_shell_failure_is_told_in_full_and_logged_by_its_code_only() {
+        use super::{ShellError, loggable_code};
+        use ::windows::core::{Error, HRESULT};
+        use anyhow::Context;
+
+        let missing = || Error::from_hresult(HRESULT(0x8007_0002_u32 as i32));
+        let error = anyhow::Error::new(ShellError {
+            what: r"could not open C:\Hush\a.txt".into(),
+            error: missing(),
+        });
+        let told = format!(r"could not open C:\Hush\a.txt: {}", missing());
+        assert_eq!(error.to_string(), told);
+        assert_eq!(format!("{error:#}"), told);
+        assert_eq!(loggable_code(&error), "HRESULT(0x80070002)");
+
+        let wrapped = Err::<(), _>(missing())
+            .context(r"C:\Hush is not installed")
+            .unwrap_err();
+        assert_eq!(loggable_code(&wrapped), "HRESULT(0x80070002)");
+        let other = anyhow::anyhow!(r"C:\Hush cannot be shown");
+        assert_eq!(loggable_code(&other), "other error");
+    }
 
     #[test]
     fn each_sound_with_a_windows_event_is_a_known_system_sound() {
@@ -276,6 +438,42 @@ mod tests {
         }
         assert_eq!(sound_event("Nope"), None);
         assert_eq!(sound_event("glass"), None, "names are exact");
+    }
+
+    #[test]
+    fn the_language_list_follows_the_display_languages_without_repeats() {
+        let joined = |display: &[&str], profile: &[&str]| {
+            let owned = |tags: &[&str]| tags.iter().map(|tag| tag.to_string()).collect::<Vec<_>>();
+            joined_languages(owned(display), owned(profile))
+        };
+        assert!(joined(&[], &[]).is_empty());
+        assert_eq!(joined(&["en-US"], &[]), ["en-US"]);
+        assert_eq!(joined(&[], &["en-US", "pt-PT"]), ["en-US", "pt-PT"]);
+        assert_eq!(joined(&["en-US"], &["en-us", "pt-PT"]), ["en-US", "pt-PT"]);
+        assert_eq!(
+            joined(&["en-US"], &["pt-BR", "en-US", "pt-PT"]),
+            ["en-US", "pt-BR", "pt-PT"]
+        );
+        assert_eq!(
+            joined(&["pt-PT"], &["pt-BR", "pt"]),
+            ["pt-PT", "pt-BR", "pt"]
+        );
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn windows_gives_the_users_language_list() {
+        let profile = super::profile_languages();
+        assert!(!profile.is_empty());
+        let preferred = crate::preferred_languages();
+        for tag in profile {
+            assert!(
+                preferred
+                    .iter()
+                    .any(|known| known.eq_ignore_ascii_case(&tag)),
+                "{tag} is not in {preferred:?}"
+            );
+        }
     }
 
     #[test]

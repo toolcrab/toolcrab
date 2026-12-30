@@ -19,12 +19,12 @@ use toolcrab_ui::feature::Origin;
 
 use super::Denied;
 
-/// How long after a gesture's end the pill waits before it shows, so a quick newer gesture
-/// (a double click that becomes a triple click) shows one pill; a plain drag of read text does
-/// not wait (`calm_for`).
+/// How long after a gesture's end the pill waits before it shows, so a quick newer gesture (a
+/// double click that becomes a triple click) shows one pill; a plain drag of read text does not
+/// wait ([`calm_for`]).
 pub const CALM: Duration = Duration::from_millis(300);
 
-/// How long after a click read that answered `Soon` the click is read once more.
+/// How long after a click read that answered [`ClickRead::Soon`] the click is read once more.
 pub const AGAIN: Duration = Duration::from_millis(250);
 
 /// What the pill offers for: the read's text, or the app's own Copy. No `Debug` of the text.
@@ -86,7 +86,7 @@ pub enum NoPill {
     /// Selected in Toolcrab itself.
     OwnApp,
     Nothing,
-    /// Fewer than `MIN_CHARS` characters.
+    /// Fewer than [`toolcrab_core::selection::MIN_CHARS`] characters.
     TooShort,
     /// A newer gesture came before the pill showed.
     Newer,
@@ -130,7 +130,7 @@ pub struct Found {
     pub source: PillSource,
     /// The app in front.
     pub pid: Option<Pid>,
-    /// The app it was selected in and where (`Candidate`).
+    /// The app it was selected in and where ([`Candidate`]).
     pub app: Option<AppId>,
     pub editability: Editability,
     /// Where the gesture ended.
@@ -152,12 +152,11 @@ pub enum Considered {
     Stopped,
 }
 
-/// The rules of a read of `end`, with the app `front` in front just after it; what a pill
-/// shows and where its gesture ended. Not `Gesture(Again)`: every gesture is new to the pill.
-/// A press on a title bar is let through for a click, whose read needs the press inside the
-/// focused field's frame, and for another gesture that read a text when `in_field` (asked only
-/// then) tells the press landed in the focused text field: an address bar sits in the window's
-/// top strip.
+/// The rules of a read of `end`, with the app `front` in front just after it; what a pill shows and
+/// where its gesture ended. Not [`NoPress::Again`]: every gesture is new to the pill. A press on a
+/// title bar is let through for a click, whose read needs the press inside the focused field's
+/// frame, and for another gesture that read a text when `in_field` (asked only then) tells the
+/// press landed in the focused text field: an address bar sits in the window's top strip.
 pub fn judge(
     end: SelectionEnd,
     read: Result<Option<Selected>>,
@@ -253,24 +252,25 @@ pub fn decline(inbox: &Inbox, gestures: u64, why: NoPill) {
 
 /// How the worker reads and waits; the system's in the app, fakes in tests.
 pub struct Trigger {
-    /// `selection_bounds` in the app; asked for a read text only, as an app that offers its own
-    /// Copy tells no rect to trust (Google Docs tells its hidden text target's).
+    /// [`toolcrab_platform::selection_bounds`] in the app; asked for a read text only, as an app
+    /// that offers its own Copy tells no rect to trust (Google Docs tells its hidden text
+    /// target's).
     pub bounds: Bounds,
     pub calm: Duration,
-    /// How long after a click's end its read waits for the app to select (`SETTLE` in the app).
+    /// How long after a click's end its read waits for the app to select
+    /// ([`toolcrab_platform::SETTLE`] in the app).
     pub settle: Duration,
-    /// How long after a `Soon` click read the click is read once more (`AGAIN` in the app).
+    /// How long after a [`ClickRead::Soon`] click read the click is read once more ([`AGAIN`] in
+    /// the app).
     pub again: Duration,
     /// Whether the last read failed for want of the permission; one warning per run of fails.
     pub denied: Denied,
 }
 
 impl Trigger {
-    /// One gesture's way from its end, which came at `came` with the hub counting `gestures`:
-    /// the read at once (joining another listener's read of it), or a click's read after the
-    /// settle (`read_click`); its rules, the rect (a read text's only: with the app's Copy the
-    /// pill stands by the pointer) and the rest of the calm, then what the hub keeps of a
-    /// pressed Copy.
+    /// One gesture's way from its end, which came at `came` with the hub counting `gestures`. The
+    /// read joins another listener's read of it; a click's read waits for the settle. The rect is a
+    /// read text's only: with the app's Copy the pill stands by the pointer.
     pub fn consider(
         &self,
         inbox: &Inbox,
@@ -334,10 +334,11 @@ impl Trigger {
         })
     }
 
-    /// A click end's read: after the settle from `came`, the source's `read_click`; once more
-    /// after `again` when it answered `Soon`, a second `Soon` being nothing. The whole field's
-    /// text, nothing, or the failed read; `Err` with the newer end and its count that came in a
-    /// wait (no pill for this one), `Err(None)` once the listener stopped.
+    /// A click end's read: after the settle from `came`, the source's
+    /// [`toolcrab_platform::SelectionSource::read_click`]; once more after `again` when it answered
+    /// [`ClickRead::Soon`], a second one being nothing. The whole field's text, nothing, or the
+    /// failed read; `Err` with the newer end and its count that came in a wait (no pill for this
+    /// one), `Err(None)` once the listener stopped.
     fn read_click(
         &self,
         inbox: &Inbox,
@@ -803,7 +804,6 @@ mod tests {
         let trigger = trigger({
             let selection = rig.selection.clone();
             move |_| {
-                // The newer gesture ends while the rect is asked, inside the calm.
                 assert!(selection.end(newer));
                 None
             }
@@ -826,7 +826,6 @@ mod tests {
         let trigger = trigger({
             let selection = rig.selection.clone();
             move |_| {
-                // While the worker is busy, a selection ends and a click comes before it is taken.
                 assert!(selection.end(older));
                 assert!(selection.click());
                 None
@@ -1345,7 +1344,6 @@ mod tests {
         );
     }
 
-    /// `kind`'s end pressed in `window`.
     fn pressed(window: PressWindow, kind: GestureKind) -> SelectionEnd {
         SelectionEnd {
             window,

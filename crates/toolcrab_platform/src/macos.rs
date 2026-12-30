@@ -1,5 +1,4 @@
-//! macOS backend: the tray icon is an `NSStatusItem` whose button reports clicks to a small
-//! Objective-C target object; a right click shows the tray menu.
+//! macOS backend: the tray icon (an `NSStatusItem`); a right click shows the tray menu.
 
 use std::cell::RefCell;
 use std::path::Path;
@@ -57,7 +56,10 @@ mod overlay;
 mod owner;
 mod paste;
 mod pasteboard;
+pub(crate) mod permissions;
 mod processes;
+pub(crate) mod removal_facts;
+pub(crate) mod removal_job;
 mod selection;
 mod sound;
 mod tap;
@@ -125,6 +127,7 @@ define_class!(
     struct ClickTarget;
 
     impl ClickTarget {
+        /// Decision record: `docs/adr/0018-tray-menus.md`.
         // SAFETY: the signature matches an AppKit action method: `- (void)clicked:(id)sender`.
         #[unsafe(method(clicked:))]
         fn clicked(&self, sender: &NSStatusBarButton) {
@@ -139,8 +142,6 @@ define_class!(
             if button == TrayButton::Right
                 && let Some(menu) = &menu
             {
-                // A status item with a menu shows it on click; it is set only for this click so
-                // a left click still reaches us.
                 ivars.item.setMenu(Some(menu));
                 // SAFETY: a nil sender is allowed; the click only opens the menu just set.
                 unsafe { sender.performClick(None) };
@@ -200,7 +201,6 @@ impl ClickTarget {
 
 struct MacTray {
     item: Retained<NSStatusItem>,
-    // The button and the menu items hold their target weakly, so the tray keeps it alive.
     target: Retained<ClickTarget>,
 }
 
@@ -237,12 +237,12 @@ const MARKS_GAP: f64 = 4.0;
 const RING_SIDE: f64 = 14.0;
 const RING_STROKE: f64 = 2.0;
 
-/// The app's own glyph, always kept in the status item.
+/// The app's own glyph.
 fn wrench() -> Option<Retained<NSImage>> {
     symbol(ns_string!("wrench.and.screwdriver"))
 }
 
-/// One mark as drawn into the marks image.
+/// One part of the marks image: the wrench or a mark.
 enum Cell {
     Symbol(Retained<NSImage>),
     Ring(f64),
@@ -373,8 +373,8 @@ impl Drop for MacTray {
     }
 }
 
-/// An `NSMenu` for `items`; each action item's tag is its position in `items`. Items get their
-/// target later, once the target object exists.
+/// An `NSMenu` for `items`, `None` when there are none; each action item's tag is its position in
+/// `items`. The caller sets the items' target.
 fn build_menu(items: &[TrayMenuItem], mtm: MainThreadMarker) -> Option<Retained<NSMenu>> {
     if items.is_empty() {
         return None;
@@ -485,18 +485,16 @@ pub(crate) fn on_reopen(callback: Box<dyn Fn()>) -> Result<()> {
     Ok(())
 }
 
-/// Selects `path` in a Finder window. A missing file opens its folder instead.
+/// Selects `path` in a Finder window. A missing file opens its folder instead. An error when `open`
+/// cannot start or fails within [`crate::launch::OPEN_WAIT`].
 pub(crate) fn reveal_in_file_manager(path: &Path) -> Result<()> {
     let mut open = std::process::Command::new("/usr/bin/open");
     match crate::reveal_target(path, Path::exists)? {
         RevealTarget::Select(path) => open.arg("-R").arg(path),
         RevealTarget::OpenFolder(folder) => open.arg(folder),
     };
-    let status = open.status().context("cannot run `open`")?;
-    if !status.success() {
-        bail!("`open` failed for {}", path.display());
-    }
-    Ok(())
+    crate::spawn_detached_and_check(open, crate::launch::OPEN_WAIT)
+        .with_context(|| format!("`open` failed for {}", path.display()))
 }
 
 /// Sets the height of the window's content area to `height` points, keeping its top edge in
@@ -532,7 +530,7 @@ pub(crate) fn primary_height(mtm: MainThreadMarker) -> f64 {
 }
 
 /// Converts an AppKit rectangle (origin bottom-left of the primary screen, y up) to a
-/// `ScreenRect` (origin top-left of the primary screen, y down). `primary_height` is the
+/// [`ScreenRect`] (origin top-left of the primary screen, y down). `primary_height` is the
 /// primary screen's height in points.
 pub(crate) fn to_top_left(rect: NSRect, primary_height: f64) -> ScreenRect {
     ScreenRect {

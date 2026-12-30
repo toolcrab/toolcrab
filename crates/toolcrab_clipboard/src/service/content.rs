@@ -1,5 +1,5 @@
-//! Decides whether a copy is stored and as which `EntryKind`: size limits, link detection and
-//! image metadata. A copy that looks secret is stored too; the service marks it.
+//! Decides whether a copy is stored and as which [`EntryKind`]: size limits, link detection and
+//! image metadata. It does not look for passwords: the service does ([`super::PasswordMode`]).
 
 use sha2::{Digest, Sha256};
 use toolcrab_platform::PasteboardContent;
@@ -146,7 +146,6 @@ pub(crate) mod tests {
 
     #[test]
     fn text_limit_is_chars_not_bytes() {
-        // 1,000,000 chars but 3,000,000 bytes.
         assert!(text_kind(&"日".repeat(MAX_TEXT_CHARS)).is_some());
         assert!(text_kind(&"日".repeat(MAX_TEXT_CHARS + 1)).is_none());
     }

@@ -4,9 +4,10 @@ use super::app_pages::{
     delay_label, hover_modifier_label, theme_from_value, theme_label, theme_value,
 };
 use super::*;
-use crate::agents::config_file::{self, FileError};
+use crate::agents::config_file::{self, FileError, Unwritten};
 use crate::agents::connect::{
-    Error as ConnectError, Problem, Reason, RunError, Running, Seen, Server, Status,
+    Error as ConnectError, OpencodeAdd, Problem, Reason, RunError, Running, Scope, Seen, Server,
+    Status,
 };
 use crate::agents::detect::{Detection, Found, Source};
 use crate::agents::{AGENTS, AgentId, Os};
@@ -15,6 +16,7 @@ use serde_json::json;
 use toolcrab_clipboard::service::PasswordMode;
 use toolcrab_clipboard::ui::secret_logic::password_mode_choices;
 use toolcrab_core::ThemeMode;
+use toolcrab_core::fault::{Cause, Fault};
 use toolcrab_core::setting::{self, AgentPermission, Place};
 use toolcrab_platform::{Capabilities, Capability};
 use toolcrab_ui::capture::CaptureMode;
@@ -107,7 +109,6 @@ fn every_setting_in_the_window_has_its_label_and_every_spec_text_reads_like_the_
     let registry = crate::settings_commands::tests::registry();
     let english = |name: &str, what: &str| {
         let key = format!("settings.specs.{name}.{what}");
-        // The registry and the window take the same OS words (`i18n::english`).
         let text = toolcrab_ui::i18n::text_for("en", &toolcrab_ui::i18n::words(), &key, &[]);
         (text != key).then_some(text)
     };
@@ -553,8 +554,6 @@ fn with_every_capability_the_window_lists_every_page_row_module_and_switch() {
             assert_eq!(listed, declared, "page {}: nothing hidden", page.id);
         }
     }
-    // The macOS window as it is today plus the boost switch, the master equalizer switch and, in
-    // the default Strips, the scroll switch (audio); a change here is a change users see.
     let all = outline(&Config::default(), &Capabilities::ALL);
     let counts: Vec<(&str, usize)> = all.iter().map(|page| (page.id, page.items.len())).collect();
     assert_eq!(
@@ -572,7 +571,7 @@ fn with_every_capability_the_window_lists_every_page_row_module_and_switch() {
             ("monitor", 1),
             ("timer", 4),
             ("dictation", 26),
-            ("read_aloud", 14),
+            ("read_aloud", 15),
             ("text", 4),
             ("processes", 1),
             ("homebrew", 2),
@@ -765,7 +764,6 @@ fn a_plain_path_stays_bare_and_anything_else_is_single_quoted() {
     }
 }
 
-// Runs `/bin/sh`, a Unix shell.
 #[cfg(unix)]
 #[test]
 fn a_quoted_path_reaches_the_program_unchanged_through_a_shell() {
@@ -866,9 +864,13 @@ fn found(id: AgentId, program: Option<&str>, config: Option<&str>) -> Detection 
 /// `id` detected as installed (its program at `/bin/<program>`), with `status` read.
 fn state(id: AgentId, status: Option<Result<Status, ConnectError>>) -> AgentState {
     let program = id.agent().program.map(|name| format!("/bin/{name}"));
+    let adds =
+        id == AgentId::OpenCode && matches!(status, Some(Ok(Status::NotConnected | Status::Stale)));
     AgentState {
         detection: Some(found(id, program.as_deref(), Some("/home/u/agent.json"))),
         status,
+        add: adds.then_some(Ok(OpencodeAdd::Global)),
+        scope: (id == AgentId::ClaudeCode).then_some(Scope::User),
         ..AgentState::new(id)
     }
 }
@@ -915,9 +917,24 @@ fn each_status_gets_its_word_and_button() {
         ),
         (
             Some(Ok(Status::Stale)),
-            "Needs update: registered with another path",
+            "Needs update: registered with another command",
             Some((Action::Update, true)),
             None,
+        ),
+        (
+            Some(Ok(Status::Disabled)),
+            "Turned off in Claude Code",
+            Some((Action::Connect, true)),
+            None,
+        ),
+        (
+            Some(Ok(Status::Blocked("requirements (/etc/x.toml)".into()))),
+            "Turned off in Claude Code",
+            Some((Action::Disconnect, true)),
+            Some(
+                "Claude Code itself keeps Toolcrab turned off. \
+                 Claude Code said: “requirements (/etc/x.toml)”",
+            ),
         ),
         (
             Some(Ok(Status::Unknown(Reason::Run(run_error(
@@ -941,6 +958,64 @@ fn each_status_gets_its_word_and_button() {
         assert_eq!(row.button, button, "{status:?}");
         assert_eq!(row.note.as_deref(), note, "{status:?}");
         assert_eq!(agent.busy(), status.is_none(), "{status:?}");
+    }
+}
+
+#[test]
+fn every_registered_entry_can_be_disconnected_from_its_row() {
+    let cases = [
+        (Status::NotConnected, Some(Action::Connect), false),
+        (Status::Connected, Some(Action::Disconnect), false),
+        (Status::Stale, Some(Action::Update), true),
+        (Status::Disabled, Some(Action::Connect), true),
+        (
+            Status::Blocked("a rule".into()),
+            Some(Action::Disconnect),
+            false,
+        ),
+        (
+            Status::Unknown(Reason::File(FileError::NoPath)),
+            None,
+            false,
+        ),
+    ];
+    for (status, button, disconnect) in cases {
+        assert_eq!(offered(&status), (button, disconnect), "{status:?}");
+        for id in AGENTS.iter().map(|agent| agent.id) {
+            let row = agent_rows::row(&state(id, Some(Ok(status.clone()))), Os::Mac, BUNDLE);
+            assert_eq!(
+                row.button,
+                button.map(|action| (action, true)),
+                "{status:?}"
+            );
+            assert_eq!(row.disconnect, disconnect.then_some(true), "{status:?}");
+        }
+    }
+    for status in [None, Some(Err(ConnectError::CliUnknown))] {
+        let row = agent_rows::row(&state(AgentId::Codex, status), Os::Mac, BUNDLE);
+        assert_eq!((row.button, row.disconnect), (None, None));
+    }
+}
+
+#[test]
+fn a_row_with_two_buttons_keeps_both_disabled_while_either_runs() {
+    for (status, button) in [
+        (Status::Stale, Action::Update),
+        (Status::Disabled, Action::Connect),
+    ] {
+        for (working, word) in [
+            (button, "Connecting…"),
+            (Action::Disconnect, "Disconnecting…"),
+        ] {
+            let agent = AgentState {
+                working: Some(working),
+                ..state(AgentId::Codex, Some(Ok(status.clone())))
+            };
+            let row = agent_rows::row(&agent, Os::Mac, BUNDLE);
+            assert_eq!(row.status, word);
+            assert_eq!(row.button, Some((button, false)), "{status:?} {working:?}");
+            assert_eq!(row.disconnect, Some(false), "{status:?} {working:?}");
+        }
     }
 }
 
@@ -1013,9 +1088,177 @@ fn a_failed_operation_shows_its_error_and_keeps_the_button() {
     let row = agent_rows::row(&agent, Os::Mac, BUNDLE);
     assert_eq!(
         row.note.as_deref(),
-        Some("claude failed with exit code 2. unknown option --scope")
+        Some("claude failed with exit code 2. Claude Code said: “unknown option --scope”")
     );
     assert_eq!(row.button, Some((Action::Connect, true)));
+}
+
+#[test]
+fn a_disconnect_that_left_the_usage_bridge_says_so_and_why() {
+    let left = AgentState {
+        outcome: Some(Ok(Action::Disconnect)),
+        left: Some(FileError::Changed("/home/u/.claude/settings.json".into())),
+        ..state(AgentId::ClaudeCode, Some(Ok(Status::NotConnected)))
+    };
+    let row = agent_rows::row(&left, Os::Mac, BUNDLE);
+    let note = row.note.expect("a note");
+    assert!(
+        note.starts_with("Disconnected, but Toolcrab could not check or remove"),
+        "{note}"
+    );
+    assert!(note.contains("/home/u/.claude/settings.json"), "{note}");
+    assert_eq!(row.button, Some((Action::Connect, true)));
+    assert_eq!(
+        agent_rows::row(&left.refreshed(), Os::Mac, BUNDLE).note,
+        None,
+        "a refresh forgets it"
+    );
+}
+
+#[gpui::test]
+fn the_note_about_a_left_bridge_goes_once_the_bridge_is_gone(cx: &mut gpui::TestAppContext) {
+    let model = cx.update(super::agents_page::AgentsModel::shared);
+    model.update(cx, |model, cx| {
+        model.set_left(AgentId::ClaudeCode, FileError::NoPath);
+        assert!(model.agents().iter().any(|state| state.left.is_some()));
+        model.bridge_gone(cx);
+        assert!(model.agents().iter().all(|state| state.left.is_none()));
+    });
+}
+
+fn raw_fault(cause: Cause) -> Fault {
+    Fault {
+        cause,
+        reason: "raw (os error 99)".into(),
+    }
+}
+
+#[test]
+fn a_file_failure_shows_no_raw_detail_on_a_row_and_keeps_it_in_the_terminal() {
+    let path = std::path::PathBuf::from("/home/u/c.json");
+    let unreadable = FileError::Unreadable {
+        path: path.clone(),
+        fault: raw_fault(Cause::Busy),
+    };
+    let unwritable = FileError::Unwritable {
+        path: path.clone(),
+        why: Unwritten::Failed(raw_fault(Cause::Busy)),
+    };
+    for (error, terminal) in [
+        (
+            unreadable,
+            "Cannot read /home/u/c.json: raw (os error 99). Check its permissions.",
+        ),
+        (
+            unwritable,
+            "Cannot write /home/u/c.json: raw (os error 99). Check its permissions.",
+        ),
+        (
+            FileError::Unwritable {
+                path,
+                why: Unwritten::ReadOnly,
+            },
+            "Cannot write /home/u/c.json: the file is read-only. Check its permissions.",
+        ),
+    ] {
+        assert_eq!(file_reason(&error), terminal);
+        let failed = [
+            ConnectError::File(error.clone()),
+            ConnectError::Removal(error.clone()),
+            ConnectError::Bridge(error.clone()),
+        ];
+        for failed in &failed {
+            let text = error_text(AgentId::ClaudeCode, failed);
+            assert!(text.starts_with(terminal), "{failed:?}");
+        }
+        let connected = || state(AgentId::ClaudeCode, Some(Ok(Status::Connected)));
+        let rows = failed
+            .map(|failed| AgentState {
+                outcome: Some(Err(failed)),
+                ..connected()
+            })
+            .into_iter()
+            .chain([
+                AgentState {
+                    left: Some(error.clone()),
+                    ..connected()
+                },
+                state(
+                    AgentId::ClaudeCode,
+                    Some(Err(ConnectError::File(error.clone()))),
+                ),
+                state(
+                    AgentId::ClaudeCode,
+                    Some(Ok(Status::Unknown(Reason::File(error.clone())))),
+                ),
+                AgentState {
+                    add: Some(Err(ConnectError::File(error.clone()))),
+                    ..connected()
+                },
+            ]);
+        for shown in rows {
+            let note = agent_rows::row(&shown, Os::Mac, BUNDLE)
+                .note
+                .expect("a note");
+            assert!(note.contains(&file_text(&error)), "{note}");
+            assert!(!note.contains("raw"), "{note}");
+        }
+    }
+}
+
+#[test]
+fn a_failed_run_shows_no_raw_detail_on_a_row_and_keeps_it_in_the_terminal() {
+    let not_run = Cause::ALL.map(|cause| {
+        (
+            Problem::NotRun(raw_fault(cause)),
+            "claude did not run: raw (os error 99).",
+        )
+    });
+    let no_home = (
+        Problem::NoHome,
+        "claude did not run: the home folder is unknown.",
+    );
+    for (problem, terminal) in not_run.into_iter().chain([no_home]) {
+        let error = ConnectError::Run(run_error(problem.clone()));
+        assert_eq!(error_text(AgentId::ClaudeCode, &error), terminal);
+        let connected = || state(AgentId::ClaudeCode, Some(Ok(Status::Connected)));
+        for shown in [
+            AgentState {
+                outcome: Some(Err(error.clone())),
+                ..connected()
+            },
+            AgentState {
+                add: Some(Err(error.clone())),
+                ..connected()
+            },
+            state(AgentId::ClaudeCode, Some(Err(error.clone()))),
+            state(
+                AgentId::ClaudeCode,
+                Some(Ok(Status::Unknown(Reason::Run(run_error(problem.clone()))))),
+            ),
+        ] {
+            let note = agent_rows::row(&shown, Os::Mac, BUNDLE).note;
+            let text = error_note(AgentId::ClaudeCode, &error);
+            assert!(!text.contains("raw"), "{note:?}");
+            assert_eq!(note, Some(text));
+        }
+    }
+    let failed = |code, stderr: &str| {
+        let error = ConnectError::Run(run_error(Problem::Failed {
+            code,
+            stderr: stderr.into(),
+        }));
+        error_text(AgentId::ClaudeCode, &error)
+    };
+    assert_eq!(
+        failed(Some(3), "bad config"),
+        "claude failed with exit code 3. bad config"
+    );
+    assert_eq!(failed(Some(3), ""), "claude failed with exit code 3.");
+    assert_eq!(
+        failed(None, "Killed"),
+        "claude was ended by a signal. Killed"
+    );
 }
 
 #[test]
@@ -1024,19 +1267,98 @@ fn every_error_reads_as_a_sentence_that_names_no_file_content() {
     let errors = [
         (
             ConnectError::NotInstalled,
-            "The agent's program was not found.",
+            "Claude Code's program was not found.",
         ),
         (
             ConnectError::CliUnknown,
             "Connecting needs the installed app.",
         ),
         (
-            ConnectError::NotConfirmed(Status::Stale),
-            "The agent did not confirm the connection; try again or connect by hand.",
+            ConnectError::Blocked(crate::agents::connect::Said {
+                agent: AgentId::Codex,
+                words: "requirements (/etc/x.toml)".into(),
+            }),
+            "Codex itself keeps Toolcrab turned off. \
+             Codex said: “requirements (/etc/x.toml)”",
         ),
         (
-            ConnectError::Run(run_error(Problem::NotRun("timed out".into()))),
-            "claude did not run: timed out.",
+            ConnectError::Blocked(crate::agents::connect::Said {
+                agent: AgentId::Codex,
+                words: String::new(),
+            }),
+            "Codex itself keeps Toolcrab turned off.",
+        ),
+        (
+            ConnectError::NotConfirmed {
+                status: Status::Disabled,
+                said: crate::agents::connect::Said {
+                    agent: AgentId::OpenCode,
+                    words: String::new(),
+                },
+            },
+            "Toolcrab is registered, but OpenCode still keeps it turned off. Another config file \
+             of OpenCode, such as an administrator's, may do this.",
+        ),
+        (
+            ConnectError::NotConfirmed {
+                status: Status::Stale,
+                said: crate::agents::connect::Said {
+                    agent: AgentId::ClaudeCode,
+                    words: String::new(),
+                },
+            },
+            "Claude Code did not confirm the connection; try again or connect by hand.",
+        ),
+        (
+            ConnectError::NotConfirmed {
+                status: Status::NotConnected,
+                said: crate::agents::connect::Said {
+                    agent: AgentId::Hermes,
+                    words: "Failed to connect: Connection closed".into(),
+                },
+            },
+            "Hermes Agent did not confirm the connection; try again or connect by hand. \
+             Hermes Agent said: “Failed to connect: Connection closed”",
+        ),
+        (
+            ConnectError::NotRemoved,
+            "Claude Code still lists Toolcrab after the removal; try again or remove it by hand.",
+        ),
+        (
+            ConnectError::Run(run_error(Problem::TooOld { needs: "1.0" })),
+            "This claude is too old; update it to version 1.0 or newer.",
+        ),
+        (
+            ConnectError::Run(run_error(Problem::NotRun(raw_fault(Cause::TimedOut)))),
+            "claude did not answer in time. Try again.",
+        ),
+        (
+            ConnectError::Run(run_error(Problem::NotRun(raw_fault(Cause::FileGone)))),
+            "claude did not run: the program, or something it needs, was not found. Install \
+             claude again, then try again.",
+        ),
+        (
+            ConnectError::Run(run_error(Problem::NotRun(raw_fault(Cause::Busy)))),
+            "claude did not run: the program is in use or being updated right now. Wait a \
+             moment, then try again.",
+        ),
+        (
+            ConnectError::Run(run_error(Problem::NotRun(raw_fault(Cause::NoPermission)))),
+            "claude did not run: Toolcrab is not allowed to do this. Check the permissions, \
+             then try again.",
+        ),
+        (
+            ConnectError::Run(run_error(Problem::NotRun(raw_fault(Cause::DiskFull)))),
+            "claude did not run: the disk is full. Free some space, then try again.",
+        ),
+        (
+            ConnectError::Run(run_error(Problem::NotRun(raw_fault(Cause::Other)))),
+            "claude did not run: something unexpected went wrong. Try again; the log says why.",
+        ),
+        (
+            ConnectError::Run(run_error(Problem::NoHome)),
+            "claude did not run: the home folder is unknown. Sign out of the computer and in \
+             again, then try again.",
         ),
         (
             ConnectError::Run(run_error(Problem::Failed {
@@ -1051,7 +1373,7 @@ fn every_error_reads_as_a_sentence_that_names_no_file_content() {
         ),
         (
             ConnectError::File(FileError::NoFolder("/home/u/.app".into())),
-            "/home/u/.app does not exist; start the agent once, then try again.",
+            "/home/u/.app does not exist; start Claude Code once, then try again.",
         ),
         (
             ConnectError::File(FileError::Syntax {
@@ -1059,38 +1381,73 @@ fn every_error_reads_as_a_sentence_that_names_no_file_content() {
                 line: 3,
                 column: 7,
             }),
-            "/home/u/c.json has a syntax error at line 3, column 7; fix it or connect by hand.",
+            "/home/u/c.json has a syntax error at line 3, column 7. Fix this or connect by hand.",
         ),
         (
             ConnectError::File(FileError::NotObject {
                 path: path.clone(),
                 key: String::new(),
             }),
-            "The top level of /home/u/c.json is not an object; fix it or connect by hand.",
+            "The top level of /home/u/c.json is not an object. Fix this or connect by hand.",
         ),
         (
             ConnectError::File(FileError::NotObject {
                 path: path.clone(),
                 key: "mcpServers".into(),
             }),
-            "In /home/u/c.json, mcpServers is not an object; fix it or connect by hand.",
+            "In /home/u/c.json, mcpServers is not an object. Fix this or connect by hand.",
         ),
         (
             ConnectError::File(FileError::Changed(path.clone())),
             "/home/u/c.json changed while Toolcrab was editing it; nothing was written, try again.",
         ),
+        (
+            ConnectError::File(FileError::Unreadable {
+                path: path.clone(),
+                fault: raw_fault(Cause::NoPermission),
+            }),
+            "Cannot read /home/u/c.json: Toolcrab is not allowed to do this. Check the \
+             permissions, then try again.",
+        ),
+        (
+            ConnectError::File(FileError::Unwritable {
+                path: path.clone(),
+                why: Unwritten::Failed(raw_fault(Cause::DiskFull)),
+            }),
+            "Cannot write /home/u/c.json: the disk is full. Free some space, then try again.",
+        ),
+        (
+            ConnectError::File(FileError::Unwritable {
+                path: path.clone(),
+                why: Unwritten::ReadOnly,
+            }),
+            "Cannot write /home/u/c.json: the file is read-only. Allow changes to it, then try \
+             again.",
+        ),
     ];
+    let note = |error: &ConnectError| error_note(AgentId::ClaudeCode, error);
     for (error, text) in errors {
-        assert_eq!(error_text(&error), text, "{error:?}");
+        assert_eq!(note(&error), text, "{error:?}");
     }
+    let left = note(&ConnectError::EntryLeft("/home/u/config.toml".into()));
+    assert!(
+        left.contains("/home/u/config.toml") && left.contains("[mcp_servers.toolcrab]"),
+        "{left}"
+    );
+    let may = note(&ConnectError::MayBeLeft("/home/u/config.yaml".into()));
+    assert!(may.contains("/home/u/config.yaml") && may.contains("If the server toolcrab"));
     for error in [
         FileError::Unreadable {
             path: path.clone(),
-            reason: "denied".into(),
+            fault: raw_fault(Cause::Other),
         },
         FileError::Unwritable {
             path: path.clone(),
-            reason: "denied".into(),
+            why: Unwritten::Failed(raw_fault(Cause::NoPermission)),
+        },
+        FileError::Unwritable {
+            path: path.clone(),
+            why: Unwritten::ReadOnly,
         },
         FileError::NotUtf8(path.clone()),
         FileError::Duplicate {
@@ -1099,12 +1456,35 @@ fn every_error_reads_as_a_sentence_that_names_no_file_content() {
         },
         FileError::Unsafe(path.clone()),
     ] {
-        let text = reason_text(&Reason::File(error.clone()));
+        let text = reason_text(AgentId::ClaudeCode, &Reason::File(error.clone()));
         assert!(
             text.contains("/home/u/c.json") && text.ends_with('.'),
             "{error:?}: {text}"
         );
+        assert!(!text.contains("os error"), "{error:?}: {text}");
+        let removal = note(&ConnectError::Removal(error.clone()));
+        assert!(
+            removal.ends_with("delete the server toolcrab from Claude Code's config file by hand."),
+            "{error:?}: {removal}"
+        );
+        let bridge = note(&ConnectError::Bridge(error.clone()));
+        assert!(
+            bridge.ends_with(
+                "delete Toolcrab's status line and hooks from Claude Code's settings.json by hand."
+            ),
+            "{error:?}: {bridge}"
+        );
+        for text in [removal, bridge] {
+            assert!(text.contains("/home/u/c.json"), "{text}");
+            assert!(!text.contains("connect by hand"), "{text}");
+            assert!(!text.contains("os error"), "{text}");
+        }
     }
+    let changed = note(&ConnectError::Removal(FileError::Changed(path)));
+    assert!(
+        changed.ends_with("nothing was written, try again."),
+        "{changed}"
+    );
 }
 
 #[test]
@@ -1132,7 +1512,7 @@ fn the_cli_routes_show_the_command_that_connect_runs_quoted_for_the_shell() {
         assert_eq!(
             preview,
             Some(Preview {
-                text: line.into(),
+                text: Some(line.into()),
                 place: None
             }),
             "{id:?}"
@@ -1222,17 +1602,74 @@ fn claude_codes_update_preview_lists_the_bridge_only_when_the_press_updates_it()
 
 #[test]
 fn opencode_shows_its_command_and_the_file_it_writes() {
-    let preview = agent_rows::row(&state(AgentId::OpenCode, None), Os::Linux, BUNDLE)
-        .preview
-        .unwrap();
-    assert_eq!(
-        preview.text,
-        format!("/bin/opencode mcp add --global toolcrab -- {BUNDLE} mcp --agent opencode")
-    );
-    assert_eq!(
-        preview.place.as_deref(),
-        Some("The command writes to /home/u/agent.json.")
-    );
+    for (add, option) in [(OpencodeAdd::Global, "--global "), (OpencodeAdd::Plain, "")] {
+        let agent = AgentState {
+            add: Some(Ok(add)),
+            ..state(AgentId::OpenCode, Some(Ok(Status::NotConnected)))
+        };
+        let row = agent_rows::row(&agent, Os::Linux, BUNDLE);
+        assert_eq!(row.button, Some((Action::Connect, true)));
+        let preview = row.preview.unwrap();
+        assert_eq!(
+            preview.text,
+            Some(format!(
+                "/bin/opencode mcp add {option}toolcrab -- {BUNDLE} mcp --agent opencode"
+            ))
+        );
+        assert_eq!(
+            preview.place.as_deref(),
+            Some("The command writes to /home/u/agent.json.")
+        );
+    }
+}
+
+#[test]
+fn an_opencode_that_cannot_add_offers_no_connect_and_says_why() {
+    let cases = [
+        (
+            Problem::TooOld { needs: "1.17.0" },
+            "This opencode is too old; update it to version 1.17.0 or newer.",
+        ),
+        (
+            Problem::NotUnderstood,
+            "The answer of opencode was not understood; it may be a newer version.",
+        ),
+        (
+            Problem::NotRun(raw_fault(Cause::TimedOut)),
+            "opencode did not answer in time. Try again.",
+        ),
+    ];
+    for (problem, note) in cases {
+        for (status, word, button) in [
+            (Status::NotConnected, "Not connected", None),
+            (
+                Status::Stale,
+                "Needs update: registered with another command",
+                Some((Action::Disconnect, true)),
+            ),
+        ] {
+            let agent = AgentState {
+                add: Some(Err(ConnectError::Run(RunError {
+                    program: "/bin/opencode".into(),
+                    problem: problem.clone(),
+                }))),
+                ..state(AgentId::OpenCode, Some(Ok(status)))
+            };
+            let row = agent_rows::row(&agent, Os::Linux, BUNDLE);
+            assert_eq!(row.status, word);
+            assert_eq!((row.button, row.disconnect), (button, None));
+            assert_eq!(row.note.as_deref(), Some(note));
+            assert_eq!(row.preview, None, "no command runs");
+        }
+    }
+}
+
+#[test]
+fn opencode_shows_no_command_while_its_form_is_not_known() {
+    for status in [None, Some(Ok(Status::Connected))] {
+        let row = agent_rows::row(&state(AgentId::OpenCode, status), Os::Linux, BUNDLE);
+        assert_eq!(row.preview, None);
+    }
 }
 
 #[test]
@@ -1260,24 +1697,37 @@ fn needs_update_shows_the_removal_before_the_add() {
         assert_eq!(
             stale(id),
             Preview {
-                text: format!("{remove}\n{add} {BUNDLE} mcp --agent {label}"),
+                text: Some(format!("{remove}\n{add} {BUNDLE} mcp --agent {label}")),
                 place: None,
             },
             "{id:?}"
         );
     }
+    let codex_off = state(AgentId::Codex, Some(Ok(Status::Disabled)));
+    let row = agent_rows::row(&codex_off, Os::Linux, BUNDLE);
+    assert_eq!(row.status, "Turned off in Codex");
+    assert_eq!(row.button, Some((Action::Connect, true)));
+    assert_eq!(row.preview, Some(stale(AgentId::Codex)));
     let hermes = stale(AgentId::Hermes);
     assert_eq!(
         hermes.text,
-        format!(
+        Some(format!(
             "/bin/hermes mcp remove toolcrab\n\
              /bin/hermes mcp add toolcrab --command {BUNDLE} --args mcp --agent hermes"
-        )
+        ))
+    );
+    let turned_off = state(AgentId::Hermes, Some(Ok(Status::Disabled)));
+    assert_eq!(
+        agent_rows::row(&turned_off, Os::Linux, BUNDLE).preview,
+        Some(hermes),
+        "an entry turned off in the agent is replaced too"
     );
     let opencode = stale(AgentId::OpenCode);
     assert_eq!(
         opencode.text,
-        format!("/bin/opencode mcp add --global toolcrab -- {BUNDLE} mcp --agent opencode"),
+        Some(format!(
+            "/bin/opencode mcp add --global toolcrab -- {BUNDLE} mcp --agent opencode"
+        )),
         "its removal is a file edit, not a command"
     );
     assert_eq!(
@@ -1293,13 +1743,57 @@ fn needs_update_shows_the_removal_before_the_add() {
 }
 
 #[test]
+fn a_turned_off_opencode_entry_shows_only_that_it_is_turned_on_in_its_file() {
+    let row = agent_rows::row(
+        &state(AgentId::OpenCode, Some(Ok(Status::Disabled))),
+        Os::Linux,
+        BUNDLE,
+    );
+    assert_eq!(row.status, "Turned off in OpenCode");
+    assert_eq!(row.button, Some((Action::Connect, true)));
+    assert_eq!(
+        row.preview,
+        Some(Preview {
+            text: None,
+            place: Some(
+                "Toolcrab turns its entry in /home/u/agent.json back on; \
+                 the rest of the entry stays as it is."
+                    .into()
+            ),
+        })
+    );
+}
+
+#[test]
+fn a_status_that_replaces_nothing_shows_the_plain_add() {
+    for id in [
+        AgentId::ClaudeCode,
+        AgentId::Codex,
+        AgentId::Hermes,
+        AgentId::ClaudeDesktop,
+    ] {
+        let shown = |status| agent_rows::row(&state(id, status), Os::Linux, BUNDLE).preview;
+        let unchecked = shown(None);
+        for status in [
+            Ok(Status::NotConnected),
+            Ok(Status::Connected),
+            Ok(Status::Unknown(Reason::File(FileError::NoPath))),
+            Err(ConnectError::CliUnknown),
+        ] {
+            assert_eq!(shown(Some(status.clone())), unchecked, "{id:?} {status:?}");
+        }
+    }
+}
+
+#[test]
 fn claude_desktop_shows_only_its_entry_and_the_file_it_goes_in() {
     let preview = agent_rows::row(&state(AgentId::ClaudeDesktop, None), Os::Mac, BUNDLE)
         .preview
         .unwrap();
     assert_eq!(
-        preview.text,
-        r#"{
+        preview.text.as_deref(),
+        Some(
+            r#"{
   "mcpServers": {
     "toolcrab": {
       "command": "/Applications/Toolcrab.app/Contents/MacOS/toolcrab",
@@ -1308,6 +1802,7 @@ fn claude_desktop_shows_only_its_entry_and_the_file_it_goes_in() {
   }
 }
 "#
+        )
     );
     assert_eq!(
         preview.place.as_deref(),
@@ -1325,8 +1820,10 @@ fn a_program_not_found_shows_its_name_and_windows_paths_are_quoted_for_powershel
     assert_eq!(
         agent_rows::row(&agent, Os::Windows, cli).preview,
         Some(Preview {
-            text: r"codex mcp add toolcrab '--' 'C:\Program Files\Toolcrab\toolcrab.exe' mcp --agent codex"
-                .into(),
+            text: Some(
+                r"codex mcp add toolcrab '--' 'C:\Program Files\Toolcrab\toolcrab.exe' mcp --agent codex"
+                    .into()
+            ),
             place: None,
         })
     );
@@ -1478,7 +1975,6 @@ fn a_horizontal_row_caps_the_control_and_a_stacked_row_does_not() {
 
 #[test]
 fn the_cap_fits_the_narrowest_horizontal_row() {
-    // Page padding 2 × 16, title column up to 60 %, gap 12, just past the breakpoint.
     let room = (f32::from(STACKED_MAX_W) - 32.) * 0.4 - 12.;
     assert!(f32::from(FIELD_MAX_W) <= room, "{room}");
     assert!(
@@ -1508,8 +2004,7 @@ fn saved(settings: &toolcrab_core::Settings) -> Vec<u8> {
 
 type OldWrite = Box<dyn Fn(&mut toolcrab_core::Settings)>;
 
-/// What an old setter did: `set_key(section, key, value)`. A macro, as the binary has no
-/// `toml` to name `set_key`'s value type with.
+/// What an old setter did: `set_key(section, key, value)`.
 macro_rules! old_key {
     ($section:expr, $key:expr, $value:expr) => {{
         let value = $value;
@@ -2798,7 +3293,6 @@ fn a_verbatim_drive_or_share_path_loses_its_prefix() {
             r"\\server\share\Toolcrab\toolcrab.exe",
         ),
         (r"\\?\UNC\server\share", r"\\server\share"),
-        // Near a reserved name or a special character, but read the same without the prefix.
         (
             r"\\?\C:\CONSOLE\COM10\COM\LPT\nullable\auxiliary.txt\com1x\.hidden\a b\tool.crab.exe",
             r"C:\CONSOLE\COM10\COM\LPT\nullable\auxiliary.txt\com1x\.hidden\a b\tool.crab.exe",
@@ -2882,18 +3376,15 @@ fn a_name_windows_reads_otherwise_without_the_prefix_keeps_it() {
 
 #[test]
 fn a_path_of_max_path_or_longer_keeps_its_prefix() {
-    // 3 + folder + 13: the plain path is 259 long, MAX_PATH less its closing NUL.
     let at = |folder: &str| format!(r"\\?\C:\{folder}\toolcrab.exe");
     let fits = at(&"a".repeat(243));
     assert_eq!(without_verbatim_prefix(&fits), &fits[4..]);
     let long = at(&"a".repeat(244));
     assert_eq!(without_verbatim_prefix(&long), long);
-    // One character outside the Basic Multilingual Plane counts two UTF-16 units.
     let wide = at(&format!("{}𝄞", "a".repeat(242)));
     assert_eq!(wide[4..].chars().count(), 259);
     assert_eq!(without_verbatim_prefix(&wide), wide);
     let share = |folder: &str| format!(r"\\?\UNC\server\share\{folder}\toolcrab.exe");
-    // `\\server\share\` is 15 long: 15 + 231 + 13 = 259.
     let fits = share(&"a".repeat(231));
     assert_eq!(without_verbatim_prefix(&fits), format!(r"\{}", &fits[7..]));
     let long = share(&"a".repeat(232));

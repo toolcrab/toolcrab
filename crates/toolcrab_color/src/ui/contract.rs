@@ -1,4 +1,4 @@
-//! The colour picker's `FeatureUi`: its `[color]` settings, its section, its quick button and
+//! The colour picker's [`FeatureUi`]: its `[color]` settings, its section, its quick button and
 //! its settings page.
 
 use std::rc::Rc;
@@ -18,19 +18,19 @@ use crate::service::format::Format;
 use crate::service::settings::{DEFAULT_FORMATS, HISTORY_LIMIT_CHOICES};
 use crate::{ColorFeature, ColorHandle, ColorSettings, ID, PICK};
 
-/// The colour state as a GPUI entity, for the section and the quick strip.
+/// The colour state as a GPUI entity.
 pub struct ColorUi(pub Entity<ColorModel>);
 
 impl Global for ColorUi {}
 
-/// The `[color]` section, or its defaults when it is broken (see
-/// `ColorSettings::keep_unless_chosen`).
+/// `[color]` with each key that does not fit at its default (and see
+/// [`ColorSettings::keep_unless_chosen`]).
 pub fn color_settings(cx: &App) -> ColorSettings {
     host::section::<ColorSettings>(cx, ID)
         .keep_unless_chosen(host::loaded_at_start(cx), host::settings(cx))
 }
 
-/// Gives the feature the saved settings (at start and after every change).
+/// Gives the feature the saved settings.
 pub fn apply(cx: &mut App) {
     let settings = color_settings(cx);
     if let Some(ui) = cx.try_global::<ColorUi>() {
@@ -53,8 +53,9 @@ pub fn formats_after(format: Format, on: bool, cx: &App) -> Vec<String> {
 }
 
 /// `[color] formats` of `settings` with `format` listed (`on`) or not.
+///
+/// Decision record: `docs/adr/0097-settings-contract-of-features.md`.
 fn formats_toggled(settings: &ColorSettings, format: Format, on: bool) -> Vec<String> {
-    // Start from what is shown, so unchecking a default format keeps the other defaults.
     let shown: Vec<String> = settings
         .formats()
         .iter()
@@ -64,7 +65,7 @@ fn formats_toggled(settings: &ColorSettings, format: Format, on: bool) -> Vec<St
     toggled(configured, &default_names(), format.name(), on)
 }
 
-/// The colour picker's UI, holding the feature's handle.
+/// The colour picker's UI.
 pub struct ColorFeatureUi {
     handle: ColorHandle,
 }
@@ -97,7 +98,7 @@ impl FeatureUi for ColorFeatureUi {
     }
 
     fn first_height(&self, cx: &App) -> f32 {
-        cx.global::<ColorUi>().0.read(cx).wanted_height()
+        cx.global::<ColorUi>().0.read(cx).wanted_height(cx)
     }
 
     fn build_section(
@@ -232,7 +233,7 @@ fn page_groups(settings: &Settings) -> Vec<Group> {
 }
 
 /// The history size dropdown: the sizes offered, the one in `settings` among them, showing the
-/// size in use (`color_settings`), which differs after a config file that failed to load.
+/// size in use ([`color_settings`]), which differs after a config file that failed to load.
 fn history_limit_control(settings: &Settings) -> Control {
     let saved = host::read_section::<ColorSettings>(settings, ID).0;
     let mut limit = Control::integers(

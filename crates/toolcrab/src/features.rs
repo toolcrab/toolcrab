@@ -1,15 +1,17 @@
 //! The one place that names the features: each is registered here with its UI
-//! (`toolcrab_ui::feature::FeatureUi`), then started, synced with `[features]` and given the
-//! app's side (`toolcrab_ui::host::Host`).
+//! ([`toolcrab_ui::feature::FeatureUi`]), then started, synced with `[features]` and given the
+//! app's side ([`Host`]).
 
 use std::sync::Arc;
 
 use gpui::{App, Global};
+use serde_json::Value;
 use toolcrab_clipboard::KeptCheck;
 use toolcrab_core::duck::Ducking;
+use toolcrab_core::fault::{Cause, Fault};
 use toolcrab_core::notice::Notifier;
 use toolcrab_core::selection::{PressEngine, SelectionHub};
-use toolcrab_core::{Command, Feature, FeatureInfo, Registry};
+use toolcrab_core::{Command, CommandError, Feature, FeatureInfo, Registry};
 use toolcrab_dictation::DictationFeature;
 use toolcrab_dictation_service::DictationService;
 use toolcrab_engine_kit::{Budget, WallClock};
@@ -24,7 +26,8 @@ use toolcrab_text_service::holder::Holder;
 use toolcrab_text_service::service::{Parts, TextService};
 use toolcrab_ui::feature::{HasUi, UiRegistry};
 use toolcrab_ui::host::Host;
-use toolcrab_ui::{Presentation, t};
+use toolcrab_ui::i18n::{locale, text_in};
+use toolcrab_ui::{Presentation, key, t};
 
 use crate::settings_window::SettingsPage;
 use crate::{island, launcher_window, main_window, pill, popover, settings};
@@ -35,7 +38,7 @@ use crate::{island, launcher_window, main_window, pill, popover, settings};
 const HEADLESS: [&str; 1] = [toolcrab_island::ID];
 
 /// Values a fresh install starts with where a feature's fixed default does not fit this machine:
-/// the speech model `models::suggest` offers it. A saved file never gets them.
+/// the speech model suggested for it. A saved file never gets them.
 pub fn fresh_defaults(settings: &mut toolcrab_core::Settings) {
     if let Some(model) = toolcrab_dictation::fresh_model(toolcrab_platform::machine_facts().memory)
     {
@@ -56,8 +59,8 @@ pub fn fill_unchosen(settings: &mut toolcrab_core::Settings) {
     crate::login_item::fill_unchosen(settings);
 }
 
-/// Every feature of the app, constructed but not started (constructing one is cheap), with
-/// the UI of each. The app registers these; `toolcrab mcp` reads their command specs.
+/// Every feature of the app, constructed but not started (constructing one is cheap), with the UI
+/// of each.
 pub struct AppFeatures {
     pub features: Vec<Box<dyn Feature>>,
     pub uis: UiRegistry,
@@ -88,8 +91,8 @@ fn memory_budget(memory: Option<u64>) -> u64 {
         .map_or(u64::MAX, |bytes| bytes / 2)
 }
 
-/// The app's one text model service, its model counted in `budget`. Cheap: the folder (made and
-/// kept out of backups), the fetch and the holder are made at its `start`.
+/// The app's one text model service, its model counted in `budget`. Cheap: its parts are made at
+/// its [`TextService::start`].
 fn text_service(budget: Arc<Budget>) -> TextService {
     TextService::new(Box::new(move || {
         let budget = budget.clone();
@@ -114,7 +117,7 @@ fn text_service(budget: Arc<Budget>) -> TextService {
 }
 
 /// The app's one dictation over `text`, its microphone and replay taking turns through `arbiter`.
-/// Cheap: its parts are made at its `start`.
+/// Cheap: its parts are made at its [`DictationService::start`].
 fn dictation_service(
     notifier: Notifier,
     ducking: Ducking,
@@ -135,7 +138,7 @@ fn dictation_service(
 }
 
 /// The app's one Read aloud, its voice model counted in `budget`, its speech taking turns through
-/// `arbiter`. Cheap: its parts are made at its `start`.
+/// `arbiter`. Cheap: its parts are made at its [`ReadAloudService::start`].
 fn read_aloud_service(budget: Arc<Budget>, arbiter: Arbiter, ducking: Ducking) -> ReadAloudService {
     ReadAloudService::new(Box::new(move |keep, hooks| {
         toolcrab_read_aloud_service::start_system(
@@ -183,7 +186,7 @@ impl Services {
 
 /// The clipboard feature on the app's one hub of selections and one press engine, and clones
 /// of both for the pill, so the two press through the same marks, with the clipboard's
-/// `KeptCheck`.
+/// [`KeptCheck`].
 fn clipboard_on_selections(
     notifier: &Notifier,
 ) -> (
@@ -241,7 +244,7 @@ thread_local! {
         .collect();
 }
 
-/// Every feature id with the capability it needs (`Feature::needs`), in registration order.
+/// Every feature id with the capability it needs ([`Feature::needs`]), in registration order.
 pub fn needs_by_feature() -> Vec<(&'static str, Option<Capability>)> {
     NEEDS.with(Clone::clone)
 }
@@ -257,7 +260,7 @@ pub fn needs(id: &str) -> Option<Capability> {
 }
 
 /// The first capability that quick item, widget or tab `id` of `feature` needs (its feature's,
-/// then its own: `item_needs`) and `capabilities` lacks; `None` when the session offers both.
+/// then its own: [`item_needs`]) and `capabilities` lacks; `None` when the session offers both.
 pub fn lacking_need(
     feature: Option<&str>,
     id: &str,
@@ -269,8 +272,9 @@ pub fn lacking_need(
         .find(|need| !capabilities.offers(Some(*need)))
 }
 
-/// The capability quick item or widget `id` needs besides its feature's (`QuickSpec::needs`,
-/// `WidgetSpec::needs`); `None` for any other id.
+/// The capability quick item or widget `id` needs besides its feature's
+/// ([`toolcrab_ui::feature::QuickSpec::needs`], [`toolcrab_ui::feature::WidgetSpec::needs`]);
+/// `None` for any other id.
 pub fn item_needs(id: &str) -> Option<Capability> {
     let uis = uis();
     let quick = uis.quick_items().into_iter().find(|item| item.id == id);
@@ -284,8 +288,8 @@ pub fn item_needs(id: &str) -> Option<Capability> {
     }
 }
 
-/// The features' UI declarations, for what is decided without a running app (the settings
-/// registry, the command specs, tests). The running app uses its `UiRegistry` global.
+/// The features' UI declarations, for what is decided without a running app. The running app uses
+/// its [`UiRegistry`] global.
 pub fn uis() -> UiRegistry {
     UIS.with(UiRegistry::clone)
 }
@@ -303,6 +307,7 @@ pub(crate) fn install_host(cx: &mut App) {
         update: |cx, change| settings::update(cx, |settings| change(settings)),
         store: crate::settings_window::store,
         dispatch,
+        ask,
         is_running: |cx, id| cx.global::<Features>().0.is_running(id),
         show_tool: main_window::show_tool,
         show_settings: |page, cx| main_window::show_settings(SettingsPage(page), cx),
@@ -344,7 +349,7 @@ pub fn close_panels(cx: &mut App) {
     });
 }
 
-/// Opens the launcher window from a click in a panel. Deferred, as in `close_panels`: the clicked
+/// Opens the launcher window from a click in a panel. Deferred, as in [`close_panels`]: the clicked
 /// panel closes too.
 pub(crate) fn open_launcher(cx: &mut App) {
     cx.defer(launcher_window::open);
@@ -352,6 +357,8 @@ pub(crate) fn open_launcher(cx: &mut App) {
 
 /// Registers every feature, makes their UI, starts the enabled ones and stops them all when the
 /// app quits.
+///
+/// Decision record: `docs/adr/0072-start-and-quit-order.md`.
 pub fn start_features(cx: &mut App) {
     let AppFeatures {
         features,
@@ -361,7 +368,6 @@ pub fn start_features(cx: &mut App) {
     } = all_features();
     install_host(cx);
     cx.set_global(island::Notices(notifier));
-    // Before the first sync, so the models also hear about the initial load.
     for ui in uis.iter() {
         ui.install(cx);
     }
@@ -377,7 +383,6 @@ pub fn start_features(cx: &mut App) {
     }
     cx.set_global(Features(registry));
     island::sync(cx);
-    // Copy on select need not run: the hub and the engine need nothing it starts.
     if starts_the_pill(&toolcrab_platform::capabilities()) {
         pill::start(
             hub,
@@ -395,14 +400,12 @@ pub fn start_features(cx: &mut App) {
         if !toolcrab_read_aloud_service::finish_stops(std::time::Duration::from_secs(2)) {
             log::warn!("read aloud: the speech helper may outlive the app");
         }
-        // After the clipboard history stopped, so it does not record the release as a copy.
         toolcrab_ui::paste::flush_pending(cx);
         if let Ok(pasteboard) = toolcrab_platform::system_pasteboard()
             && let Err(error) = pasteboard.release_put_back()
         {
             log::warn!("what a paste put back stays concealed: {error:#}");
         }
-        // Last: a new instance (after an update) starts once the socket is free.
         crate::ipc::stop(cx);
         async {}
     })
@@ -426,46 +429,54 @@ fn name_clipboard_agents(cx: &mut App) {
     });
 }
 
-/// Runs a command for the UI through the registry. Errors are logged with the command's name,
-/// arguments refused as a warning without their message, which may quote them; true on success.
+/// Runs a command for the UI through the registry; true on success. Logs as [`ask`].
 pub fn dispatch(command: Command, cx: &mut App) -> bool {
+    ask(command, cx).is_ok()
+}
+
+/// Runs a command for the UI through the registry. An error is logged with the command's name,
+/// unless its feature did ([`CommandError::is_logged`]); arguments refused as a warning without
+/// their message, which may quote them.
+///
+/// Decision record: `docs/adr/0140-failures-say-why-in-the-apps-language.md`.
+fn ask(command: Command, cx: &mut App) -> Result<Value, CommandError> {
     let name = command.name.clone();
-    match cx.global_mut::<Features>().0.dispatch(command) {
-        Ok(_) => true,
+    let answer = cx.global_mut::<Features>().0.dispatch(command);
+    match &answer {
+        Ok(_) => {}
         Err(error) if error.code == toolcrab_core::ErrorCode::InvalidArgs => {
             log::warn!("{name} refused its arguments");
-            false
         }
-        Err(error) => {
-            log::error!("{name}: {}", error.message);
-            false
-        }
+        Err(error) if error.is_logged() => {}
+        Err(error) => log::error!("{name}: {}", error.message),
     }
+    answer
 }
 
 /// Turns a feature on or off (the Modules page, `settings.set features.<id>`): saves
 /// `[features]`, re-syncs the registry, registers the hotkeys again when what runs changed and
-/// redraws. When `id` fails to start it is saved as off and the error says why; other features
-/// the sync retried and that failed again are only logged.
-pub fn set_feature_enabled(id: &str, enabled: bool, cx: &mut App) -> Result<(), String> {
+/// redraws. When `id` fails to start it is saved as off and the fault says why; every failure is
+/// logged here, those of other features the sync retried too.
+///
+/// Decision record: `docs/adr/0140-failures-say-why-in-the-apps-language.md`.
+pub fn set_feature_enabled(id: &str, enabled: bool, cx: &mut App) -> Result<(), Fault> {
     settings::update(cx, |settings| {
         settings.features.insert(id.to_string(), enabled);
     });
     let errors = resync(cx);
     let mut own = None;
     for (feature, error) in errors {
+        log::error!("{error:#}");
         if feature == id {
-            own = Some(error);
-        } else {
-            log::error!("{error:#}");
+            own = Some(Fault::of(&error));
         }
     }
     let result = match own {
-        Some(error) => {
+        Some(fault) => {
             settings::update(cx, |settings| {
                 settings.features.insert(id.to_string(), false);
             });
-            Err(format!("{error:#}"))
+            Err(fault)
         }
         None => Ok(()),
     };
@@ -478,6 +489,8 @@ pub fn set_feature_enabled(id: &str, enabled: bool, cx: &mut App) -> Result<(), 
 /// Starts and stops the features as the settings and the capabilities now say, telling of
 /// each change and registering the hotkeys again when what runs changed; the features that
 /// failed to start, with why.
+///
+/// Decision record: `docs/adr/0058-hotkey-registration.md`.
 fn resync(cx: &mut App) -> Vec<(&'static str, anyhow::Error)> {
     let settings = settings::get(cx).clone();
     let before = cx.global::<Features>().0.features();
@@ -491,7 +504,6 @@ fn resync(cx: &mut App) -> Vec<(&'static str, anyhow::Error)> {
     }
     if !changes.is_empty() {
         crate::tray::rebind_hotkeys(cx);
-        // Where the desktop assigns the keys nothing was registered again.
         crate::tray::update_menu(cx);
     }
     errors
@@ -508,7 +520,7 @@ pub fn capabilities_changed(cx: &mut App) {
 }
 
 /// The features whose running state differs from `before` in `after` (both
-/// `Registry::features` of one registry), with the new state.
+/// [`Registry::features`] of one registry), with the new state.
 pub(crate) fn running_changes(
     before: &[FeatureInfo],
     after: &[FeatureInfo],
@@ -521,15 +533,28 @@ pub(crate) fn running_changes(
         .collect()
 }
 
-/// The Modules page's switch: `set_feature_enabled`, with an alert when the feature fails.
+/// [`set_feature_enabled`], with an alert when the feature fails.
+///
+/// Decision record: `docs/adr/0056-deferred-window-updates.md`.
 pub fn toggle_feature(id: &'static str, enabled: bool, cx: &mut App) {
-    if let Err(detail) = set_feature_enabled(id, enabled, cx) {
-        // The switch is changed inside the main window's own event handling; the alert
-        // needs that window, so it waits until the handling is over.
+    if let Err(fault) = set_feature_enabled(id, enabled, cx) {
         cx.defer(move |cx| {
+            let detail = stays_off_in(&locale(), fault.cause);
             main_window::show_error(&t!("main_window.error.feature_start"), &detail, cx)
         });
     }
+}
+
+/// The alert's text in the language `locale` for a feature that did not start: why, and what to do.
+///
+/// Decision record: `docs/adr/0140-failures-say-why-in-the-apps-language.md`.
+fn stays_off_in(locale: &str, cause: Cause) -> String {
+    let reason = toolcrab_ui::fault::reason_in(locale, cause);
+    text_in(
+        locale,
+        key!("main_window.error.feature_stays_off"),
+        &[("reason", &reason)],
+    )
 }
 
 /// Whether the pill runs with `capabilities`: selections are read and the pointer is seen on
@@ -543,6 +568,9 @@ fn starts_the_pill(capabilities: &toolcrab_platform::Capabilities) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use toolcrab_core::Logged;
+    use toolcrab_core::testing::{capture_logs, logged_here};
+    use toolcrab_platform::AwakeGuard;
 
     #[test]
     fn the_pill_starts_where_selections_are_read_and_the_pointer_is_seen() {
@@ -556,6 +584,285 @@ mod tests {
             );
         }
         assert!(!starts_the_pill(&Capabilities::NONE));
+    }
+
+    #[test]
+    fn the_alert_says_each_cause_in_each_language() {
+        assert_eq!(
+            stays_off_in("en", Cause::DiskFull),
+            "It stays off: the disk is full. Free some space, then try again."
+        );
+        for language in toolcrab_ui::i18n::LANGUAGES {
+            let code = language.code;
+            let texts = Cause::ALL.map(|cause| stays_off_in(code, cause));
+            for (n, (cause, text)) in Cause::ALL.into_iter().zip(&texts).enumerate() {
+                let reason = toolcrab_ui::fault::reason_in(code, cause);
+                assert!(text.ends_with(&reason), "{code}: {text}");
+                assert!(text.len() > reason.len(), "{code}: {text}");
+                assert!(!text.contains("%{"), "{code}: {text}");
+                assert!(!text.contains("main_window"), "{code}: {text}");
+                assert!(!texts[..n].contains(text), "{code}: {text} twice");
+                assert!(
+                    code == "en" || *text != stays_off_in("en", cause),
+                    "{text} untranslated in {code}"
+                );
+            }
+        }
+    }
+
+    /// The timer, whose start the system refuses.
+    struct Refused;
+
+    impl Feature for Refused {
+        fn id(&self) -> &'static str {
+            toolcrab_timer::ID
+        }
+
+        fn start(&mut self) -> anyhow::Result<()> {
+            let error = std::io::Error::new(std::io::ErrorKind::PermissionDenied, "raw detail");
+            Err(anyhow::Error::from(error).context("cannot open the store"))
+        }
+
+        fn stop(&mut self) {}
+    }
+
+    #[gpui::test]
+    fn a_feature_that_does_not_start_gives_its_cause_and_an_agent_the_detail(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            settings::store_for_test(cx, toolcrab_core::Settings::default());
+            let mut registry = Registry::default();
+            registry.register(Box::new(Refused));
+            cx.set_global(Features(registry));
+            let chain = "feature `timer` failed to start: cannot open the store: raw detail";
+
+            let fault = set_feature_enabled(toolcrab_timer::ID, true, cx).unwrap_err();
+            assert_eq!(fault.cause, Cause::NoPermission);
+            assert_eq!(fault.reason, chain);
+            assert!(!settings::get(cx).feature_enabled(toolcrab_timer::ID));
+            assert!(set_feature_enabled(toolcrab_timer::ID, false, cx).is_ok());
+
+            let on = Value::Bool(true);
+            let answer = crate::settings_commands::change_by_user("features.timer", on, cx);
+            assert_eq!(
+                answer.unwrap_err().message,
+                format!("`features.timer` did not start and stays off: {chain}")
+            );
+        });
+    }
+
+    /// One command per way a feature can answer.
+    struct Answers;
+
+    impl Feature for Answers {
+        fn id(&self) -> &'static str {
+            "demo"
+        }
+
+        fn start(&mut self) -> anyhow::Result<()> {
+            Ok(())
+        }
+
+        fn stop(&mut self) {}
+
+        fn commands(&self) -> Vec<toolcrab_core::CommandSpec> {
+            ["demo.good", "demo.quiet", "demo.logged"]
+                .map(|name| {
+                    let effect = toolcrab_core::Effect::Changes;
+                    toolcrab_core::CommandSpec::without_params(name, "Demo", effect)
+                })
+                .into()
+        }
+
+        fn handle(&mut self, command: Command) -> anyhow::Result<Value> {
+            let error = anyhow::anyhow!("raw").context("it failed");
+            match command.name.as_str() {
+                "demo.good" => Ok(Value::Null),
+                "demo.quiet" => Err(error),
+                _ => {
+                    log::warn!("the demo failed: {error:#}");
+                    Err(Logged::mark(error))
+                }
+            }
+        }
+    }
+
+    /// The lines this thread logs while `run` runs.
+    fn lines_of(run: impl FnOnce()) -> Vec<String> {
+        capture_logs();
+        let before = logged_here().len();
+        run();
+        logged_here().split_off(before)
+    }
+
+    #[gpui::test]
+    fn a_failure_from_the_apps_buttons_leaves_one_line_whoever_logs_it(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.update(|cx| {
+            let mut registry = Registry::default();
+            registry.register(Box::new(Answers));
+            assert!(registry.sync(&|_| true).is_empty());
+            cx.set_global(Features(registry));
+            let none = Value::Object(Default::default());
+            let extra = serde_json::json!({ "secret": 1 });
+            for (name, args, lines) in [
+                ("demo.good", &none, &[][..]),
+                ("demo.quiet", &none, &["demo.quiet: it failed: raw"][..]),
+                ("demo.logged", &none, &["the demo failed: it failed: raw"]),
+                (
+                    "demo.logged",
+                    &extra,
+                    &["demo.logged refused its arguments"],
+                ),
+                (
+                    "demo.none",
+                    &none,
+                    &["demo.none: unknown command `demo.none`"],
+                ),
+            ] {
+                let command = Command::new(name, args.clone());
+                let logged = lines_of(|| {
+                    assert_eq!(dispatch(command, cx), name == "demo.good");
+                });
+                assert_eq!(logged, lines, "{name} {args}");
+            }
+        });
+    }
+
+    #[derive(Clone, Copy, Debug)]
+    enum Start {
+        Good,
+        /// The system says no, logged as [`toolcrab_platform::keep_awake`] does.
+        Refused,
+        /// A real process that has ended by the first look.
+        EndsAtOnce,
+    }
+
+    struct Held(Option<toolcrab_platform::ChildGuard>);
+
+    impl toolcrab_awake::service::Spawner for Start {
+        fn spawn(&self) -> anyhow::Result<Box<dyn toolcrab_awake::service::Child>> {
+            let guard = match self {
+                Self::Good => None,
+                Self::Refused => {
+                    log::warn!("keep awake did not start: denied");
+                    anyhow::bail!("denied");
+                }
+                Self::EndsAtOnce => {
+                    let mut ended = std::process::Command::new(std::env::current_exe()?)
+                        .arg("--help")
+                        .stdout(std::process::Stdio::null())
+                        .spawn()?;
+                    ended.wait()?;
+                    Some(toolcrab_platform::ChildGuard::new(ended))
+                }
+            };
+            Ok(Box::new(Held(guard)))
+        }
+    }
+
+    impl toolcrab_awake::service::Child for Held {
+        fn has_exited(&mut self) -> bool {
+            self.0.as_mut().is_some_and(AwakeGuard::has_ended)
+        }
+
+        fn stop(&mut self) {}
+    }
+
+    /// Keep awake under the id of no module of the app, so nobody asks the real session whether
+    /// it offers keep awake: a Windows test build never does.
+    struct AwakeAnywhere(toolcrab_awake::AwakeFeature);
+
+    impl AwakeAnywhere {
+        const ID: &str = "demo";
+        const SET: &str = "demo.set";
+    }
+
+    impl Feature for AwakeAnywhere {
+        fn id(&self) -> &'static str {
+            Self::ID
+        }
+
+        fn start(&mut self) -> anyhow::Result<()> {
+            self.0.start()
+        }
+
+        fn stop(&mut self) {
+            self.0.stop();
+        }
+
+        fn commands(&self) -> Vec<toolcrab_core::CommandSpec> {
+            let mut specs = self.0.commands();
+            specs.retain(|spec| spec.name == toolcrab_awake::SET);
+            for spec in &mut specs {
+                spec.name = Self::SET.into();
+            }
+            specs
+        }
+
+        fn handle(&mut self, command: Command) -> anyhow::Result<Value> {
+            self.0
+                .handle(Command::new(toolcrab_awake::SET, command.args))
+        }
+    }
+
+    #[gpui::test]
+    fn keep_awake_refused_leaves_one_line_whoever_asked(cx: &mut gpui::TestAppContext) {
+        type Ask = fn(Command, &mut App) -> bool;
+        let askers: [(&str, Ask); 3] = [
+            ("a button", dispatch),
+            ("the terminal", |command, cx| {
+                let caller = toolcrab_core::CallerId {
+                    kind: toolcrab_core::Caller::Cli,
+                    agent: None,
+                };
+                crate::agent_log::dispatch(command, caller, cx).is_ok()
+            }),
+            ("an agent", |command, cx| {
+                let caller = toolcrab_core::CallerId {
+                    kind: toolcrab_core::Caller::Mcp,
+                    agent: toolcrab_core::AgentLabel::new("codex"),
+                };
+                crate::agent_log::dispatch(command, caller, cx).is_ok()
+            }),
+        ];
+        for (start, line) in [
+            (Start::Good, None),
+            (Start::Refused, Some("keep awake did not start: denied")),
+            (Start::EndsAtOnce, Some("keep awake ended by itself: ")),
+        ] {
+            for (who, asks) in askers {
+                cx.update(|cx| {
+                    gpui_component::init(cx);
+                    let mut settings = toolcrab_core::Settings::default();
+                    let allowed = Some(toolcrab_core::setting::AgentPermission::ALLOWED);
+                    toolcrab_core::setting::set_agent_permission(&mut settings, "codex", allowed);
+                    settings::store_for_test(cx, settings);
+                    let mut registry = Registry::default();
+                    let awake = toolcrab_awake::AwakeFeature::with_spawner(Box::new(start));
+                    registry.register(Box::new(AwakeAnywhere(awake)));
+                    assert!(registry.sync(&|_| true).is_empty());
+                    assert!(registry.is_running(AwakeAnywhere::ID));
+                    cx.set_global(Features(registry));
+                    let on = serde_json::json!({ "on": true });
+                    let command = Command::new(AwakeAnywhere::SET, on);
+                    let logged = lines_of(|| {
+                        assert_eq!(asks(command, cx), line.is_none(), "{start:?} by {who}");
+                    });
+                    assert_eq!(
+                        logged.len(),
+                        line.iter().len(),
+                        "{start:?} by {who}: {logged:?}"
+                    );
+                    if let Some(line) = line {
+                        assert!(logged[0].starts_with(line), "{who}: {logged:?}");
+                    }
+                });
+            }
+        }
     }
 
     #[test]

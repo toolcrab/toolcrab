@@ -7,9 +7,9 @@
 //! [`percent`], [`clock`], [`minutes`], [`ago`], [`count`] and [`pixels`], so each kind is
 //! formatted in one place.
 //!
-//! A text that names a thing of the OS takes the OS's words (`toolcrab_platform::os_words`)
-//! as placeholders, `%{file_manager}` or `%{cmd}P` (see [`text_for`]); where the grammar of a
-//! language changes with the word, the key has a `macos` and an `others` text instead.
+//! A text that names a thing of the OS takes the OS's words ([`toolcrab_platform::os_words()`]) as
+//! placeholders, `%{file_manager}` or `%{cmd}P` (see [`text_for`]); where the grammar of a language
+//! changes with the word, the key has a `macos` and an `others` text instead.
 //!
 //! Tests must not change the current locale (it is one global for every test thread): they
 //! assert through English, the locale until something sets another one, or name a locale with
@@ -122,10 +122,10 @@ pub const TOOLKIT_KEYS: [&str; 10] = [
 /// Lets gpui-component find its texts in Toolcrab's locale files first (the `gpui_component`
 /// keys), so they follow Toolcrab's languages and words. Call once at start; later calls do
 /// nothing (the toolkit accepts its extension only once).
+///
+/// Decision record: `docs/adr/0057-gpui-and-toolkit-workarounds.md`.
 pub fn init() {
     static EXTEND: std::sync::Once = std::sync::Once::new();
-    // What `rust_i18n::extend!(gpui_component)` expands to; the macro needs the backend at the
-    // crate root, ours is in this module.
     EXTEND.call_once(|| gpui_component::_rust_i18n_extend(_rust_i18n_backend(), "gpui_component"));
 }
 
@@ -225,35 +225,41 @@ pub fn resolve(chosen: &str, system: &[impl AsRef<str>], available: &[&str]) -> 
 /// know. Spanish of Spain (and plain `es`) is `es-ES`, every other Spanish `es-419`; French of
 /// Canada is `fr-CA`, every other French `fr-FR`; every Portuguese is `pt-BR`.
 pub fn system_language(tag: &str) -> Option<&'static str> {
-    let mut parts = subtags(tag);
-    let language = parts.next().unwrap_or_default();
-    // The region is the first two-letter or three-digit subtag after the language (a script
-    // such as `Latn` comes before it).
-    let region = parts.find(|part| {
-        (part.len() == 2 && part.bytes().all(|b| b.is_ascii_alphabetic()))
-            || (part.len() == 3 && part.bytes().all(|b| b.is_ascii_digit()))
-    });
-    Some(match (language.as_str(), region.as_deref()) {
-        ("en", _) => "en",
-        ("uk", _) => "uk",
-        ("ru", _) => "ru",
-        ("de", _) => "de",
-        ("es", None | Some("es")) => "es-ES",
-        ("es", _) => "es-419",
-        ("fr", Some("ca")) => "fr-CA",
-        ("fr", _) => "fr-FR",
-        ("it", _) => "it",
-        ("ja", _) => "ja",
-        ("pt", _) => "pt-BR",
-        ("tr", _) => "tr",
-        _ => return None,
-    })
+    Some(
+        match (primary_subtag(tag).as_str(), region(tag).as_deref()) {
+            ("en", _) => "en",
+            ("uk", _) => "uk",
+            ("ru", _) => "ru",
+            ("de", _) => "de",
+            ("es", None | Some("es")) => "es-ES",
+            ("es", _) => "es-419",
+            ("fr", Some("ca")) => "fr-CA",
+            ("fr", _) => "fr-FR",
+            ("it", _) => "it",
+            ("ja", _) => "ja",
+            ("pt", _) => "pt-BR",
+            ("tr", _) => "tr",
+            _ => return None,
+        },
+    )
 }
 
 /// The language subtag of an OS language tag, lower-cased: `uk-UA` → `uk`, `pt_BR.UTF-8` → `pt`,
 /// `zh-Hant-TW` → `zh`; empty for an empty tag.
 pub fn primary_subtag(tag: &str) -> String {
     subtags(tag).next().unwrap_or_default()
+}
+
+/// The region subtag of an OS language tag, lower-cased: `pt_BR.UTF-8` → `br`, `es-Latn-419` →
+/// `419`; `None` for a tag without one. Extensions (`-u-…`, `-x-…`) are not looked into.
+pub fn region(tag: &str) -> Option<String> {
+    subtags(tag)
+        .skip(1)
+        .take_while(|part| part.len() != 1)
+        .find(|part| {
+            (part.len() == 2 && part.bytes().all(|b| b.is_ascii_alphabetic()))
+                || (part.len() == 3 && part.bytes().all(|b| b.is_ascii_digit()))
+        })
 }
 
 /// The `-` or `_` separated subtags of an OS language tag, lower-cased, without a POSIX
@@ -300,7 +306,7 @@ pub fn label_text(label: &Label) -> String {
     }
 }
 
-/// The OS words the texts take: this OS's (`toolcrab_platform::os_words`), or another's when
+/// The OS words the texts take: this OS's ([`toolcrab_platform::os_words()`]), or another's when
 /// `TOOLCRAB_OS_WORDS` names one (`macos`, `linux`, `windows`), read once. The tests that check
 /// English texts run with `macos` on other systems (CI sets it); it also previews another OS's
 /// texts.
@@ -504,7 +510,6 @@ pub fn bytes(bytes: u64) -> String {
         value /= 1024.0;
         unit += 1;
     }
-    // A value that rounds up to 1024 moves to the next unit ("1024.0 MB" reads badly).
     let decimals = |unit: usize| if unit >= 3 { 1 } else { 0 };
     let scale = 10f64.powi(decimals(unit));
     if (value * scale).round() / scale >= 1024.0 && unit < 4 {
@@ -631,7 +636,6 @@ pub fn check(
             plurals.contains(base) && PluralCategory::get_for_cldr_string(category).is_some()
         })
     };
-    // Each wanted key with the English text its placeholders come from.
     let mut wanted: BTreeMap<String, &str> = english
         .iter()
         .filter(|(key, _)| !is_form(key))
@@ -707,8 +711,9 @@ macro_rules! t {
     };
 }
 
-/// A key kept as data, looked up later with `t!` (`title_key: toolcrab_ui::key!("timer.section.title")`);
-/// it is the key itself, written this way so the key check sees it.
+/// A key kept as data, looked up later with [`t!`](crate::t)
+/// (`title_key: toolcrab_ui::key!("timer.section.title")`); it is the key itself, written this way
+/// so the key check sees it.
 #[macro_export]
 macro_rules! key {
     ($key:literal) => {
@@ -964,6 +969,7 @@ mod tests {
             ("es-US", Some("es-419")),
             ("es-Latn-ES", Some("es-ES")),
             ("es-Latn-AR", Some("es-419")),
+            ("es-u-nu-latn", Some("es-ES")),
             ("fr-CA", Some("fr-CA")),
             ("fr_CA", Some("fr-CA")),
             ("fr", Some("fr-FR")),
@@ -1005,6 +1011,29 @@ mod tests {
         ];
         for (tag, want) in cases {
             assert_eq!(primary_subtag(tag), want, "{tag:?}");
+        }
+    }
+
+    #[test]
+    fn region_is_the_lower_cased_region_of_a_tag_and_none_of_its_extensions() {
+        let cases = [
+            ("pt-BR", Some("br")),
+            ("pt_BR.UTF-8", Some("br")),
+            ("PT-pt", Some("pt")),
+            ("es-419", Some("419")),
+            ("zh-Hant-TW", Some("tw")),
+            ("pt-BR-u-nu-latn", Some("br")),
+            ("pt-u-nu-latn", None),
+            ("pt-x-pt", None),
+            ("de_DE@euro", Some("de")),
+            ("pt", None),
+            ("br", None),
+            ("pt-1a", None),
+            ("pt-", None),
+            ("", None),
+        ];
+        for (tag, want) in cases {
+            assert_eq!(region(tag).as_deref(), want, "{tag:?}");
         }
     }
 
@@ -1255,8 +1284,6 @@ mod tests {
             plural_in("en", key, 2, &tooltip),
             "1:00 left; 2 other timers running"
         );
-        // Without a Lithuanian file the English text is used with the English rule: 21 is
-        // "one" in Lithuanian but not in English.
         assert_eq!(category("lt", 21), "one");
         assert_eq!(
             plural_in("lt", key, 21, &tooltip),
@@ -1365,8 +1392,6 @@ mod tests {
                 before["en"].keys().collect::<Vec<_>>()
             );
         }
-        // Every text written per OS (in both forms) or taking an OS word, in any language, is
-        // among them.
         for language in LANGUAGES {
             let texts = messages(language.code);
             for (key, text) in &texts {
@@ -1701,8 +1726,6 @@ mod tests {
             })
             .collect();
         let missing: Vec<_> = used.difference(&defined).collect();
-        // Looked up by a key made from an id or given by the backend (a limit); the app's tests
-        // check those, and the OS words'.
         let made_from_ids = [
             "features.",
             "settings.specs.",

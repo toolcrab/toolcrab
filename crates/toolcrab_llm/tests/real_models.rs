@@ -147,7 +147,6 @@ fn check(kind: ModelKind) {
     let cut = Llama.generate(&model, SYSTEM, USER, &short, &mut |_| {}, &no);
     assert!(matches!(cut, Err(Error::Unfinished { .. })), "{cut:?}");
 
-    // A long answer for the speed: 256 tokens of a plan.
     let long_opts = Options {
         max_tokens: Some(256),
         ..Options::default()

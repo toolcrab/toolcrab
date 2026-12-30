@@ -30,8 +30,8 @@ pub struct Settings {
     pub theme: ThemeMode,
     /// Feature id → enabled. A feature missing here is enabled.
     pub features: BTreeMap<String, bool>,
-    /// The rest of the file as raw TOML: per-feature sections (`[clipboard]`) and keys this
-    /// version does not know. Read a section with `section`.
+    /// The rest of the file as raw TOML: per-feature sections (`[clipboard]`) and keys this version
+    /// does not know. Read a section with [`Settings::section`].
     #[serde(flatten)]
     pub other: BTreeMap<String, toml::Value>,
 }
@@ -41,14 +41,14 @@ pub struct Settings {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ThemeMode {
-    /// Follow the macOS appearance, also when it changes while the app runs.
+    /// Follow the system's appearance, also when it changes while the app runs.
     #[default]
     System,
     Light,
     Dark,
 }
 
-/// What `Settings::load_with` read.
+/// What [`Settings::load_with`] read.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Loaded {
     pub settings: Settings,
@@ -67,7 +67,7 @@ pub struct Loaded {
 }
 
 impl Settings {
-    /// Like `load_with` without steps, keeping only the settings.
+    /// Like [`Settings::load_with`] without steps, keeping only the settings.
     pub fn load(path: &Path) -> Result<Settings> {
         Self::load_with(path, &[]).map(|loaded| loaded.settings)
     }
@@ -86,9 +86,9 @@ impl Settings {
     }
 
     /// Reads settings from `path`, running the migration `steps` first. A missing file gives
-    /// `fresh(steps)`. A file that cannot be read or is not valid TOML is an error. An invalid
-    /// `theme` takes its default alone, a `[features]` entry that is not a bool reads as off; both
-    /// are reported in `problems`.
+    /// [`Settings::fresh`] of `steps`. A file that cannot be read or is not valid TOML is an error.
+    /// An invalid `theme` takes its default alone, a `[features]` entry that is not a bool reads as
+    /// off; both are reported in [`Loaded::problems`].
     pub fn load_with(path: &Path, steps: &[Step]) -> Result<Loaded> {
         let text = match fs::read_to_string(path) {
             Ok(text) => text,
@@ -140,8 +140,8 @@ impl Settings {
         }
     }
 
-    /// Like `section`, but a key that does not fit `T` takes its default alone, so one bad key
-    /// does not drop the section's other keys. Gives one error per bad key (or one for a
+    /// Like [`Settings::section`], but a key that does not fit `T` takes its default alone, so one
+    /// bad key does not drop the section's other keys. Gives one error per bad key (or one for a
     /// section that is not a table).
     pub fn section_by_key<T: DeserializeOwned + Default>(
         &self,
@@ -169,7 +169,6 @@ impl Settings {
         }
         match toml::Value::Table(good).try_into() {
             Ok(value) => (value, errors),
-            // Keys that fit alone but not together: nothing to keep.
             Err(_) => (T::default(), vec![error]),
         }
     }
@@ -206,7 +205,7 @@ impl Settings {
             .is_some_and(|section| section.get(key).is_some())
     }
 
-    /// `set_key` unless section `[id]` holds `key` already.
+    /// [`Settings::set_key`] unless section `[id]` holds `key` already.
     pub fn set_key_if_missing(&mut self, id: &str, key: &str, value: impl Into<toml::Value>) {
         if !self.has_key(id, key) {
             self.set_key(id, key, value);
@@ -228,7 +227,7 @@ impl Settings {
         self.set_key(id, table, toml::Value::Table(entries));
     }
 
-    /// Whether the feature with this id should run. Features not listed are enabled.
+    /// Features not listed are enabled.
     pub fn feature_enabled(&self, id: &str) -> bool {
         self.features.get(id).copied().unwrap_or(true)
     }
@@ -448,7 +447,7 @@ mod tests {
         .unwrap();
         Settings::default().save(&path).unwrap();
         assert_eq!(Settings::load(&path).unwrap(), Settings::default());
-        assert!(!path.with_extension("toml.tmp").exists());
+        assert!(!path.with_extension("toml.toolcrab-tmp").exists());
     }
 
     #[test]
@@ -813,7 +812,6 @@ mod tests {
         let text = "theme = \"light\"\nfuture_option = 42\n\n[features]\nclipboard = false\n\n[clipboard]\nhotkey = \"cmd+shift+v\"\nfuture_key = [1, 2]\n\n[audio]\nvolume = 0.5\n";
         fs::write(&path, text).unwrap();
         let mut settings = Settings::load(&path).unwrap();
-        // What the settings window does when the theme changes.
         settings.theme = ThemeMode::Dark;
         settings.save(&path).unwrap();
         let reloaded = Settings::load(&path).unwrap();

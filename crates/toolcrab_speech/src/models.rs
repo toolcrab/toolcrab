@@ -46,7 +46,7 @@ pub const VAD: Model = Model {
     url: "https://huggingface.co/ggml-org/whisper-vad/resolve/9ffd54a1e1ee413ddf265af9913beaf518d1639b/ggml-silero-v5.1.2.bin",
 };
 
-/// The models of `MODELS` and `VAD` whose file is in `dir` with exactly the catalog size.
+/// The models of [`MODELS`] and [`VAD`] whose file is in `dir` with exactly the catalog size.
 pub fn installed(dir: &Path) -> Vec<&'static Model> {
     MODELS
         .iter()
@@ -55,7 +55,7 @@ pub fn installed(dir: &Path) -> Vec<&'static Model> {
         .collect()
 }
 
-/// What `suggest` knows about the machine.
+/// What [`suggest`] knows about the machine.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Facts {
     /// Physical memory in bytes.
@@ -65,7 +65,7 @@ pub struct Facts {
     pub apple_silicon: bool,
 }
 
-/// The model `suggest` offers.
+/// The model [`suggest`] offers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Suggestion {
     /// The model id to use.
@@ -77,11 +77,11 @@ pub enum Suggestion {
 }
 
 const GIB: u64 = 1 << 30;
-/// Memory from which Apple silicon gets `TURBO_Q5`.
+/// Memory from which Apple silicon gets [`TURBO_Q5`].
 pub const TURBO_MIN_MEMORY: u64 = 8 * GIB;
-/// Memory from which other machines get `SMALL_Q5`.
+/// Memory from which other machines get [`SMALL_Q5`].
 pub const LIGHT_MIN_MEMORY: u64 = 4 * GIB;
-/// Cores from which other machines get `SMALL_Q5`.
+/// Cores from which other machines get [`SMALL_Q5`].
 pub const LIGHT_MIN_CORES: usize = 4;
 
 /// The model for a machine. Our own table: turbo is fast only with Metal; on a CPU small runs

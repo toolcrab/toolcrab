@@ -14,13 +14,39 @@ pub const INHIBIT_IDLE: u32 = 8;
 pub const KEEP_AWAKE_FLAGS: u32 = INHIBIT_IDLE | INHIBIT_SUSPEND;
 
 /// What the session bus says of one portal interface, asked without starting the portal.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InterfaceSeen {
-    /// The portal runs; the interface's version, `None` when it lacks the interface.
-    Running(Option<u32>),
+    /// The portal runs; its answer to "which version has the interface?".
+    Running(Result<u32, VersionUnread>),
     /// Not running, but the bus starts it on the first call.
     Startable,
+    /// Not running, and the bus cannot start it.
     Missing,
+    /// The bus did not say whether the portal runs.
+    Unknown,
+}
+
+/// Why the version of a portal's interface was not read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VersionUnread {
+    /// The answer itself says that there is no portal or that it has no such interface.
+    pub missing: bool,
+    pub detail: String,
+}
+
+impl VersionUnread {
+    /// `name` is the D-Bus name of the error, when the bus or the portal answered with one.
+    pub fn told(interface: &str, name: Option<&str>, detail: String) -> Self {
+        let missing = match name {
+            Some(
+                "org.freedesktop.DBus.Error.ServiceUnknown"
+                | "org.freedesktop.DBus.Error.UnknownInterface",
+            ) => true,
+            Some("org.freedesktop.DBus.Error.InvalidArgs") => detail.contains(interface),
+            _ => false,
+        };
+        Self { missing, detail }
+    }
 }
 
 /// Who keeps the machine awake.
@@ -40,18 +66,39 @@ pub fn inhibitor(version: Option<u32>, screensaver: bool) -> Option<Inhibitor> {
     }
 }
 
-/// Whether keep awake is offered. A portal not running yet counts: `keep_awake` starts it and
-/// falls back to the ScreenSaver.
+/// Whether keep awake is offered. A portal not running yet counts: [`crate::keep_awake`] starts
+/// it and falls back to the ScreenSaver. So does one of which nothing certain is known:
+/// [`crate::keep_awake`] asks again.
 pub fn support(seen: InterfaceSeen, screensaver: bool) -> Support {
     let offered = match seen {
-        InterfaceSeen::Running(version) => inhibitor(version, screensaver).is_some(),
-        InterfaceSeen::Startable => true,
+        InterfaceSeen::Running(Ok(version)) => inhibitor(Some(version), screensaver).is_some(),
+        InterfaceSeen::Running(Err(unread)) => screensaver || !unread.missing,
+        InterfaceSeen::Startable | InterfaceSeen::Unknown => true,
         InterfaceSeen::Missing => screensaver,
     };
     if offered {
         Support::Available
     } else {
         Support::Absent
+    }
+}
+
+/// `error` of an Inhibit call with what it means: [`crate::Unsupported`] when nobody offers the
+/// call, [`crate::KeepAwakeRefused`] when the one asked answered with an error, `error` as it is
+/// when no answer came. `name` is the D-Bus name of the error, when the bus or the service
+/// answered with one.
+///
+/// Decision record: `docs/adr/0140-failures-say-why-in-the-apps-language.md`.
+pub fn inhibit_failure(name: Option<&str>, error: anyhow::Error) -> anyhow::Error {
+    let Some(name) = name else {
+        return error;
+    };
+    match name.strip_prefix("org.freedesktop.DBus.Error.") {
+        Some("NoReply" | "Timeout" | "TimedOut" | "Disconnected") => error,
+        Some("ServiceUnknown" | "UnknownObject" | "UnknownInterface" | "UnknownMethod") => {
+            error.context(crate::Unsupported("keeping the machine awake"))
+        }
+        _ => error.context(crate::KeepAwakeRefused),
     }
 }
 
@@ -111,11 +158,10 @@ pub fn ending(request: Option<&str>, seen: Seen<'_>) -> Option<Ended> {
 pub trait Hold: Send {
     /// Why the system dropped it, once it did (the bus connection or the request is gone).
     fn ended(&mut self) -> Option<Ended>;
-    /// Gives it back.
     fn release(&mut self);
 }
 
-/// The guard over a `Hold`: ended once released or dropped by the system.
+/// The guard over a [`Hold`]: ended once released or dropped by the system.
 pub struct Held<H: Hold>(Option<H>);
 
 impl<H: Hold> Held<H> {
@@ -155,7 +201,9 @@ mod bus {
     use zbus::export::futures_core::Stream;
     use zbus::zvariant::{OwnedObjectPath, OwnedValue, Value};
 
-    use super::{Ended, Held, Hold, Inhibitor, KEEP_AWAKE_FLAGS, Seen, ending, inhibitor};
+    use super::{
+        Ended, Held, Hold, Inhibitor, KEEP_AWAKE_FLAGS, Seen, ending, inhibit_failure, inhibitor,
+    };
     use crate::AwakeGuard;
     use crate::linux::portal;
 
@@ -236,9 +284,9 @@ mod bus {
             .method_timeout(CALL_TIMEOUT)
             .build()?;
         zbus::block_on(portal::register_app(connection.inner()));
-        let version = portal::property(&connection, portal::INHIBIT, "version").ok();
+        let version = zbus::block_on(portal::version_of(connection.inner(), portal::INHIBIT));
         let screensaver = portal::has_owner(&connection, portal::SCREENSAVER);
-        let held = match inhibitor(version, screensaver) {
+        let held = match inhibitor(version.as_ref().ok().copied(), screensaver) {
             Some(Inhibitor::Portal) => match by_portal(connection.clone()) {
                 Err(error) if screensaver => {
                     log::warn!("the Inhibit portal failed, using the ScreenSaver: {error:#}");
@@ -247,7 +295,14 @@ mod bus {
                 held => held,
             },
             Some(Inhibitor::ScreenSaver) => by_screensaver(connection),
-            None => Err(crate::Unsupported("keeping the machine awake").into()),
+            None => Err(match version {
+                Err(unread) if !unread.missing => anyhow::anyhow!(
+                    "the version of {} was not read: {}",
+                    portal::INHIBIT,
+                    unread.detail
+                ),
+                _ => crate::Unsupported("keeping the machine awake").into(),
+            }),
         }?;
         Ok(Box::new(Held::new(held)))
     }
@@ -263,8 +318,16 @@ mod bus {
         ))?)
     }
 
+    fn failure(error: zbus::Error) -> anyhow::Error {
+        let name = match &error {
+            zbus::Error::MethodError(name, _, _) => Some(name.to_string()),
+            _ => None,
+        };
+        inhibit_failure(name.as_deref(), error.into())
+    }
+
+    /// Decision record: `docs/adr/0010-linux-dbus-and-portals.md`.
     fn by_portal(connection: Connection) -> Result<Inhibition> {
-        // Watched before the call: the portal sends its Response (0 when granted) right after it.
         let rule = zbus::MatchRule::builder()
             .msg_type(zbus::message::Type::Signal)
             .sender(portal::DESKTOP)?
@@ -276,13 +339,15 @@ mod bus {
             ("handle_token", Value::from("toolcrab_awake")),
             ("reason", Value::from(REASON)),
         ]);
-        let reply = connection.call_method(
-            Some(portal::DESKTOP),
-            portal::DESKTOP_PATH,
-            Some(portal::INHIBIT),
-            "Inhibit",
-            &("", KEEP_AWAKE_FLAGS, options),
-        )?;
+        let reply = connection
+            .call_method(
+                Some(portal::DESKTOP),
+                portal::DESKTOP_PATH,
+                Some(portal::INHIBIT),
+                "Inhibit",
+                &("", KEEP_AWAKE_FLAGS, options),
+            )
+            .map_err(failure)?;
         let path: OwnedObjectPath = reply.body().deserialize()?;
         Ok(Inhibition {
             connection,
@@ -300,13 +365,15 @@ mod bus {
             .arg(0, portal::SCREENSAVER)?
             .build();
         let ends = watch(&connection, rule)?;
-        let reply = connection.call_method(
-            Some(portal::SCREENSAVER),
-            SCREENSAVER_PATH,
-            Some(portal::SCREENSAVER),
-            "Inhibit",
-            &(portal::app_name(), REASON),
-        )?;
+        let reply = connection
+            .call_method(
+                Some(portal::SCREENSAVER),
+                SCREENSAVER_PATH,
+                Some(portal::SCREENSAVER),
+                "Inhibit",
+                &(portal::app_name(), REASON),
+            )
+            .map_err(failure)?;
         let cookie: u32 = reply.body().deserialize()?;
         Ok(Inhibition {
             connection,
@@ -350,24 +417,92 @@ mod tests {
     #[test]
     fn keep_awake_is_offered_where_either_inhibitor_is() {
         use InterfaceSeen::*;
+        let unread = |missing| {
+            Running(Err(VersionUnread {
+                missing,
+                detail: "why".into(),
+            }))
+        };
         let cases = [
-            (Running(Some(3)), false, Support::Available),
-            (Running(Some(1)), true, Support::Available),
-            (Running(None), true, Support::Available),
-            (Running(Some(0)), true, Support::Available),
-            (Running(None), false, Support::Absent),
-            (Running(Some(0)), false, Support::Absent),
+            (Running(Ok(3)), false, Support::Available),
+            (Running(Ok(1)), true, Support::Available),
+            (Running(Ok(0)), true, Support::Available),
+            (Running(Ok(0)), false, Support::Absent),
+            (unread(true), true, Support::Available),
+            (unread(true), false, Support::Absent),
+            (unread(false), true, Support::Available),
+            (unread(false), false, Support::Available),
             (Startable, false, Support::Available),
             (Startable, true, Support::Available),
             (Missing, true, Support::Available),
             (Missing, false, Support::Absent),
+            (Unknown, true, Support::Available),
+            (Unknown, false, Support::Available),
         ];
         for (seen, screensaver, expected) in cases {
             assert_eq!(
-                support(seen, screensaver),
+                support(seen.clone(), screensaver),
                 expected,
                 "{seen:?}, screensaver {screensaver}"
             );
+        }
+    }
+
+    #[test]
+    fn an_inhibit_error_says_whether_nobody_offers_it_it_was_refused_or_no_answer_came() {
+        #[derive(Debug, PartialEq)]
+        enum Means {
+            NoWay,
+            Refused,
+            Unsaid,
+        }
+        let cases = [
+            (None, Means::Unsaid),
+            (Some("org.freedesktop.DBus.Error.NoReply"), Means::Unsaid),
+            (Some("org.freedesktop.DBus.Error.Timeout"), Means::Unsaid),
+            (Some("org.freedesktop.DBus.Error.TimedOut"), Means::Unsaid),
+            (
+                Some("org.freedesktop.DBus.Error.Disconnected"),
+                Means::Unsaid,
+            ),
+            (
+                Some("org.freedesktop.DBus.Error.ServiceUnknown"),
+                Means::NoWay,
+            ),
+            (
+                Some("org.freedesktop.DBus.Error.UnknownObject"),
+                Means::NoWay,
+            ),
+            (
+                Some("org.freedesktop.DBus.Error.UnknownInterface"),
+                Means::NoWay,
+            ),
+            (
+                Some("org.freedesktop.DBus.Error.UnknownMethod"),
+                Means::NoWay,
+            ),
+            (
+                Some("org.freedesktop.DBus.Error.AccessDenied"),
+                Means::Refused,
+            ),
+            (
+                Some("org.freedesktop.portal.Error.NotAllowed"),
+                Means::Refused,
+            ),
+            (Some("org.example.UnknownMethod"), Means::Refused),
+            (Some(""), Means::Refused),
+        ];
+        for (name, expected) in cases {
+            let error = inhibit_failure(name, anyhow::anyhow!("the raw words"));
+            let means = if crate::is_unsupported(&error) {
+                Means::NoWay
+            } else if error.is::<crate::KeepAwakeRefused>() {
+                Means::Refused
+            } else {
+                Means::Unsaid
+            };
+            assert_eq!(means, expected, "{name:?}");
+            assert!(format!("{error:#}").ends_with("the raw words"), "{name:?}");
         }
     }
 

@@ -140,7 +140,6 @@ fn no_picture_is_asked_for_of_a_file_that_is_in_the_cloud_or_gone() {
     assert_eq!(rig.published(), [1, 2, 3]);
 }
 
-// Elsewhere the error has another meaning.
 #[cfg(target_os = "macos")]
 #[test]
 fn no_picture_is_asked_for_of_a_file_in_a_folder_that_is_in_the_cloud() {

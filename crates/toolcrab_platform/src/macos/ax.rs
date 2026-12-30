@@ -1,8 +1,9 @@
-//! The Accessibility API's elements and attributes, shared by the caret and the selection
-//! readers. Callable from any thread; each message waits at most `TIMEOUT` for the app.
+//! The Accessibility API's elements and attributes. Callable from any thread; each message waits
+//! at most [`TIMEOUT`] for the app.
 
 use std::ffi::c_void;
 use std::ptr;
+use std::time::Duration;
 
 use objc2_foundation::{NSString, ns_string};
 
@@ -113,7 +114,7 @@ impl Owned {
         unsafe { CFGetTypeID(self.0) }
     }
 
-    /// `self` when it is an AXUIElement, with the `TIMEOUT` set on it.
+    /// `self` when it is an AXUIElement, with the [`TIMEOUT`] set on it.
     pub(super) fn element(self) -> Option<Self> {
         // SAFETY: reads a constant.
         if self.type_id() != unsafe { AXUIElementGetTypeID() } {
@@ -161,16 +162,15 @@ impl Drop for Owned {
 }
 
 pub(super) fn key(name: &'static NSString) -> CFTypeRef {
-    // An NSString is toll-free bridged to the CFString the API takes.
     (name as *const NSString).cast()
 }
 
 /// The system-wide element, which answers for the focused app.
+///
+/// Decision record: `docs/adr/0012-macos-asking-other-apps.md`.
 pub(super) fn system_wide() -> Option<Owned> {
     // SAFETY: takes nothing and returns a new reference we own.
     let system = Owned::new(unsafe { AXUIElementCreateSystemWide() })?;
-    // On the system-wide element this sets the timeout of every Accessibility call of this
-    // process, which all use `TIMEOUT`.
     system.element()
 }
 
@@ -188,6 +188,33 @@ pub(super) fn attribute(element: &Owned, name: &'static NSString) -> Option<Owne
     let error = unsafe { AXUIElementCopyAttributeValue(element.0, key(name), &raw mut out) };
     let value = Owned::new(out)?;
     (error == AX_SUCCESS).then_some(value)
+}
+
+/// The app did not answer in the time it was given.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct NoAnswer;
+
+/// [`attribute`] that waits at most `within` for the app instead of [`TIMEOUT`], and asks nothing
+/// when that is zero. The limit stays on this `element` and its clones.
+pub(super) fn attribute_within(
+    element: &Owned,
+    name: &'static NSString,
+    within: Duration,
+) -> Result<Option<Owned>, NoAnswer> {
+    if within.is_zero() {
+        return Err(NoAnswer);
+    }
+    // SAFETY: `element` is a live AXUIElement.
+    unsafe { AXUIElementSetMessagingTimeout(element.0, within.as_secs_f32()) };
+    let mut out: CFTypeRef = ptr::null();
+    // SAFETY: as in `attribute`.
+    let error = unsafe { AXUIElementCopyAttributeValue(element.0, key(name), &raw mut out) };
+    let value = Owned::new(out);
+    match error {
+        AX_SUCCESS => Ok(value),
+        AX_CANNOT_COMPLETE => Err(NoAnswer),
+        _ => Ok(None),
+    }
 }
 
 /// Attribute `name` of `element` as an element.
@@ -374,7 +401,6 @@ pub(super) fn children(element: &Owned) -> Vec<Owned> {
         .collect()
 }
 
-/// The process `element` belongs to.
 pub(super) fn pid(element: &Owned) -> Option<i32> {
     let mut pid = 0;
     // SAFETY: `element` is a live AXUIElement and `pid` a live slot.
@@ -388,7 +414,6 @@ pub(super) fn same(a: &Owned, b: &Owned) -> bool {
     unsafe { CFEqual(a.0, b.0) != 0 }
 }
 
-/// `element`'s parent.
 pub(super) fn parent(element: &Owned) -> Option<Owned> {
     element_attribute(element, ns_string!("AXParent"))
 }

@@ -1,9 +1,10 @@
 //! `report.open`: an agent that hit what looks like a Toolcrab bug files the same report as
-//! About → Report a problem (`bug_filing`), with its own title and text under "Reported through
-//! an AI agent (<name>)": the blank GitHub bug form opens and the details go to the clipboard.
+//! About → Report a problem ([`super::bug_filing`]), with its own title and text under "Reported
+//! through an AI agent (`<name>`)": the blank GitHub bug form opens and the details go to the
+//! clipboard.
 //! Nothing is sent: the user pastes the details, reads them and submits. The agent's text loses
 //! the home folder and the user's names, as the log does; one form per agent a minute
-//! (`Opened`).
+//! ([`Opened`]).
 
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
@@ -19,7 +20,7 @@ use crate::agents::AgentId;
 use crate::{app_log, doctor};
 
 pub const OPEN: &str = "report.open";
-/// The most bytes the title takes, percent-encoded (about 80 plain characters).
+/// The most bytes the title takes, percent-encoded (about 180 plain characters).
 pub const TITLE_MAX: usize = 240;
 /// The most bytes the details take, percent-encoded (about 600 to 900 plain characters).
 pub const DETAILS_MAX: usize = 1000;
@@ -47,7 +48,7 @@ pub struct Opened(HashMap<String, (Instant, String)>);
 impl Global for Opened {}
 
 impl Opened {
-    /// The link opened for `key` less than `WINDOW` before `now`.
+    /// The link opened for `key` less than [`WINDOW`] before `now`.
     fn recent(&self, key: &str, now: Instant) -> Option<&str> {
         self.0
             .get(key)
@@ -64,7 +65,7 @@ pub struct Reporter {
 }
 
 impl Reporter {
-    /// The agent with record key `key` (`permission::key`); `None`: the CLI.
+    /// The agent with record key `key` ([`crate::agents::permission::key`]); `None`: the CLI.
     pub fn of(key: Option<&str>) -> Self {
         match key {
             Some(key) => {
@@ -157,7 +158,7 @@ pub fn run(command: &Command, agent: Option<&str>, cx: &mut App) -> Result<Value
 }
 
 /// Checks `args`, then files the report `page` builds with `file` (copy, open), unless one was
-/// filed for `reporter` within `WINDOW` before `now`: that link comes back and nothing opens.
+/// filed for `reporter` within [`WINDOW`] before `now`: that link comes back and nothing opens.
 pub fn open(
     args: &Value,
     reporter: &Reporter,

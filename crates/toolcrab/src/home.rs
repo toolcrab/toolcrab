@@ -1,6 +1,6 @@
 //! The main window's Home: who and what this is (the user's name, the Toolcrab version, a few
-//! facts about the Mac, read once when the view is made), the attention items, a divider and
-//! the Home widget panel (`widgets::Place::Home`). The user's name comes from the OS on each
+//! facts about the computer, read once when the view is made), the attention items, a divider and
+//! the Home widget panel ([`Place::Home`]). The user's name comes from the OS on each
 //! start and is only drawn, never saved or logged.
 
 use std::rc::Rc;
@@ -66,7 +66,7 @@ pub fn uptime_text(up: Duration) -> String {
 }
 
 /// Installed memory in whole GB (powers of 1024, as "About This Mac"), or MB below 1 GB; the
-/// units are those of `i18n::bytes`.
+/// units are those of [`toolcrab_ui::i18n::bytes`].
 pub fn memory_text(bytes: u64) -> String {
     const MB: u64 = 1 << 20;
     const GB: u64 = 1 << 30;
@@ -185,6 +185,8 @@ impl HomeView {
     }
 
     /// The attention items, each a button to what it leads to; nothing without items.
+    ///
+    /// Decision record: `docs/adr/0056-deferred-window-updates.md`.
     fn render_attention(&self, cx: &App) -> Option<impl IntoElement + use<>> {
         let current = attention::shown(cx);
         if current.count() == 0 {
@@ -194,7 +196,6 @@ impl HomeView {
             let item_clicked = item.clone();
             let on: toolcrab_ui::attention::OnChoice = Rc::new(move |choice, _, cx| {
                 let item = item_clicked.clone();
-                // Deferred: opening a tool updates this window, which is busy with the click.
                 cx.defer(move |cx| attention::choose(item, choice, cx));
             });
             toolcrab_ui::attention::row("home-attention", index, item, on, cx)
@@ -203,7 +204,7 @@ impl HomeView {
     }
 }
 
-/// Opens a running tool in the main window; the timer and output widgets use it.
+/// Opens a running tool in the main window.
 fn show_tool() -> ShowSection {
     Rc::new(|id, _, cx| {
         let Some(id) = crate::popover::running_section_ids(cx)

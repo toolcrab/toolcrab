@@ -1,17 +1,19 @@
-//! Dictation: speech recorded from the microphone, turned into text on this machine and copied
-//! or pasted into the app in front. Every dictation keeps its text; its audio is kept for
-//! `audio_days`. Stored under `<app data>/dictation/`, the speech models under
-//! `<app data>/models/`, which is kept out of backups; the text models in its `text/` belong to
-//! the text model service (`toolcrab_text_service`, run by the Text module). The logic
-//! is in `toolcrab_dictation_service` (`service` here), without gpui: the app builds it once, the
-//! module starts and stops it. `ui` holds what the app shows: the section (popover, island, main
-//! window), the quick-strip button, the recording panel, the hotkey, the tray mark and the
-//! settings page.
+//! Dictation: speech recorded from the microphone, turned into text on this machine and copied or
+//! pasted into the app in front. Every dictation keeps its text, except one with the built-in
+//! prompt tag, removed whole after `prompt_days`; its audio is kept for `audio_days`. Stored under
+//! `<app data>/dictation/`, the speech models under `<app data>/models/`, which is kept out of
+//! backups; the text models in its `text/` belong to the text model service
+//! ([`toolcrab_text_service`], run by the Text module). The logic is in
+//! [`toolcrab_dictation_service`] (`service` here), without gpui: the app builds it once, the
+//! module starts and stops it. [`ui`] holds what the app shows: the section (popover, island, main
+//! window), the quick-strip button, the recording panel, the hotkey, the tray mark and the settings
+//! page.
 
 mod calls;
 pub mod commands;
 pub mod ui;
 
+use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -32,7 +34,7 @@ pub use toolcrab_dictation_service::{
     PAUSE_REMINDER_CHOICES, SAVED_NOTE_CHOICES,
 };
 
-use calls::{Answer, Calls};
+use calls::{Answer, Calls, Refused};
 use commands::*;
 use service::retention::AudioDays;
 use service::review::{AfterStop, ReviewHotkey};
@@ -303,7 +305,7 @@ impl Shared {
     }
 
     /// Tells a running service whether the review's window is on screen
-    /// (`DictationHandle::review_on_screen`).
+    /// ([`DictationHandle::review_on_screen`]).
     pub fn review_on_screen(&self, on: bool) {
         self.with_running(|running| running.handle.review_on_screen(on));
     }
@@ -327,6 +329,12 @@ impl Shared {
         .is_some()
     }
 
+    /// Receives the answer of call `number` ([`Calls::wait`]); `None` while the service does not
+    /// run.
+    fn wait(&self, number: u64) -> Option<Receiver<Result<Value, Refused>>> {
+        self.with_running(|running| running.calls.wait(number))
+    }
+
     /// Calls `on_change` after each change of the service, also its start and its stop.
     pub fn set_on_change(&self, on_change: OnChange) {
         *lock(&self.on_change) = Some(on_change);
@@ -342,8 +350,8 @@ impl Shared {
         self.read_snapshot(|snapshot| snapshot.model.clone())
     }
 
-    /// Whether a dictation records or one of this session awaits its text; `Idle` while the
-    /// service does not run. Never waits for it.
+    /// What the panel shows; [`ui::panel::Phase::Idle`] while the service does not run. Never waits
+    /// for it.
     pub fn phase(&self) -> ui::panel::Phase {
         self.read_snapshot(ui::panel::phase)
             .unwrap_or(ui::panel::Phase::Idle)
@@ -373,7 +381,7 @@ impl Shared {
         self.with_running(|running| running.handle.paused_for())?
     }
 
-    /// Where the playback is (`service::Snapshot::playing` says what plays); `None` while
+    /// Where the playback is ([`service::Snapshot::playing`] says what plays); `None` while
     /// nothing plays or the service does not run. Never waits for it.
     pub fn play_position(&self) -> Option<Duration> {
         self.with_running(|running| running.handle.play_position())?
@@ -387,7 +395,7 @@ impl Shared {
     }
 }
 
-/// `models::Facts` of this computer with `memory` bytes.
+/// [`models::Facts`] of this computer with `memory` bytes.
 pub(crate) fn this_machine(memory: u64) -> Facts {
     Facts {
         memory,
@@ -396,7 +404,7 @@ pub(crate) fn this_machine(memory: u64) -> Facts {
     }
 }
 
-/// The speech model for a machine with `facts`: the one `models::suggest` offers, the lightest
+/// The speech model for a machine with `facts`: the one [`models::suggest`] offers, the lightest
 /// where dictation is not recommended.
 fn model_for(facts: &Facts) -> &'static str {
     match models::suggest(facts) {
@@ -456,7 +464,7 @@ impl DictationFeature {
         }
     }
 
-    /// The service given to `new`.
+    /// The service given to [`Self::new`].
     pub fn service(&self) -> &DictationService {
         &self.service
     }
@@ -524,11 +532,17 @@ impl Feature for DictationFeature {
         };
         let handle = handle.clone();
         let answer = |result: Result<Value, service::Error>| {
-            result.map_err(|error| commands::reason(&error))
+            result.map_err(|error| Refused {
+                reason: commands::reason(&error),
+                error,
+            })
         };
         let explain = self.explain;
         let started = move |result: Result<Value, service::Error>| {
-            result.map_err(|error| commands::start_reason(&error, explain()))
+            result.map_err(|error| Refused {
+                reason: commands::start_reason(&error, explain()),
+                error,
+            })
         };
         let id = id_arg(&command);
         let agent = toolcrab_core::acting_agent().is_some();
@@ -542,7 +556,7 @@ impl Feature for DictationFeature {
                     ));
                 };
                 return match calls.answer(number) {
-                    Answer::Ready(answer) => answer.map_err(|reason| anyhow!(reason)),
+                    Answer::Ready(answer) => answer.map_err(|refused| anyhow!(refused.reason)),
                     Answer::Running => Ok(poll(number)),
                     Answer::Unknown => {
                         bail!("Call {number} has no answer: it was answered already or is too old.")

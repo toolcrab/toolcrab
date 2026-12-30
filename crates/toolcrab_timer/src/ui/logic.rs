@@ -5,7 +5,7 @@ use std::time::{Duration, SystemTime};
 use toolcrab_ui::{QuickKind, QuickShape, i18n, t, tn, tokens};
 
 use crate::service::duration::{DurationError, format_remaining};
-use crate::service::timers::{State, Timer, system_time};
+use crate::service::timers::{MAX_TIMERS, State, Timer, system_time};
 
 pub const ROW_HEIGHT: f32 = 44.0;
 pub const PRESET_HEIGHT: f32 = 26.0;
@@ -30,7 +30,7 @@ pub fn remaining_text(timer: &Timer, now: SystemTime) -> String {
 }
 
 /// The quick group's time: the time left, or "Done" in the user's language. The digits are
-/// those of `remaining_text`.
+/// those of [`remaining_text`].
 pub fn remaining_label(timer: &Timer, now: SystemTime) -> String {
     match timer.state {
         State::Done { .. } => t!("timer.row.done"),
@@ -51,7 +51,7 @@ pub fn done_ago(timer: &Timer, now: SystemTime) -> Option<String> {
 }
 
 /// The big time of a list row: the time left, or for a done timer the time it was set for,
-/// which Restart starts again; the word Done is in the row's `done_ago` subtitle.
+/// which Restart starts again; the word Done is in the row's [`done_ago`] subtitle.
 pub fn row_time(timer: &Timer, now: SystemTime) -> String {
     match timer.state {
         State::Done { .. } => i18n::clock(timer.total()),
@@ -65,6 +65,25 @@ pub fn pin_tooltip(pinned: bool) -> String {
         t!("timer.action.unpin")
     } else {
         t!("timer.action.pin")
+    }
+}
+
+/// Why the section started no timer.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Hint {
+    /// The typed time is not valid.
+    Time(DurationError),
+    /// The list holds [`MAX_TIMERS`].
+    ListFull,
+}
+
+impl Hint {
+    /// The line under the input.
+    pub fn text(&self) -> String {
+        match self {
+            Self::Time(error) => hint_text(error),
+            Self::ListFull => t!("timer.hint.list_full", count = MAX_TIMERS),
+        }
     }
 }
 
@@ -290,7 +309,7 @@ pub fn quick_view(timers: &[Timer], now: SystemTime, grouped: bool) -> QuickView
 }
 
 /// The section's height: presets, the input (and its hint), then the rows up to
-/// `VISIBLE_ROWS` (more scroll) or the empty text.
+/// [`VISIBLE_ROWS`] (more scroll) or the empty text.
 pub fn section_height(rows: usize, hint: bool) -> f32 {
     let list = match rows {
         0 => tokens::EMPTY_STATE_HEIGHT,

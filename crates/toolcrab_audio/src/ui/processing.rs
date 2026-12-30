@@ -1,12 +1,10 @@
 //! What the mixer says about sound that passes through an equalizer: the state line at the end
-//! of an equalizer row, whether the bar under an equalizer button and its words show, how many apps
-//! the master shapes, and the room of the line that says why a part of an app's setting is not
-//! heard.
+//! of an equalizer row, whether the bar under an equalizer button and its words show, and how many
+//! apps the master shapes.
 
-use gpui::{Font, WindowTextSystem, px};
-use toolcrab_ui::{t, tokens};
+use toolcrab_ui::t;
 
-use super::logic::{EqShown, ROW_PADDING, ROW_PART_GAP, is_listed};
+use super::logic::{EqShown, ROW_PART_GAP, is_listed};
 use crate::service::{AudioApp, EqualizerBlock};
 
 /// What an app plays, as far as equalizers go.
@@ -20,7 +18,7 @@ pub enum AppCurve {
     OwnShaped,
     /// Untouched sound: it follows a master that leaves it out.
     LeftOut,
-    /// Untouched sound whatever is chosen: every other `AudioApp::equalizer_block`.
+    /// Untouched sound whatever is chosen: every other [`AudioApp::equalizer_block`].
     Untouched,
 }
 
@@ -63,13 +61,14 @@ pub enum Line {
 /// What decides the lines, and the bars under the equalizer buttons with their words.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Processing {
-    /// This system offers an app equalizer (`Capability::AppEqualizer`).
+    /// This system offers an app equalizer
+    /// ([`toolcrab_platform::Capability::AppEqualizer`]).
     pub offered: bool,
     /// `[audio] master_equalizer_on`.
     pub master_on: bool,
     /// The saved master curve is flat.
     pub master_flat: bool,
-    /// The playing apps that follow the master (`following`).
+    /// The playing apps that follow the master ([`following`]).
     pub apps: usize,
 }
 
@@ -107,7 +106,6 @@ impl Processing {
 }
 
 impl Line {
-    /// The line's text.
     pub fn text(self) -> String {
         match self {
             Self::MasterOff => t!("audio.processing.master_off"),
@@ -151,22 +149,6 @@ pub const LINE_HEIGHT: f32 = 2.0 * LINE_TEXT_HEIGHT;
 /// The height the state line adds to its equalizer row, with the gap above it.
 pub fn line_space(line: Option<Line>) -> f32 {
     line.map_or(0.0, |_| LINE_HEIGHT + ROW_PART_GAP)
-}
-
-/// The side of the warning icon before a problem's text, one text line high.
-pub const PROBLEM_ICON: f32 = LINE_TEXT_HEIGHT;
-
-/// The height of the problem `text` in an equalizer row `width` points wide: every line of it,
-/// wrapped in `font` beside its icon.
-pub fn problem_height(text: &str, font: Font, width: f32, text_system: &WindowTextSystem) -> f32 {
-    let room = width - 2.0 * ROW_PADDING - PROBLEM_ICON - ROW_PART_GAP;
-    let size = px(tokens::TEXT_SMALL);
-    let lines = match toolcrab_ui::wrapped_lines_in(text, font, size, room, text_system) {
-        // It cannot be shaped: nothing of it shows then.
-        usize::MAX => 1,
-        lines => lines.max(1),
-    };
-    lines as f32 * LINE_TEXT_HEIGHT
 }
 
 #[cfg(test)]
@@ -446,7 +428,6 @@ mod tests {
         use toolcrab_ui::i18n::{LANGUAGES, text_in};
         let key = "settings.audio.master_equalizer_on_description";
         for language in LANGUAGES {
-            // One fact each; the others' text also has the Windows volume mixer.
             for (os, sentences) in [("macos", 6), ("others", 7)] {
                 let text = text_in(language.code, &format!("{key}.{os}"), &[]);
                 let ends = text.matches(['.', '。']).count();
@@ -518,7 +499,6 @@ mod tests {
         let narrowest = toolcrab_platform::sizes::MACOS_PANEL_WIDTH
             - 2.0 * toolcrab_ui::tokens::PANEL_PADDING
             - 2.0 * super::super::logic::ROW_PADDING;
-        // Only the strips' panel shows that the master is off, and the popover has no strips.
         let strips =
             (tokens::WINDOW_MIN_WIDTH - tokens::WINDOW_SIDEBAR - 2.0 * tokens::WINDOW_PADDING)
                 .min(436.0)

@@ -20,8 +20,8 @@ use super::presets::{SavedCurve, SavedEq};
 /// Highest volume in percent (200 = twice as loud).
 pub const MAX_VOLUME: u16 = 200;
 
-/// The highest volume the mixer offers: `MAX_VOLUME` where this system boosts an app, and
-/// where the boost waits for a switch only while `boost_on`; 100 elsewhere.
+/// The highest volume the mixer offers: [`MAX_VOLUME`] where this system boosts an app, and where
+/// the boost waits for a switch only while `boost_on`; 100 elsewhere.
 pub fn max_volume(capabilities: &Capabilities, boost_on: bool) -> u16 {
     let boosts = capabilities.offers(Some(Capability::AppBoost));
     let switched = capabilities.offers(Some(Capability::DelayedBoost));
@@ -112,7 +112,7 @@ pub struct Setting {
         deserialize_with = "lenient_balance"
     )]
     pub balance: i32,
-    /// The app's own equalizer, saved as `stored_id`; `None` follows the master
+    /// The app's own equalizer, saved as [`EqChoice::stored_id`]; `None` follows the master
     /// equalizer. Absent in older files, and an unknown id, follows.
     #[serde(
         default,
@@ -121,20 +121,20 @@ pub struct Setting {
         deserialize_with = "lenient_own_choice"
     )]
     pub equalizer: Option<EqChoice>,
-    /// The user's own curve in whole dB per band (`BAND_HZ` order), each within ±12; kept while
-    /// a preset plays or the app follows, so `EqChoice::Custom` returns to it. Unreadable: all
-    /// zeros.
+    /// The user's own curve in whole dB per band ([`toolcrab_platform::equalizer::BAND_HZ`] order),
+    /// each within ±12; kept while a preset plays or the app follows, so [`EqChoice::Custom`]
+    /// returns to it. Unreadable: all zeros.
     #[serde(
         default,
         skip_serializing_if = "is_zero_curve",
         deserialize_with = "lenient_curve"
     )]
     pub equalizer_custom: [i8; BANDS],
-    /// The user's own points; kept while anything else plays, so `EqChoice::Points` returns to
+    /// The user's own points; kept while anything else plays, so [`EqChoice::Points`] returns to
     /// them. Absent: none.
     #[serde(default, skip_serializing_if = "EqPoints::is_empty")]
     pub equalizer_points: EqPoints,
-    /// `Level::before_zero`; not saved, so it lasts until Toolcrab quits.
+    /// [`Level::before_zero`]; not saved, so it lasts until Toolcrab quits.
     #[serde(skip)]
     pub before_zero: Option<u16>,
 }
@@ -143,8 +143,9 @@ fn is_centre(balance: &i32) -> bool {
     *balance == 0
 }
 
-/// An app's equalizer: a named preset, the user's own curve (`Setting::equalizer_custom`), the
-/// user's own points (`Setting::equalizer_points`) or a preset the user saved (`Presets`).
+/// An app's equalizer: a named preset, the user's own curve ([`Setting::equalizer_custom`]), the
+/// user's own points ([`Setting::equalizer_points`]) or a preset the user saved
+/// ([`super::Presets`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EqChoice {
     Preset(EqPreset),
@@ -175,8 +176,8 @@ impl From<SavedEq> for EqChoice {
 const SAVED_PREFIX: &str = "saved:";
 
 impl EqChoice {
-    /// The id for commands: the preset's id, `"custom"`, `"points"`, or `"saved"` for every
-    /// saved preset (`from_id` does not take that one).
+    /// The id for commands: the preset's id, `"custom"`, `"points"`, or `"saved"` for every saved
+    /// preset ([`Self::from_id`] does not take that one).
     pub fn id(self) -> &'static str {
         match self {
             Self::Preset(preset) => preset.id(),
@@ -186,7 +187,7 @@ impl EqChoice {
         }
     }
 
-    /// The id in `volumes.json`: `id`, and `"saved:<id>"` for a saved preset.
+    /// The id in `volumes.json`: [`Self::id`], and `"saved:<id>"` for a saved preset.
     fn stored_id(self) -> String {
         match self {
             Self::Saved(saved) => format!("{SAVED_PREFIX}{}", saved.id),
@@ -194,8 +195,8 @@ impl EqChoice {
         }
     }
 
-    /// The choice `stored_id` names. A saved preset comes with a flat curve:
-    /// `Presets::resolve` fills in the one it has.
+    /// The choice [`Self::stored_id`] names. A saved preset comes with a flat curve:
+    /// [`super::Presets::resolve`] fills in the one it has.
     fn from_stored_id(id: &str) -> Option<Self> {
         match id.strip_prefix(SAVED_PREFIX) {
             Some(id) => Some(Self::Saved(SavedEq {
@@ -223,7 +224,7 @@ impl EqChoice {
         }
     }
 
-    /// Every id `from_id` takes: the presets in order, then `"custom"` and `"points"`.
+    /// Every id [`Self::from_id`] takes: the presets in order, then `"custom"` and `"points"`.
     pub fn ids() -> Vec<&'static str> {
         EqPreset::ALL
             .iter()
@@ -233,18 +234,19 @@ impl EqChoice {
     }
 }
 
-/// `db` clamped to one band's range, ±`MAX_BAND_DB`.
+/// `db` clamped to one band's range, ±[`MAX_BAND_DB`].
 pub fn band_db(db: i64) -> i8 {
     let max = MAX_BAND_DB as i64;
     db.clamp(-max, max) as i8
 }
 
-/// An equalizer as chosen: a preset, `EqChoice::Custom` or `EqChoice::Points`, with the custom
-/// curve and the points each kept while something else plays. The master equalizer is one; an app's own (`Setting::equalizer`) is another.
+/// An equalizer as chosen: a preset, [`EqChoice::Custom`] or [`EqChoice::Points`], with the custom
+/// curve and the points each kept while something else plays. The master equalizer is one; an app's
+/// own ([`Setting::equalizer`]) is another.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct EqSetting {
     pub choice: EqChoice,
-    /// Whole dB per band (`BAND_HZ` order), each within ±12.
+    /// Whole dB per band ([`toolcrab_platform::equalizer::BAND_HZ`] order), each within ±12.
     pub custom: [i8; BANDS],
     pub points: EqPoints,
 }
@@ -258,9 +260,9 @@ impl EqSetting {
         }
     }
 
-    /// This equalizer playing its custom curve with `band` (below `BANDS`) at `db` (clamped to
-    /// ±12). From a preset, the curve first becomes that preset's, so only one band moves;
-    /// from points, a saved preset's too, the kept custom curve plays again.
+    /// This equalizer playing its custom curve with `band` (below [`BANDS`]) at `db` (clamped to
+    /// ±12). From a preset, the curve first becomes that preset's, so only one band moves; from
+    /// points, a saved preset's too, the kept custom curve plays again.
     pub fn with_band(self, band: usize, db: i64) -> Self {
         let mut curve = if self.choice.plays_points() {
             self.custom
@@ -318,8 +320,8 @@ impl EqSetting {
         }
     }
 
-    /// The ten sliders' curve that plays, in whole dB: the preset's gains rounded, or the
-    /// custom or the saved curve; all zeros while points play (`playing_points`).
+    /// The ten sliders' curve that plays, in whole dB: the preset's gains rounded, or the custom or
+    /// the saved curve; all zeros while points play ([`Self::playing_points`]).
     pub fn bands(&self) -> [i8; BANDS] {
         match self.choice {
             EqChoice::Preset(preset) => preset.gains().0.map(|db| band_db(db.round() as i64)),
@@ -425,16 +427,15 @@ pub(super) fn lenient_choice<'de, D: serde::Deserializer<'de>>(
     Ok(lenient_own_choice(deserializer)?.unwrap_or_default())
 }
 
-/// A stored curve: `BANDS` numbers, each rounded and clamped; anything else is all zeros.
+/// A stored curve: [`BANDS`] numbers, each rounded and clamped; anything else is all zeros.
 pub(super) fn lenient_curve<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> Result<[i8; BANDS], D::Error> {
     Ok(curve_of_json(&lenient_value(deserializer)?).unwrap_or_default())
 }
 
-/// The curve of `BANDS` numbers in `value`, each rounded and clamped; `None` for anything else.
+/// The curve of [`BANDS`] numbers in `value`, each rounded and clamped; `None` for anything else.
 pub(super) fn curve_of_json(value: &Value) -> Option<[i8; BANDS]> {
-    // `as` saturates, and `band_db` clamps.
     let dbs: Option<Vec<i8>> = value
         .as_array()?
         .iter()
@@ -446,7 +447,6 @@ pub(super) fn curve_of_json(value: &Value) -> Option<[i8; BANDS]> {
 /// A stored balance: a number is rounded, clamped and snapped; anything else is the centre.
 fn lenient_balance<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<i32, D::Error> {
     let value = lenient_value(deserializer)?;
-    // `as` saturates, and `snap_balance` clamps.
     Ok(value
         .as_f64()
         .map_or(0, |balance| snap_balance(balance.round() as i32)))
@@ -487,7 +487,7 @@ impl Setting {
         }
     }
 
-    /// This setting as `mute_at_zero` sees it.
+    /// This setting as [`mute_at_zero`] sees it.
     pub fn level(self) -> Level {
         Level {
             volume: self.volume,
@@ -496,7 +496,7 @@ impl Setting {
         }
     }
 
-    /// This setting after Toolcrab's `change` by `mute_at_zero`; unmuting at 0 with no volume
+    /// This setting after Toolcrab's `change` by [`mute_at_zero`]; unmuting at 0 with no volume
     /// remembered goes to 100 %. The balance stays.
     pub fn changed(self, change: Change) -> Self {
         let change = match change {
@@ -540,8 +540,8 @@ impl Setting {
         }
     }
 
-    /// This setting playing its own custom curve with `band` (below `BANDS`) at `db` (clamped
-    /// to ±12), starting from the curve that plays with `master` (`equalizer_with`), or from
+    /// This setting playing its own custom curve with `band` (below [`BANDS`]) at `db` (clamped to
+    /// ±12), starting from the curve that plays with `master` ([`Self::equalizer_with`]), or from
     /// its own custom curve while points play; its own points stay.
     pub fn with_equalizer_band(self, band: usize, db: i64, master: EqSetting) -> Self {
         let mut eq = self.equalizer_with(master);
@@ -570,12 +570,12 @@ impl Setting {
         }
     }
 
-    /// This setting after a saved preset got a new curve (`EqSetting::with_replaced_preset`).
+    /// This setting after a saved preset got a new curve ([`EqSetting::with_replaced_preset`]).
     pub fn with_replaced_preset(self, saved: SavedEq) -> Self {
         self.with_own_eq(|eq| eq.with_replaced_preset(saved))
     }
 
-    /// This setting after the saved preset `id` was deleted (`EqSetting::without_preset`).
+    /// This setting after the saved preset `id` was deleted ([`EqSetting::without_preset`]).
     pub fn without_preset(self, id: u32) -> Self {
         self.with_own_eq(|eq| eq.without_preset(id))
     }
@@ -597,7 +597,6 @@ impl Setting {
         }
     }
 
-    /// This setting with `eq` as its own equalizer.
     fn with_eq(self, eq: EqSetting) -> Self {
         Self {
             equalizer: Some(eq.choice),
@@ -615,23 +614,23 @@ impl Setting {
         }
     }
 
-    /// This setting with `master`'s curve as its own while it follows; what `Shared::as_played`
-    /// gives the planner and the taps.
+    /// This setting with `master`'s curve as its own while it follows.
     pub fn resolved(self, master: EqSetting) -> Self {
         self.with_eq(self.equalizer_with(master))
     }
 
-    /// The own sliders' curve that plays (`EqSetting::bands`); a following setting is flat here (see `resolved`).
+    /// The own sliders' curve that plays ([`EqSetting::bands`]); a following setting is flat here
+    /// (see [`Self::resolved`]).
     pub fn equalizer_bands(&self) -> [i8; BANDS] {
         self.equalizer_with(EqSetting::default()).bands()
     }
 
-    /// The own points that play (`EqSetting::playing_points`); none while following.
+    /// The own points that play ([`EqSetting::playing_points`]); none while following.
     pub fn playing_points(&self) -> EqPoints {
         self.equalizer_with(EqSetting::default()).playing_points()
     }
 
-    /// What the tap plays (`EqSetting::curve`); a following setting is flat here.
+    /// What the tap plays ([`EqSetting::curve`]); a following setting is flat here.
     pub fn equalizer_curve(&self) -> EqCurve {
         self.equalizer_with(EqSetting::default()).curve()
     }
@@ -653,10 +652,9 @@ impl Setting {
         } == Setting::default()
     }
 
-    /// True when the app plays as it would untouched (100 %, not muted, at the centre, a flat
-    /// curve playing): it needs no volume tap. A custom curve or points kept while something else plays do
-    /// not count.
-    /// Asked of a `resolved` setting, so a following app hears the master.
+    /// True when the app plays as it would untouched (100 %, not muted, at the centre, a flat curve
+    /// playing): it needs no volume tap. A custom curve or points kept while something else plays
+    /// do not count. Asked of a [`Self::resolved`] setting, so a following app hears the master.
     pub fn plays_default(&self) -> bool {
         self.keeps_own_volume() && self.equalizer_curve().is_flat()
     }
@@ -674,8 +672,8 @@ impl Setting {
     }
 
     /// What is not heard while the copy of the app's sound cannot play; `None` when the setting
-    /// needs no copy: silent, or flat and at most 100 %.
-    /// Asked of a `resolved` setting, so a following app hears the master.
+    /// needs no copy: silent, or flat and at most 100 %. Asked of a [`Self::resolved`] setting, so
+    /// a following app hears the master.
     pub fn needs_replay(&self) -> Option<Lost> {
         if self.gain() == 0.0 {
             None
@@ -691,7 +689,7 @@ impl Setting {
         snap_balance(self.balance) as f32 / MAX_BALANCE as f32
     }
 
-    /// The factor samples are multiplied with (see `gain_of_percent`); 0 when muted.
+    /// The factor samples are multiplied with (see [`gain_of_percent`]); 0 when muted.
     pub fn gain(&self) -> f32 {
         if self.muted {
             return 0.0;
@@ -738,7 +736,7 @@ impl std::fmt::Display for ReplayProblem {
     }
 }
 
-/// The factor samples are multiplied with at `volume` percent, clamped to 0..=`MAX_VOLUME`:
+/// The factor samples are multiplied with at `volume` percent, clamped to 0..=[`MAX_VOLUME`]:
 /// (v/100)² up to 100 % (so the slider feels even to the ear), then linear up to 2.0 at 200 %.
 pub fn gain_of_percent(volume: f32) -> f32 {
     let volume = volume.clamp(0.0, f32::from(MAX_VOLUME));
@@ -773,7 +771,8 @@ impl std::fmt::Display for Denial {
     }
 }
 
-/// Bundle id prefixes that are never tapped, with the reason.
+/// Bundle id prefixes that are not tapped, with the reason. A [`Denial::CallApp`] is tapped once
+/// the user allows call apps.
 pub const NEVER_CONTROLLED: &[(&str, Denial)] = &[
     ("us.zoom.xos", Denial::CallApp),
     ("com.microsoft.teams", Denial::CallApp),
@@ -794,10 +793,10 @@ pub const NEVER_CONTROLLED: &[(&str, Denial)] = &[
     ("com.steinberg.cubase", Denial::ProAudio),
 ];
 
-/// The apps of `NEVER_CONTROLLED` that run on Linux or Windows, as those name them: a
-/// desktop-file or Flatpak id, an AUMID, or an executable's file name without `.exe`, in
-/// lowercase; a trailing `*` matches any rest. Only the ducking leaves them alone
-/// (`duck_denial`): the user may control them there.
+/// The apps of [`NEVER_CONTROLLED`] that run on Linux or Windows, as those name them: a
+/// desktop-file or Flatpak id, an AUMID, or an executable's file name without `.exe`, in lowercase;
+/// a trailing `*` matches any rest. Only the ducking leaves them alone ([`duck_denial`]): the user
+/// may control them there.
 pub const NEVER_DUCKED: &[(&str, Denial)] = &[
     ("zoom", Denial::CallApp),
     ("us.zoom.zoom", Denial::CallApp),
@@ -829,7 +828,7 @@ pub const NEVER_DUCKED: &[(&str, Denial)] = &[
     ("cubase*", Denial::ProAudio),
 ];
 
-/// Why the ducking never lowers `app`: `denial`, else a Linux or Windows id in `NEVER_DUCKED`,
+/// Why the ducking never lowers `app`: [`denial`], else a Linux or Windows id in [`NEVER_DUCKED`],
 /// compared without regard to case; with `allow_calls`, call apps are lowered like any other.
 pub fn duck_denial(app: &AppId, allow_calls: bool) -> Option<Denial> {
     denial(Some(app), allow_calls).or_else(|| {
@@ -874,15 +873,41 @@ pub fn bundle_denial(bundle_id: &str, allow_calls: bool) -> Option<Denial> {
         .filter(|denial| !(allow_calls && *denial == Denial::CallApp))
 }
 
-/// True for failures that can go away by themselves (the app's processes come back, an output
-/// device appears), which are retried with a backoff. A refusal (usually a missing permission)
-/// is not: it waits for the user's next change.
-pub fn can_heal(error: &TapError) -> bool {
-    matches!(error, TapError::ProcessesGone | TapError::NoOutputDevice)
+/// What can make a failed start succeed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Remedy {
+    /// Time: the app's processes come back, an output device appears, the audio system answers
+    /// again.
+    Wait,
+    /// The user, usually with a permission.
+    User,
+    /// Nothing in this run of Toolcrab.
+    Nothing,
 }
 
-/// The row an `app` argument means: a bundle id or an exact app name, both case-insensitive.
-/// Only regular apps (with an owner) are matched by name; daemons only by bundle id.
+/// Decision record: `docs/adr/0037-audio-taps-and-settings.md`.
+pub fn remedy(error: &TapError) -> Remedy {
+    match error {
+        TapError::ProcessesGone | TapError::NoOutputDevice | TapError::Failed { .. } => {
+            Remedy::Wait
+        }
+        TapError::Refused { .. }
+        | TapError::NoMicrophoneAccess
+        | TapError::MicrophoneAccessPending => Remedy::User,
+        TapError::NoAudioThread => Remedy::Nothing,
+    }
+}
+
+/// True for failures that can go away by themselves, which are retried with a backoff. The others
+/// wait for the user's next change.
+///
+/// Decision record: `docs/adr/0037-audio-taps-and-settings.md`.
+pub fn can_heal(error: &TapError) -> bool {
+    remedy(error) == Remedy::Wait
+}
+
+/// The row an `app` argument means: an app id ([`AppRow::key`]) or an exact app name, both
+/// case-insensitive. Only regular apps (with an owner) are matched by name; daemons only by id.
 pub fn resolve<'a>(rows: &'a [AppRow], app: &str) -> Result<&'a AppRow, String> {
     let wanted = app.trim();
     let by_bundle: Vec<&AppRow> = rows
@@ -1050,7 +1075,7 @@ pub enum Action {
         app: String,
         target: TapTarget,
         gain: f32,
-        /// Only for the ducking (see `Wanted::duck_only`).
+        /// Only for the ducking (see [`Wanted::duck_only`]).
         duck_only: bool,
     },
     /// Remove the tap, then create it again for the new target.
@@ -1058,7 +1083,7 @@ pub enum Action {
         app: String,
         target: TapTarget,
         gain: f32,
-        /// Only for the ducking (see `Wanted::duck_only`).
+        /// Only for the ducking (see [`Wanted::duck_only`]).
         duck_only: bool,
     },
     Destroy {
@@ -1068,7 +1093,7 @@ pub enum Action {
         app: String,
         gain: f32,
     },
-    /// The tap is no longer needed but stays at the app's default setting (see `linger`).
+    /// The tap is no longer needed but stays at the app's default setting (see [`linger`]).
     Linger {
         app: String,
     },
@@ -1083,11 +1108,11 @@ pub struct Wanted {
     pub duck_only: bool,
 }
 
-/// The steps from the current taps to the wanted ones. `apps` maps a bundle id to the pids of
-/// that controllable app now; `failed` holds the targets whose tap could not start, which are
-/// not retried until their target changes (no retry loop).
-/// `routes` (see `active_routes`) sends an app to another device; such an app is tapped even at
-/// 100 %, so its sound can go there. `duck` lowers the apps (see `wanted_taps`).
+/// The steps from the current taps to the wanted ones. `apps` maps the key ([`AppRow::key`]) of
+/// each controllable app to its pids now; `failed` holds the targets whose tap could not start: no
+/// tap is created for one while it is in there, unless the app's target changes. `routes` (see
+/// [`active_routes`]) sends an app to another device; such an app is tapped even at 100 %, so its
+/// sound can go there. `duck` lowers the apps (see [`wanted_taps`]).
 pub fn plan(
     apps: &BTreeMap<String, Vec<Pid>>,
     settings: &BTreeMap<String, Setting>,
@@ -1131,7 +1156,7 @@ pub fn plan(
     actions
 }
 
-/// How long a tap no longer needed stays once its app stopped playing (see `linger`).
+/// How long a tap no longer needed stays once its app stopped playing (see [`linger`]).
 pub const LINGER_HOLD: Duration = Duration::from_secs(1);
 
 /// When each app was first seen not playing since it last played, at `now`; apps not in the
@@ -1148,8 +1173,8 @@ pub fn track_quiet(
     }
 }
 
-/// True while a tap no longer needed stays: its app plays (`quiet` is `None`) or stopped
-/// less than `LINGER_HOLD` before `now`.
+/// True while a tap no longer needed stays: its app plays (`quiet` is `None`) or stopped less than
+/// [`LINGER_HOLD`] before `now`.
 pub fn lingers(quiet: Option<Instant>, now: Instant) -> bool {
     quiet.is_none_or(|since| now < since + LINGER_HOLD)
 }
@@ -1159,18 +1184,18 @@ pub fn linger_end(quiet: Option<Instant>) -> Option<Instant> {
     quiet.map(|since| since + LINGER_HOLD)
 }
 
-/// Whether an app whose processes play to the devices `own` (`AudioSource::own_outputs`;
-/// empty: not known) plays elsewhere than to the default `output` itself, so a tap towards
-/// `output` would move its sound.
+/// Whether an app whose processes play to the devices `own`
+/// ([`toolcrab_platform::AudioSource::own_outputs`]; empty: not known) plays elsewhere than to the
+/// default `output` itself, so a tap towards `output` would move its sound.
 pub fn plays_elsewhere(own: &[String], output: Option<&str>) -> bool {
     own.iter().any(|uid| Some(uid.as_str()) != output)
 }
 
-/// `actions` (from `plan`) where removing a tap while its app plays is heard: a tap no longer
-/// needed stays (`Action::Linger`, at the app's default setting) while `lingers` holds for its
-/// app (`quiet_since`, see `track_quiet`), unless it would need rebuilding to stay (the app's
-/// processes changed, it went, or the tap plays elsewhere than to the default `output`) or the
-/// app itself plays elsewhere (`elsewhere`, see `Duck::elsewhere`): its sound goes back there.
+/// `actions` (from [`plan`]) where removing a tap while its app plays is heard: a tap no longer
+/// needed stays ([`Action::Linger`], at the app's default setting) while [`lingers`] holds for its
+/// app (`quiet_since`, see [`track_quiet`]), unless it would need rebuilding to stay (the app's
+/// processes changed, it went, or the tap plays elsewhere than to the default `output`) or the app
+/// itself plays elsewhere (`elsewhere`, see [`Duck::elsewhere`]): its sound goes back there.
 pub fn linger(
     actions: Vec<Action>,
     apps: &BTreeMap<String, Vec<Pid>>,
@@ -1197,12 +1222,12 @@ pub fn linger(
         .collect()
 }
 
-/// The tap each app should have now: apps with a volume other than the default and routed
-/// ones (at 100 %), while they run and have a device to play to (see `plan` for the
-/// arguments). While `duck` is active, every other app that plays or has a tap (`taps`) gets
-/// one too (not one that plays elsewhere itself, `Duck::elsewhere`: a tap would move it), and
-/// each gain is lowered by its factor; music production apps, Toolcrab and (unless
-/// `Duck::calls`) call apps are never lowered.
+/// The tap each app should have now: apps whose setting does not play as the default
+/// ([`Setting::plays_default`]) and routed ones (also at the default), while they run and have a
+/// device to play to (see [`plan`] for the arguments). While `duck` is active, every other app that
+/// plays or has a tap (`taps`) gets one too (not one that plays elsewhere itself,
+/// [`Duck::elsewhere`]: a tap would move it), and each gain is lowered by its factor; music
+/// production apps, Toolcrab and (unless [`Duck::calls`]) call apps are never lowered.
 pub fn wanted_taps(
     apps: &BTreeMap<String, Vec<Pid>>,
     settings: &BTreeMap<String, Setting>,
@@ -1572,7 +1597,6 @@ mod tests {
         let snapped = Setting::new(100, false).with_balance(4);
         assert!(snapped.plays_default(), "snapped to the centre");
         assert!(snapped.is_default(), "snapped to the centre");
-        // Remembered but needs no tap: a custom curve kept under Flat, or a flat custom curve.
         let mut curve = [0; BANDS];
         curve[0] = 3;
         let kept = Setting::default()
@@ -1639,13 +1663,23 @@ mod tests {
     }
 
     #[test]
-    fn only_gone_processes_and_a_missing_device_can_heal() {
-        assert!(can_heal(&TapError::ProcessesGone));
-        assert!(can_heal(&TapError::NoOutputDevice));
-        assert!(!can_heal(&TapError::Refused {
-            step: "create the tap",
-            status: 1
-        }));
+    fn a_failure_heals_unless_it_needs_the_user_or_a_restart() {
+        let mut cases = vec![
+            (TapError::ProcessesGone, Remedy::Wait),
+            (TapError::NoOutputDevice, Remedy::Wait),
+            (TapError::NoMicrophoneAccess, Remedy::User),
+            (TapError::MicrophoneAccessPending, Remedy::User),
+            (TapError::NoAudioThread, Remedy::Nothing),
+        ];
+        for status in [0, 1, 111, i32::MIN] {
+            let step = "read the app's streams";
+            cases.push((TapError::Failed { step, status }, Remedy::Wait));
+            cases.push((TapError::Refused { step, status }, Remedy::User));
+        }
+        for (error, wanted) in cases {
+            assert_eq!(remedy(&error), wanted, "{error:?}");
+            assert_eq!(can_heal(&error), wanted == Remedy::Wait, "{error:?}");
+        }
     }
 
     #[test]
@@ -2982,7 +3016,11 @@ mod tests {
     ) -> BTreeMap<String, FailedStart> {
         let mut failed = failed
             .iter()
-            .map(|(app, target)| (app.to_string(), record_failure(None, target.clone(), now)))
+            .map(|(app, target)| {
+                let error = TapError::ProcessesGone;
+                let failure = record_failure(None, target.clone(), &error, now);
+                (app.to_string(), failure)
+            })
             .collect();
         let wanted = wanted_taps(
             apps,

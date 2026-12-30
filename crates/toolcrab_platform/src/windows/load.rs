@@ -1,7 +1,7 @@
 //! The plain parts of the Windows machine load: CPU ticks from `GetSystemTimes`' three times,
 //! the memory in use from `GlobalMemoryStatusEx`, and the GPU's load from the instances of
 //! the PDH counter [`GPU_ENGINE_COUNTER`]. Plain Rust, so it builds and is tested on every OS;
-//! `sampler` does the Win32 calls.
+//! the Win32 calls are made elsewhere.
 
 use std::collections::HashMap;
 

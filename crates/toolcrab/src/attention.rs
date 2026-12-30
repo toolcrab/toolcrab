@@ -1,9 +1,9 @@
-//! Things that want the user's attention: the features' items (`FeatureUi::attention`, by
-//! `attention_rank`) and the app's own (a config file that could not be read, a missing
-//! permission, agents' questions, the update, an error report), merged into the model
-//! `toolcrab_ui::attention::Attention`, and the button with a count that lists them in a menu
-//! (in the popover's header row and the island's quick strip), in the look of their highest
-//! tone.
+//! Things that want the user's attention: the features' items
+//! ([`toolcrab_ui::feature::FeatureUi::attention`], by
+//! [`toolcrab_ui::feature::FeatureUi::attention_rank`]) and the app's own (a config file that could
+//! not be read, a missing permission, agents' questions, the update, an error report), merged into
+//! the model [`Attention`], and the button with a count that lists them in a menu (in the popover's
+//! header row and the island's quick strip), in the look of their highest tone.
 
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -15,14 +15,17 @@ use gpui_component::popover::Popover;
 use gpui_component::{Sizable, v_flex};
 use toolcrab_clipboard::ui::contract::AGENT_DELETE_ITEM;
 use toolcrab_core::Caller;
+use toolcrab_ui::clicks::TriggerOnFirstClick;
 use toolcrab_ui::feature::UiRegistry;
+use toolcrab_ui::scroll::{ChainScroll, POPOVER_PADDING, popover_room};
 use toolcrab_ui::{QuickItem, QuickKind, QuickShape, i18n, t, tn, tokens};
 
 use crate::agents::{once, permission};
 
 pub const PERMISSIONS: &str = "permissions";
 pub const SETTINGS: &str = "settings";
-/// The places of the app's own sources among the features' (`FeatureUi::attention_rank`).
+/// The places of the app's own sources among the features'
+/// ([`toolcrab_ui::feature::FeatureUi::attention_rank`]).
 const SETTINGS_RANK: u32 = 30;
 const PERMISSIONS_RANK: u32 = 40;
 const AGENTS_RANK: u32 = 50;
@@ -67,9 +70,9 @@ pub fn accessibility_items(granted: bool, needed: bool) -> Vec<Item> {
     }]
 }
 
-/// The items of the permissions besides Accessibility (`accessibility_items`): one for each that
-/// a feature that is on needs and the system has not given (`Entry::warns`). Notifications may
-/// be off on purpose, so theirs can be dismissed.
+/// The items of the permissions besides Accessibility ([`accessibility_items`]): one for each that
+/// a feature that is on needs and the system has not given ([`crate::permissions::Entry::warns`]).
+/// Notifications may be off on purpose, so theirs can be dismissed.
 pub fn permission_items(entries: &[crate::permissions::Entry]) -> Vec<Item> {
     use crate::permissions::Need;
     entries
@@ -106,8 +109,8 @@ pub fn permission_items(entries: &[crate::permissions::Entry]) -> Vec<Item> {
         .collect()
 }
 
-/// The item for a config file that failed to load, naming its `copy`, until the user has looked
-/// at the copy (`Target::RevealConfigCopy`); a later save does not clear it.
+/// The item for a config file that failed to load, naming its `copy`, until the user has looked at
+/// the copy ([`Target::RevealConfigCopy`]); a later save does not clear it.
 pub fn config_items(copy: Option<&std::path::Path>) -> Vec<Item> {
     copy_item(
         copy,
@@ -118,8 +121,8 @@ pub fn config_items(copy: Option<&std::path::Path>) -> Vec<Item> {
     )
 }
 
-/// The item while the last write of the config file `failed`: changes apply for this session
-/// only until a write succeeds; its button writes again (`Target::SaveSettings`).
+/// The item while the last write of the config file `failed`: changes apply for this session only
+/// until a write succeeds; its button writes again ([`Target::SaveSettings`]).
 pub fn unsaved_items(failed: bool) -> Vec<Item> {
     if !failed {
         return Vec::new();
@@ -144,7 +147,7 @@ pub fn unsaved_items(failed: bool) -> Vec<Item> {
 }
 
 /// The item while saving is `held` since the start: the config file is not saved over until the
-/// user says so (Start fresh, Copy and save: `Target::SaveSettings`) or fixes it and restarts.
+/// user says so (Start fresh, Copy and save: [`Target::SaveSettings`]) or fixes it and restarts.
 /// Once saying so found that no copy of the file at `not_copied` could be made, it says that.
 pub fn held_items(
     held: Option<crate::settings::Held>,
@@ -193,8 +196,8 @@ pub fn held_items(
     }]
 }
 
-/// The item for a config file a migration changed at start, naming the `copy` kept of the old
-/// one, until the user has looked at it (`Target::RevealMigratedCopy`).
+/// The item for a config file a migration changed at start, naming the `copy` kept of the old one,
+/// until the user has looked at it ([`Target::RevealMigratedCopy`]).
 pub fn migrated_items(copy: Option<&std::path::Path>) -> Vec<Item> {
     copy_item(
         copy,
@@ -235,7 +238,7 @@ fn copy_item(
     }]
 }
 
-/// The item while calls wait for "Allow once" (`once::waiting`), opening the Agents page: the
+/// The item while calls wait for "Allow once" ([`once::waiting`]), opening the Agents page: the
 /// calls of one known agent name it ("Codex asks to allow 1 call"), any others are counted.
 pub fn once_items(waiting: &[once::Request]) -> Vec<Item> {
     let Some(first) = waiting.first() else {
@@ -315,9 +318,9 @@ pub fn current(cx: &App) -> Attention {
     attention
 }
 
-/// The items of `attention` that `dismissed` (what each Dismiss hid, `Item::state`) does not
-/// hide, in their order: an item not dismissible always shows, a dismissed one again once its
-/// count or version changed.
+/// The items of `attention` that `dismissed` (what each Dismiss hid, [`Item::state`]) does not
+/// hide, in their order: an item not dismissible always shows, a dismissed one again once its count
+/// or version changed.
 pub fn visible(attention: &Attention, dismissed: &[State]) -> Attention {
     let mut shown = attention.clone();
     shown.retain(|item| !(item.dismissible && dismissed.contains(&item.state())));
@@ -349,7 +352,7 @@ struct Layer {
 
 impl gpui::Global for Layer {}
 
-/// The items every surface shows now: `current` less the dismissed ones (`visible`).
+/// The items every surface shows now: [`current`] less the dismissed ones ([`visible`]).
 pub fn shown(cx: &App) -> Attention {
     let all = current(cx);
     match cx.try_global::<Layer>() {
@@ -358,9 +361,11 @@ pub fn shown(cx: &App) -> Attention {
     }
 }
 
-/// Takes a fresh look at the items: when the visible ones changed, the island asks again (its
-/// quick strip too when its button comes or goes) and the tray follows. A dismissal whose item
-/// changed is forgotten (`still_dismissed`).
+/// Takes a fresh look at the items: when the visible ones changed, the island asks again (its quick
+/// strip too when its button comes or goes) and the tray follows. A dismissal whose item changed is
+/// forgotten ([`still_dismissed`]).
+///
+/// Decision record: `docs/adr/0056-deferred-window-updates.md`.
 pub fn refresh(cx: &mut App) {
     let all = current(cx);
     let layer = cx.default_global::<Layer>();
@@ -371,7 +376,6 @@ pub fn refresh(cx: &mut App) {
     }
     let reload = button_comes_or_goes(&layer.told, &now);
     layer.told = now;
-    // Deferred: a change may come from a click in the island, whose window is busy with it.
     cx.defer(move |cx| {
         if let Some(island) = crate::island::window(cx) {
             if reload {
@@ -383,24 +387,24 @@ pub fn refresh(cx: &mut App) {
     crate::tray::update_mark(cx);
 }
 
-/// The visible items last told (`refresh`): what the island and the tray show.
+/// The visible items last told ([`refresh`]).
 pub fn told(cx: &App) -> Attention {
     cx.try_global::<Layer>()
         .map(|layer| layer.told.clone())
         .unwrap_or_default()
 }
 
-/// The highest tone of the visible items last told (`refresh`), for the tray.
+/// The highest tone of the visible items last told ([`refresh`]).
 pub fn told_tone(cx: &App) -> Option<Tone> {
     cx.try_global::<Layer>()
         .and_then(|layer| layer.told.highest())
 }
 
-/// Follows the items: at once, on every feature's change, and every `RECHECK` for the sources
-/// that tell of none, such as a permission granted in the system's settings. At the same times
-/// the pill follows Read aloud's readiness, every window redrawn when it changed
-/// (`pill::follow`), and at each `RECHECK` a pill that could not start tries again
-/// (`pill::retry`).
+/// Follows the items: at once, on every feature's change, and every [`RECHECK`] for the sources
+/// that tell of none, such as a permission granted in the system's settings. At the same times the
+/// pill follows Read aloud's readiness, every window redrawn when it changed
+/// ([`crate::pill::follow`]), and at each [`RECHECK`] a pill that could not start tries again
+/// ([`crate::pill::retry`]).
 pub fn watch(cx: &mut App) {
     let uis = cx.global::<UiRegistry>().clone();
     let follow: Vec<Subscription> = uis
@@ -459,8 +463,9 @@ fn run_command(name: &'static str, cx: &mut App) {
     }
 }
 
-/// Starts what pasting needs (`prepare_paste`) and redraws every window when the permission
-/// changes off a redraw (a grant at the portal), so the item and the settings row follow.
+/// Starts what pasting needs ([`toolcrab_platform::prepare_paste`]) and redraws every window when
+/// the permission changes off a redraw (a grant at the portal), so the item and the settings row
+/// follow.
 pub fn watch_permission(cx: &mut App) {
     use futures::StreamExt;
     toolcrab_ui::paste::report_closed_windows(cx);
@@ -496,8 +501,8 @@ pub fn observe<V: 'static>(cx: &mut Context<V>) -> Vec<Subscription> {
         .collect()
 }
 
-/// The text of `item` in `locale`, from its id and count; `attention.list` gives the English.
-/// An item that counts one agent's things reads the plural `attention.<id>.agent`.
+/// The text of `item` in `locale`. An item that counts one agent's things reads the plural
+/// `attention.<id>.agent`.
 pub fn text_in(item: &Item, locale: &str) -> String {
     let key = match (item.count, &item.agent) {
         (Some(_), Some(_)) => format!("attention.{}.agent", item.id),
@@ -624,12 +629,12 @@ fn reveal_in_file_manager(
     toolcrab_platform::reveal_in_file_manager_answered(path, shown_late)
 }
 
-/// Whether a reveal's `result` lets the copy's item go: the file manager answered that it showed
-/// it, or this OS shows no files and the item's text, which names the file, is all the user
-/// gets. A failed reveal, or one still waiting for the file manager, keeps it for another try.
+/// Whether a reveal's `result` lets the copy's item go: the copy counts as shown, or this OS shows
+/// no files and the item's text, which names the file, is all the user gets. A failed reveal, or
+/// one not known to have shown the copy yet, keeps it for another try.
 fn copy_seen(result: &anyhow::Result<bool>) -> bool {
     match result {
-        Ok(answered) => *answered,
+        Ok(shown) => *shown,
         Err(error) => toolcrab_platform::is_unsupported(error),
     }
 }
@@ -672,7 +677,6 @@ pub fn run(target: Target, cx: &mut App) {
     }
 }
 
-/// The button's tooltip for `count` items.
 fn tooltip(count: usize) -> String {
     tn!("attention.button.tooltip", count as u64)
 }
@@ -680,10 +684,13 @@ fn tooltip(count: usize) -> String {
 /// Closes the panel the button sits in after a choice.
 pub type Done = Rc<dyn Fn(&mut Window, &mut App)>;
 
-/// The icon of the highest tone with the count in its colour, `height` points tall and `width`
-/// wide (`None`: as needed), nothing without items; a click lists the items as rows
-/// (`toolcrab_ui::attention::row`), redrawn while open so a dismissed one leaves; an action, or
-/// dismissing the last row, closes the list (`done` runs after an action).
+/// The icon of the highest tone with the count in its colour, `height` points tall and `width` wide
+/// (`None`: as needed), nothing without items; a click lists the items as rows
+/// ([`toolcrab_ui::attention::row`]), redrawn while open so a dismissed one leaves; an action, or
+/// dismissing the last row, closes the list (`done` runs after an action). Rows that do not fit in
+/// the window scroll.
+///
+/// Decision record: `docs/adr/0056-deferred-window-updates.md`.
 pub fn button(
     id: &'static str,
     attention: &Attention,
@@ -705,8 +712,8 @@ pub fn button(
         .tooltip(toolcrab_ui::tooltip::text(tooltip(count)));
     let list = Popover::new(SharedString::from(format!("{id}-list")))
         .anchor(Anchor::TopRight)
-        .trigger(trigger)
-        .content(move |_, _, cx| {
+        .trigger_on_first_click(trigger)
+        .content(move |_, window, cx| {
             let list = cx.entity();
             let attention = shown(cx);
             let last = attention.count() == 1;
@@ -714,7 +721,6 @@ pub fn button(
                 let (list, done, item_clicked) = (list.clone(), done.clone(), item.clone());
                 let on: toolcrab_ui::attention::OnChoice = Rc::new(move |choice, window, cx| {
                     let item = item_clicked.clone();
-                    // Deferred: the action may open or update windows, this one included.
                     cx.defer(move |cx| choose(item, choice, cx));
                     match choice {
                         Choice::Act => {
@@ -730,9 +736,16 @@ pub fn button(
                 toolcrab_ui::attention::row(id, index, item, on, cx)
             });
             v_flex()
-                .w(px(LIST_WIDTH))
+                .id("rows")
+                .debug_selector(move || format!("{id}-rows"))
+                .w(px(LIST_WIDTH + POPOVER_PADDING))
+                .mr(px(-POPOVER_PADDING))
+                .pr(px(POPOVER_PADDING))
+                .max_h(px(popover_room(window)))
                 .gap(px(tokens::ROW_GAP))
                 .children(rows)
+                .overflow_y_chained()
+                .scrollbar()
         });
     Some(list)
 }
@@ -758,9 +771,9 @@ pub fn quick_shape() -> QuickShape {
 struct QuickButton;
 
 impl Render for QuickButton {
+    /// Decision record: `docs/adr/0056-deferred-window-updates.md`.
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let attention = told(cx);
-        // Deferred: the click runs in the island's window, which `collapse` updates.
         let done: Done = Rc::new(|_, cx| cx.defer(crate::island::collapse));
         match button(
             "island-attention",
@@ -778,8 +791,10 @@ impl Render for QuickButton {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::settings_window::agents_page::tests::click;
     use toolcrab_clipboard::ui::contract::clipboard_items;
     use toolcrab_homebrew::ui::contract::homebrew_items;
+    use toolcrab_ui::scroll::POPOVER_MARGIN;
 
     #[test]
     fn a_config_copy_item_goes_only_once_the_copy_was_shown() {
@@ -990,6 +1005,117 @@ mod tests {
             action: None,
             dismissible: false,
             version: None,
+        }
+    }
+
+    /// A feature with these items.
+    struct Gives(Vec<Item>);
+
+    impl toolcrab_ui::feature::FeatureUi for Gives {
+        fn id(&self) -> &'static str {
+            HOMEBREW
+        }
+
+        fn attention(&self, _: &App) -> Vec<Item> {
+            self.0.clone()
+        }
+    }
+
+    struct Header;
+
+    impl Render for Header {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let done: Done = Rc::new(|_, _| {});
+            let list = button("header", &shown(cx), (ROW_HEIGHT, None), done, cx);
+            gpui::div().flex().items_start().justify_end().child(
+                gpui::div()
+                    .debug_selector(|| "header".into())
+                    .children(list),
+            )
+        }
+    }
+
+    #[gpui::test]
+    fn a_double_click_on_the_count_leaves_its_list_open(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            crate::settings::store_for_test(cx, toolcrab_core::Settings::default());
+            let items = vec![item(HOMEBREW, "one", Tone::Info)];
+            cx.set_global(UiRegistry(vec![Rc::new(Gives(items))]));
+        });
+        let (_, window) = cx.add_window_view(|_, _| Header);
+        window.run_until_parked();
+        let at = window.debug_bounds("header").unwrap().center();
+        for (row, open) in [(1, true), (2, false), (3, true)] {
+            for click_count in [1, 2] {
+                click(window, at, click_count);
+                assert_eq!(
+                    window.debug_bounds("header-row-0").is_some(),
+                    open,
+                    "row {row}, click {click_count}"
+                );
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn long_failures_scroll_inside_the_smallest_popover_and_a_short_one_needs_no_scroll(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            crate::settings::store_for_test(cx, toolcrab_core::Settings::default());
+        });
+        let long = t!(
+            "attention.clipboard.history_reset",
+            file = "/Users/me/Library/Application Support/toolcrab/history.broken"
+        );
+        let height = tokens::MIN_PANEL_HEIGHT;
+        for (text, count, scrolls) in [("Disk full", 1, false), (&long, 3, true)] {
+            let items: Vec<Item> = ["1", "2", "3"][..count]
+                .iter()
+                .map(|id| Item {
+                    id,
+                    ..item(HOMEBREW, text, Tone::Error)
+                })
+                .collect();
+            cx.update(|cx| cx.set_global(UiRegistry(vec![Rc::new(Gives(items.clone()))])));
+            let (_, window) = cx.add_window_view(|_, _| Header);
+            window.simulate_resize(gpui::size(px(tokens::PANEL_WIDTH), px(height)));
+            window.run_until_parked();
+            let at = window.debug_bounds("header").unwrap().center();
+            click(window, at, 1);
+
+            let rows = ["header-row-0", "header-row-1", "header-row-2"];
+            let last = rows[items.len() - 1];
+            let measured = window.update(|_, cx| {
+                let heights = items
+                    .iter()
+                    .map(|item| toolcrab_ui::attention::row_height(item, LIST_WIDTH, cx));
+                heights.sum::<f32>() + (items.len() - 1) as f32 * tokens::ROW_GAP
+            });
+            let area = window.debug_bounds("header-rows").unwrap();
+            let first = window.debug_bounds(rows[0]).unwrap();
+            let end = window.debug_bounds(last).unwrap();
+            assert_eq!(f32::from(first.size.width), LIST_WIDTH);
+            assert_eq!(f32::from(end.bottom() - first.top()), measured);
+            let around = POPOVER_MARGIN + POPOVER_PADDING;
+            assert!(area.top() >= px(around), "{area:?}");
+            let lowest = px(height - around);
+            assert!(area.bottom() <= lowest, "{area:?}");
+            assert_eq!(end.bottom() > area.bottom(), scrolls, "{end:?} {area:?}");
+            if !scrolls {
+                assert_eq!(f32::from(area.size.height), measured);
+            }
+
+            window.simulate_event(gpui::ScrollEvent {
+                position: area.center(),
+                delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.0), px(-5_000.0))),
+                ..Default::default()
+            });
+            window.run_until_parked();
+            let end = window.debug_bounds(last).unwrap();
+            assert_eq!(end.bottom(), area.bottom(), "the end can be reached");
         }
     }
 
@@ -1357,7 +1483,6 @@ mod tests {
         assert_eq!(items[0].text, "Taxes 2026.pdf could not be opened");
         let mut attention = Attention::default();
         attention.set(items[0].source, items);
-        // An agent in a shell is `Cli`.
         for caller in [Caller::Mcp, Caller::Cli] {
             let listed = listing_for(&attention, caller);
             assert_eq!(listed["items"][0]["text"], "A file could not be opened");

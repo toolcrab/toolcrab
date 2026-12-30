@@ -1,6 +1,8 @@
-//! Which of the chosen folders to walk, in which order, and what to tell the user about the
-//! others. No folder is listed here, so macOS shows no privacy dialog. The one listing outside of a
-//! walk is `Disk::is_refused`, for folders about which macOS has the user's answer already.
+//! Which of the chosen folders to walk, in which order, and what to tell the user about the others.
+//! No folder is listed here, so macOS shows no privacy dialog. The only listings outside of a walk
+//! are [`Disk::is_refused`](super::service::Disk::is_refused) and
+//! [`Disk::is_closed`](super::service::Disk::is_closed), for folders about which macOS has the
+//! user's answer already.
 
 use std::fs::Metadata;
 use std::io;
@@ -29,7 +31,7 @@ pub enum FolderState {
     NotDownloaded,
     /// The same folder as this one, chosen earlier.
     SameAs(PathBuf),
-    /// Read together with this chosen folder, which holds it.
+    /// Read together with this chosen folder, the outermost one that reaches it.
     Inside(PathBuf),
 }
 
@@ -135,19 +137,18 @@ pub enum Look {
 }
 
 /// Looks at the chosen folder without listing it. Blocks for as long as the disk does not answer,
-/// for ever on a dead share: call it for each folder on a thread of its own, never on the UI
-/// thread and never waiting without a limit. On that thread call
-/// `toolcrab_platform::forbid_downloads_on_this_thread` first.
+/// for ever on a dead share: call it for each folder on a thread of its own, never on the UI thread
+/// and never waiting without a limit. On that thread call
+/// [`toolcrab_platform::forbid_downloads_on_this_thread`] first.
 pub fn look(chosen: &Path) -> Look {
     look_at(chosen).unwrap_or_else(|error| Look::Unusable(FolderState::of_error(&error)))
 }
 
+/// Decision record: `docs/adr/0039-launcher-disk-looks.md`.
 fn look_at(chosen: &Path) -> io::Result<Look> {
     if !chosen.is_absolute() {
         return Ok(Look::Unusable(FolderState::NotConnected));
     }
-    // From the top: looking at an item in a folder that is not downloaded would download that
-    // folder's listing.
     let mut to_chosen: Vec<_> = chosen.ancestors().collect();
     to_chosen.reverse();
     for folder in to_chosen {
@@ -160,7 +161,6 @@ fn look_at(chosen: &Path) -> io::Result<Look> {
     if !std::fs::metadata(chosen)?.is_dir() {
         return Ok(Look::Unusable(FolderState::NotAFolder));
     }
-    // Some Windows disks (RAM disks) cannot tell the real path.
     let real = std::fs::canonicalize(chosen).unwrap_or_else(|_| chosen.to_path_buf());
     let path = if std::fs::symlink_metadata(chosen)?.is_symlink() {
         without_verbatim(&real)
@@ -211,7 +211,8 @@ pub fn mounts_below(mounts: &[PathBuf], real: &Path, path: &Path) -> Vec<PathBuf
 /// The answer to all chosen folders together.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Plan {
-    /// One for each chosen folder, in the given order; `Waiting` for those in `roots`.
+    /// One for each chosen folder, in the given order; [`FolderState::Waiting`] for those in
+    /// `roots`.
     pub states: Vec<FolderState>,
     /// To walk one after another: local ones first, else in the given order.
     pub roots: Vec<Root>,
@@ -226,6 +227,8 @@ pub fn plan(chosen: &[(PathBuf, Look)], home: Option<&Path>) -> Plan {
 }
 
 /// [`plan`] for these mount points, which no walk enters from outside.
+///
+/// Decision record: `docs/adr/0039-launcher-disk-looks.md`.
 fn plan_around(mounts: &[PathBuf], chosen: &[(PathBuf, Look)], home: Option<&Path>) -> Plan {
     let refused: Vec<PathBuf> = chosen
         .iter()
@@ -237,7 +240,6 @@ fn plan_around(mounts: &[PathBuf], chosen: &[(PathBuf, Look)], home: Option<&Pat
         .collect();
     let home = home.and_then(|home| std::fs::canonicalize(home).ok());
     plan_with(Os::HERE, chosen, home.as_deref(), |rules, folder| {
-        // First, because a look at a mount that does not answer would block for ever.
         let is_refused = refused.iter().any(|mount| mount == folder);
         !is_refused
             && std::fs::symlink_metadata(folder).is_ok_and(|metadata| {
@@ -259,7 +261,6 @@ fn plan_with(
     enters: impl Fn(&SkipRules, &Path) -> bool,
 ) -> Plan {
     let mut states = Vec::new();
-    // The usable folders, each once: its place in `chosen`, its real path and the root.
     let mut usable: Vec<(usize, &Path, Root)> = Vec::new();
     for (index, (chosen, look)) in chosen.iter().enumerate() {
         states.push(match look {
@@ -287,7 +288,6 @@ fn plan_with(
         });
     }
 
-    // Outer folders first, so that an inner one is told the outermost that reaches it.
     let mut outer_first: Vec<_> = usable.iter().collect();
     outer_first.sort_by_key(|(_, real, _)| real.components().count());
     for (index, real, _) in &usable {
@@ -544,7 +544,6 @@ mod tests {
                 assert!(lost(os, *code), "{os:?} {code}");
             }
         }
-        // The kind of a code is that of the system the test runs on.
         #[cfg(target_os = "macos")]
         for (code, expected) in [(60, true), (70, true), (57, true), (5, false), (2, false)] {
             assert_eq!(lost(Os::Mac, code), expected, "{code}");
@@ -643,7 +642,6 @@ mod tests {
             states(&["remote/sub", "plain/sub"]),
             [WAITING, WAITING, outer.clone()]
         );
-        // A chosen mount point is read, with what is chosen in it.
         assert_eq!(
             states(&["remote", "remote/sub", "plain"]),
             [

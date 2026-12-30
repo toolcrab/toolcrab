@@ -1,6 +1,7 @@
-//! What the update shows to people: the About page's update panel and the attention items, as
-//! pure functions of the worker's `Status`, so every state is testable without a window.
+//! What the update shows to people: the About page's update panel and the attention items, as pure
+//! functions of the worker's [`Status`], so every state is testable without a window.
 
+use std::path::Path;
 use std::sync::Arc;
 
 use toolcrab_ui::attention::{self, Item, Target, Tone};
@@ -10,7 +11,7 @@ use toolcrab_update::machine::{Notice, State};
 use toolcrab_update::service::{Failure, Offer, Request, Status};
 use toolcrab_update::version::Version;
 
-use super::fits;
+use super::{Stranded, current_error, fits};
 
 /// The attention source of the update.
 pub const SOURCE: &str = "update";
@@ -86,6 +87,8 @@ pub struct Panel {
     /// Timed checks are on (the idle line says when the next look happens).
     pub checks: bool,
     pub detail: Option<Detail>,
+    /// The installed app that is out of its place now.
+    pub stranded: Option<Stranded>,
     /// "Check now" can be pressed.
     pub check_now: bool,
     /// Seconds since the last check; `None` before the first.
@@ -97,8 +100,9 @@ pub struct Panel {
     pub actions: Vec<Action>,
 }
 
-/// The panel for `status`; `checks`: the `[update] check` setting; `now` in Unix seconds.
-pub fn panel(status: &Status, checks: bool, now: u64) -> Panel {
+/// The panel for `status`; `checks`: the `[update] check` setting; `now` in Unix seconds;
+/// `stranded`: [`Panel::stranded`].
+pub fn panel(status: &Status, checks: bool, now: u64, stranded: Option<Stranded>) -> Panel {
     let offered = status.offer.is_some();
     let later = !status.snoozed;
     let candidates: Vec<Action> = match &status.state {
@@ -128,7 +132,7 @@ pub fn panel(status: &Status, checks: bool, now: u64) -> Panel {
         .collect();
     let detail = match &status.state {
         State::CheckFailed | State::DownloadFailed { .. } | State::InstallFailed { .. } => {
-            status.error.map(Detail::Failure)
+            current_error(status, stranded.as_ref()).map(Detail::Failure)
         }
         State::Available { .. } => status.page_only.map(Detail::Page),
         _ => None,
@@ -141,6 +145,7 @@ pub fn panel(status: &Status, checks: bool, now: u64) -> Panel {
         state: status.state.clone(),
         checks,
         detail,
+        stranded,
         check_now: fits(Request::CheckNow, status, true).is_ok(),
         checked_ago: status.last_check.map(|then| now.saturating_sub(then)),
         progress,
@@ -201,13 +206,28 @@ impl Panel {
     }
 
     pub fn detail_text(&self) -> Option<String> {
-        self.detail.map(|detail| match detail {
+        Some(match self.detail? {
             Detail::Failure(Failure::Server(status)) => {
                 t!(key!("settings.about.failure.server"), status = status)
             }
+            Detail::Failure(Failure::Stranded) => stranded_text(self.stranded.as_ref()?),
             Detail::Failure(failure) => t!(failure_key(failure)),
             Detail::Page(reason) => t!(page_key(reason)),
         })
+    }
+
+    /// Where the stranded app is and how to repair it, in every state; `None` when no app is
+    /// stranded or [`Panel::detail_text`] says it already.
+    pub fn stranded_text(&self) -> Option<String> {
+        let told = self.detail == Some(Detail::Failure(Failure::Stranded));
+        self.stranded.as_ref().filter(|_| !told).map(stranded_text)
+    }
+
+    /// The Applications folder of the stranded app, when it is not the app this copy runs from: a
+    /// move there repairs it ([`crate::move_app::repairs`]).
+    pub fn move_folder(&self) -> Option<&Path> {
+        let app = self.stranded.as_ref().filter(|app| !app.own)?;
+        app.hidden.parent()
     }
 
     /// "Last checked 5 min ago"; `None` before the first check.
@@ -238,7 +258,22 @@ impl Progress {
     }
 }
 
-/// The key of the sentence for `failure` (`Server` takes `%{status}`).
+fn stranded_text(app: &Stranded) -> String {
+    let name = app.hidden.file_name().unwrap_or_default();
+    let name = name.to_string_lossy();
+    if app.own {
+        return t!(failure_key(Failure::Stranded), name = name);
+    }
+    let folder = app.hidden.parent().unwrap_or(Path::new(""));
+    t!(
+        "settings.about.stranded_elsewhere",
+        folder = folder.display(),
+        name = name
+    )
+}
+
+/// The key of the sentence for `failure` ([`Failure::Server`] takes `%{status}`,
+/// [`Failure::Stranded`] takes `%{name}`).
 pub fn failure_key(failure: Failure) -> &'static str {
     match failure {
         Failure::Offline => key!("settings.about.failure.offline"),
@@ -253,6 +288,7 @@ pub fn failure_key(failure: Failure) -> &'static str {
         Failure::StartFailed => key!("settings.about.failure.start_failed"),
         Failure::Unverified => key!("settings.about.failure.unverified"),
         Failure::NotReplaced => key!("settings.about.failure.not_replaced"),
+        Failure::Stranded => key!("settings.about.failure.stranded"),
     }
 }
 
@@ -266,10 +302,10 @@ pub fn page_key(reason: PageReason) -> &'static str {
     }
 }
 
-/// Whether the update in `state` shows `AGENTS_WARNING`: a version is offered, downloading or
-/// downloaded, `ends_servers` (installing it closes every running Toolcrab, the agents'
-/// `toolcrab mcp` servers too, and starts only the app again) and `agents_connected`, which is
-/// `None` while not known: then it warns.
+/// Whether the update in `state` shows [`AGENTS_WARNING`]: a version is offered, downloading or
+/// downloaded, `ends_servers` (installing it closes every running Toolcrab, the agents' `toolcrab
+/// mcp` servers too, and starts only the app again) and `agents_connected`, which is `None` while
+/// not known: then it warns.
 pub fn warns_agents(state: &State, ends_servers: bool, agents_connected: Option<bool>) -> bool {
     ends_servers
         && agents_connected != Some(false)
@@ -282,11 +318,11 @@ pub fn warns_agents(state: &State, ends_servers: bool, agents_connected: Option<
         )
 }
 
-/// The update's attention items for `status` on a `managed` copy: a new version (not put off),
-/// a downloaded one waiting for the restart (not put off), and a failure whose notice is newer
-/// than `seen`, the last notice the user saw. A failed timed check gives no notice, so no item.
-/// With `warns_agents` (the update shows `AGENTS_WARNING`), the ready update's item opens the
-/// About page, which shows the warning, instead of restarting at once.
+/// The update's attention items for `status` on a `managed` copy: a new version (not put off), a
+/// downloaded one waiting for the restart (not put off), and a failure whose notice is newer than
+/// `seen`, the last notice the user saw. A failed timed check gives no notice, so no item. With
+/// `warns_agents` (the update shows [`AGENTS_WARNING`]), the ready update's item opens the About
+/// page, which shows the warning, instead of restarting at once.
 pub fn attention_items(
     status: Option<&Status>,
     managed: bool,
@@ -313,9 +349,9 @@ pub fn attention_items(
     }]
 }
 
-/// The button of the update's item in `status`: the panel's own first action (Update, Restart,
-/// Try again: a failed check or install checks again); none where the panel only opens the page
-/// or where a restart must first show `AGENTS_WARNING` there.
+/// The button of the update's item in `status`: the panel's own first action (Update, Restart, Try
+/// again: a failed check or install checks again); none where the panel only opens the page or
+/// where a restart must first show [`AGENTS_WARNING`] there.
 fn item_action(status: &Status, failed: bool, warns_agents: bool) -> Option<attention::Action> {
     let (action, command) = match &status.state {
         State::DownloadFailed { .. } if failed && status.offer.is_some() => {

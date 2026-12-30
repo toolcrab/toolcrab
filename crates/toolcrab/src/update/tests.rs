@@ -37,7 +37,6 @@ fn v2() -> Version {
     version("0.2.0")
 }
 
-/// One state of each kind.
 fn every_state() -> Vec<State> {
     vec![
         State::Idle,
@@ -68,7 +67,6 @@ const REQUESTS: [Request; 6] = [
     Request::Restart,
 ];
 
-/// The requests that fit `state`, by `fits`.
 fn fitting(state: State) -> Vec<Request> {
     let status = status(state);
     REQUESTS
@@ -173,7 +171,7 @@ fn an_unmanaged_copy_takes_no_request_at_all() {
     let error = asked(Request::CheckNow, Some(&status(State::Idle)), false).unwrap_err();
     assert_eq!(error.code, ErrorCode::Failed);
     assert_eq!(
-        status_json(&status(State::Idle), false)["managed"],
+        status_json(&status(State::Idle), false, None)["managed"],
         json!(false)
     );
 }
@@ -220,7 +218,7 @@ fn the_status_answer_has_stable_fields_and_no_text_for_people() {
     downloading.snoozed = true;
     downloading.last_check = Some(1_700_000_000);
     downloading.error = Some(Failure::Server(503));
-    let shown = status_json(&downloading, true);
+    let shown = status_json(&downloading, true, None);
     assert_eq!(
         shown,
         json!({
@@ -234,13 +232,14 @@ fn the_status_answer_has_stable_fields_and_no_text_for_people() {
             "snoozed": true,
             "last_check": 1_700_000_000u64,
             "error": { "code": "server", "status": 503 },
+            "stranded": false,
             "progress": { "done": 512, "total": 2048 },
         })
     );
     let mut idle = status(State::Idle);
     idle.page_only = Some(PageReason::Manual);
     idle.error = Some(Failure::RateLimited { until: 42 });
-    let shown = status_json(&idle, false);
+    let shown = status_json(&idle, false, None);
     assert_eq!(shown["state"], json!("idle"));
     assert_eq!(shown["version"], Value::Null);
     assert_eq!(shown["offered"], Value::Null);
@@ -250,7 +249,7 @@ fn the_status_answer_has_stable_fields_and_no_text_for_people() {
         shown["error"],
         json!({ "code": "rate_limited", "until": 42 })
     );
-    let updated = status_json(&status(State::Updated { version: v2() }), true);
+    let updated = status_json(&status(State::Updated { version: v2() }), true, None);
     assert_eq!(
         (&updated["state"], &updated["version"]),
         (&json!("updated"), &json!("0.2.0"))
@@ -276,6 +275,7 @@ fn every_state_and_failure_has_its_own_word() {
         Failure::StartFailed,
         Failure::Unverified,
         Failure::NotReplaced,
+        Failure::Stranded,
     ];
     let codes: std::collections::BTreeSet<String> = failures
         .into_iter()
@@ -287,6 +287,144 @@ fn every_state_and_failure_has_its_own_word() {
             .iter()
             .all(|code| code.chars().all(|c| c.is_ascii_lowercase() || c == '_'))
     );
+}
+
+/// A home with `Downloads/Toolcrab.app` and the two Applications folders to look in.
+struct Folders {
+    temp: toolcrab_core::testing::TempDir,
+    applications: [PathBuf; 2],
+}
+
+impl Folders {
+    fn new(name: &str) -> Self {
+        let temp = toolcrab_core::testing::TempDir::new(name);
+        let applications = ["system", "user"].map(|dir| temp.path().join(dir));
+        std::fs::create_dir_all(temp.path().join("Downloads/Toolcrab.app")).unwrap();
+        Self { temp, applications }
+    }
+
+    fn found(&self, bundle: PathBuf, in_place: bool) -> Option<Stranded> {
+        let install = Install::MacApp(MacApp { bundle, in_place });
+        stranded_of(&install, &self.applications)
+    }
+
+    /// What a copy that runs from Downloads finds, replaceable there or not.
+    fn seen_in_downloads(&self) -> Option<Stranded> {
+        let copy = self.temp.path().join("Downloads/Toolcrab.app");
+        let found = self.found(copy.clone(), true);
+        assert_eq!(self.found(copy, false), found);
+        found
+    }
+}
+
+#[test]
+fn the_app_this_copy_was_started_from_is_found_stranded_beside_its_place() {
+    let folders = Folders::new("update-stranded-own");
+    let place = folders.temp.path().join("Apps/Toolcrab Beta.app");
+    let hidden = bundle::hidden(&place);
+    std::fs::create_dir_all(&place).unwrap();
+    assert_eq!(folders.found(place.clone(), true), None);
+    std::fs::rename(&place, &hidden).unwrap();
+    let own = Some(Stranded { hidden, own: true });
+    assert_eq!(folders.found(place.clone(), true), own);
+    assert_eq!(folders.found(place.clone(), false), None, "never swapped");
+    assert_eq!(
+        stranded_of(&Install::AppImage(place.clone()), &folders.applications),
+        None
+    );
+    std::fs::create_dir(&place).unwrap();
+    assert_eq!(folders.found(place, true), None, "an update filled it");
+}
+
+#[test]
+fn an_app_stranded_in_an_applications_folder_is_found_from_a_copy_elsewhere() {
+    for index in [0, 1] {
+        for name in [".toolcrab-old-Toolcrab", bundle::SHARED_HIDDEN_NAME] {
+            let folders = Folders::new(&format!("update-stranded-{index}{name}"));
+            assert_eq!(folders.seen_in_downloads(), None, "no Applications folder");
+            for folder in &folders.applications {
+                std::fs::create_dir_all(folder.join("Toolcrab.app")).unwrap();
+            }
+            assert_eq!(folders.seen_in_downloads(), None, "both at their place");
+            let place = folders.applications[index].join("Toolcrab.app");
+            let hidden = place.with_file_name(name);
+            std::fs::remove_dir(&place).unwrap();
+            std::fs::write(&hidden, "").unwrap();
+            assert_eq!(folders.seen_in_downloads(), None, "a file is no app");
+            std::fs::remove_file(&hidden).unwrap();
+            std::fs::create_dir(&hidden).unwrap();
+            let found = Some(Stranded { hidden, own: false });
+            assert_eq!(folders.seen_in_downloads(), found);
+            let other = folders.applications[1 - index].join("Toolcrab.app");
+            assert_eq!(folders.found(other, true), found, "from the other folder");
+            assert_eq!(
+                stranded_of(&Install::Unmanaged, &folders.applications),
+                None,
+                "a development copy"
+            );
+        }
+    }
+}
+
+#[gpui::test]
+fn update_status_tells_a_stranded_app_until_it_is_repaired(cx: &mut gpui::TestAppContext) {
+    let temp = toolcrab_core::testing::TempDir::new("update-status-stranded");
+    let bundle = temp.path().join("Toolcrab.app");
+    let old = bundle::hidden(&bundle);
+    let install = Install::MacApp(MacApp {
+        bundle: bundle.clone(),
+        in_place: true,
+    });
+    let shown = |state: State, error: Option<Failure>| {
+        cx.update(|cx| {
+            cx.set_global(Update {
+                worker: None,
+                status: Some(Status {
+                    error,
+                    ..status(state)
+                }),
+                managed: true,
+                restart_asked: false,
+                seen_notice: 0,
+            });
+            let command = Command::new(STATUS, json!({}));
+            let answer = run_with(&command, || stranded_of(&install, &[]), cx).unwrap();
+            (answer["stranded"].clone(), answer["error"].clone())
+        })
+    };
+    let failed = || State::InstallFailed { version: v2() };
+    let stranded = json!({ "code": "stranded" });
+
+    std::fs::create_dir(&bundle).unwrap();
+    assert_eq!(shown(State::Idle, None), (json!(false), Value::Null));
+
+    std::fs::rename(&bundle, &old).unwrap();
+    assert_eq!(
+        shown(failed(), Some(Failure::Stranded)),
+        (json!(true), stranded)
+    );
+    assert_eq!(
+        shown(State::UpToDate, None),
+        (json!(true), Value::Null),
+        "a later check cleared the error, not the fact"
+    );
+    assert_eq!(
+        shown(State::CheckFailed, Some(Failure::Offline)),
+        (json!(true), json!({ "code": "offline" })),
+        "a later error does not hide it"
+    );
+
+    std::fs::rename(&old, &bundle).unwrap();
+    assert_eq!(
+        shown(failed(), Some(Failure::Stranded)),
+        (json!(false), Value::Null),
+        "put back by hand before any check"
+    );
+    assert_eq!(
+        shown(failed(), Some(Failure::NotReplaced)),
+        (json!(false), json!({ "code": "not_replaced" }))
+    );
+    assert_eq!(shown(State::UpToDate, None), (json!(false), Value::Null));
 }
 
 #[test]
@@ -410,7 +548,6 @@ fn only_the_user_runs_the_commands_that_change_the_program() {
 
 #[test]
 fn a_development_build_is_unmanaged_and_an_update_test_build_is_not_taken_for_one() {
-    // The test binary is a debug build under target/, started by cargo.
     assert_eq!(install::kind(&facts(false)), Install::Unmanaged);
     let test_build = facts(true);
     assert!(!test_build.debug_build && !test_build.cargo_run);
@@ -419,6 +556,88 @@ fn a_development_build_is_unmanaged_and_an_update_test_build_is_not_taken_for_on
         Install::Unmanaged,
         "still under target/: only a packaged test build updates"
     );
+}
+
+/// A temp folder, without links in its path, with a fake app bundle in it, and the program in the
+/// bundle.
+#[cfg(target_os = "macos")]
+fn fake_app(name: &str) -> (toolcrab_core::testing::TempDir, PathBuf, PathBuf) {
+    let temp = toolcrab_core::testing::TempDir::new(name);
+    let dir = std::fs::canonicalize(temp.join("")).unwrap();
+    let program = dir.join("Toolcrab.app/Contents/MacOS/toolcrab");
+    std::fs::create_dir_all(program.parent().unwrap()).unwrap();
+    std::fs::write(&program, "x").unwrap();
+    (temp, dir, program)
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn an_app_started_through_a_link_is_the_app_that_the_link_leads_to() {
+    use std::os::unix::fs::symlink;
+
+    let (_temp, dir, program) = fake_app("update-linked-app");
+    let bundle = dir.join("Toolcrab.app");
+    let bin = dir.join("bin");
+    std::fs::create_dir(&bin).unwrap();
+    symlink(&program, bin.join("toolcrab")).unwrap();
+    symlink("toolcrab", bin.join("again")).unwrap();
+    symlink(&bundle, bin.join("Linked.app")).unwrap();
+    let good = BundleFacts {
+        translocated: false,
+        read_only_volume: false,
+        folder_writable: true,
+        signed_by_us: true,
+    };
+    for started in [
+        program.clone(),
+        bin.join("toolcrab"),
+        bin.join("again"),
+        bin.join("Linked.app/Contents/MacOS/toolcrab"),
+    ] {
+        let seen = facts_of(started.clone(), true, |exe| {
+            assert_eq!(exe, program, "the probe looks at the program itself");
+            Some(good)
+        });
+        let app = MacApp {
+            bundle: bundle.clone(),
+            in_place: true,
+        };
+        assert_eq!(install::kind(&seen), Install::MacApp(app), "{started:?}");
+        let probed = facts_of(started.clone(), true, bundle_facts).bundle;
+        let unsigned = BundleFacts {
+            signed_by_us: false,
+            ..good
+        };
+        assert_eq!(probed, Some(unsigned), "{started:?}");
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_path_that_leads_to_no_app_is_taken_as_it_is() {
+    use std::os::unix::fs::symlink;
+
+    let (_temp, dir, program) = fake_app("update-dead-link");
+    let kind_of = |started: &Path| {
+        let seen = facts_of(started.to_path_buf(), true, bundle_facts);
+        install::kind(&seen)
+    };
+    let (dead, one, two) = (dir.join("dead"), dir.join("one"), dir.join("two"));
+    symlink(dir.join("nowhere"), &dead).unwrap();
+    symlink(&two, &one).unwrap();
+    symlink(&one, &two).unwrap();
+    let (loose, linked) = (dir.join("loose"), dir.join("linked"));
+    std::fs::write(&loose, "x").unwrap();
+    symlink(&loose, &linked).unwrap();
+    for started in [&dead, &one, &loose, &linked, Path::new("")] {
+        assert_eq!(kind_of(started), Install::Unmanaged, "{started:?}");
+    }
+    std::fs::remove_file(&program).unwrap();
+    let app = MacApp {
+        bundle: dir.join("Toolcrab.app"),
+        in_place: false,
+    };
+    assert_eq!(kind_of(&program), Install::MacApp(app), "gone since");
 }
 
 #[test]
@@ -443,4 +662,89 @@ fn the_test_server_replaces_github_only_in_an_update_test_build() {
 #[test]
 fn the_running_version_is_the_package_version() {
     assert_eq!(running().to_string(), env!("CARGO_PKG_VERSION"));
+}
+
+/// The facts of a release build of `os` whose program is `exe`.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn released(os: Os, exe: &str) -> ProgramFacts {
+    ProgramFacts {
+        os,
+        debug_build: false,
+        cargo_run: false,
+        exe: exe.into(),
+        appimage: None,
+        uninstaller_beside_exe: false,
+        bundle: None,
+    }
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn installed_mac_app(bundle: Option<BundleFacts>) -> ProgramFacts {
+    let exe = "/Applications/Toolcrab.app/Contents/MacOS/toolcrab";
+    ProgramFacts {
+        bundle,
+        ..released(Os::MacOs, exe)
+    }
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn only_an_installed_copy_that_is_no_test_build_may_be_watched() {
+    let deb = released(Os::Linux, "/usr/bin/toolcrab");
+    let appimage = ProgramFacts {
+        appimage: Some("/home/me/T.AppImage".into()),
+        ..released(Os::Linux, "/tmp/.mount_T/usr/bin/toolcrab")
+    };
+    let mac = installed_mac_app(Some(BundleFacts {
+        folder_writable: true,
+        signed_by_us: true,
+        ..BundleFacts::default()
+    }));
+    for installed in [&deb, &appimage, &mac] {
+        assert!(watched(installed, false), "{installed:?}");
+        assert!(!watched(installed, true), "update-test: {installed:?}");
+        let debug = ProgramFacts {
+            debug_build: true,
+            ..installed.clone()
+        };
+        assert!(!watched(&debug, false), "{debug:?}");
+        let cargo_run = ProgramFacts {
+            cargo_run: true,
+            ..installed.clone()
+        };
+        assert!(!watched(&cargo_run, false), "{cargo_run:?}");
+    }
+    let in_target = ProgramFacts {
+        exe: "/src/target/release/Toolcrab.app/Contents/MacOS/toolcrab".into(),
+        ..mac
+    };
+    let windows = ProgramFacts {
+        uninstaller_beside_exe: true,
+        ..released(Os::Windows, "C:\\Toolcrab\\toolcrab.exe")
+    };
+    for other in [
+        in_target,
+        released(Os::Linux, "/src/target/release/toolcrab"),
+        released(Os::Linux, "/home/me/bin/toolcrab"),
+        released(Os::MacOs, "/usr/local/bin/toolcrab"),
+        windows,
+    ] {
+        assert!(!watched(&other, false), "{other:?}");
+    }
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn a_mac_app_may_be_watched_by_its_signature_and_not_by_its_folder() {
+    for (signed_by_us, folder_writable) in
+        [(true, true), (true, false), (false, true), (false, false)]
+    {
+        let app = installed_mac_app(Some(BundleFacts {
+            folder_writable,
+            signed_by_us,
+            ..BundleFacts::default()
+        }));
+        assert_eq!(watched(&app, false), signed_by_us, "{app:?}");
+    }
+    assert!(!watched(&installed_mac_app(None), false));
 }

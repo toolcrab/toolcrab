@@ -54,7 +54,7 @@ use crate::{ModifierKey, PointerEvent, PointerWatch, ScreenRect, ScreenWatch};
 static OVERLAY: AtomicIsize = AtomicIsize::new(0);
 /// A full-screen window covers the primary monitor; the pointer watch reports nothing then.
 static COVERED: AtomicBool = AtomicBool::new(false);
-/// The window and state `cover` last applied: a window not seen before is shown already.
+/// The window and state [`apply_cover`] last applied: a window not seen before is shown already.
 static APPLIED: Mutex<(isize, bool)> = Mutex::new((0, false));
 /// The window that was in the foreground when the overlay took the keyboard.
 static PREVIOUS: AtomicIsize = AtomicIsize::new(0);
@@ -120,6 +120,8 @@ unsafe extern "system" fn overlay_proc(
 
 /// Makes the window an overlay (once) and places it at `frame` (global points) above every
 /// window that is not topmost.
+///
+/// Decision record: `docs/adr/0014-overlay-windows.md`.
 pub(crate) fn set_overlay_frame(
     window: &dyn raw_window_handle::HasWindowHandle,
     frame: ScreenRect,
@@ -131,8 +133,6 @@ pub(crate) fn set_overlay_frame(
     if style == before {
         return Ok(());
     }
-    // Before the style changes, so that a failure leaves the window as it was and the next call
-    // tries again.
     if !subclass(window) {
         bail!("cannot keep the island window from being activated");
     }
@@ -141,8 +141,6 @@ pub(crate) fn set_overlay_frame(
     if let Err(error) =
         unsafe { SetLayeredWindowAttributes(window, Default::default(), 255, LWA_ALPHA) }
     {
-        // A layered window without its attributes is never drawn, and one that is not layered
-        // cannot let clicks through: the island goes for the rest of the run.
         set_exstyle(window, before);
         // SAFETY: an asynchronous request about a live window.
         let _ = unsafe { ShowWindowAsync(window, SW_HIDE) };
@@ -199,13 +197,13 @@ fn place_topmost(window: HWND, frame: ScreenRect) -> ::windows::core::Result<()>
     }
 }
 
-/// Installs `overlay_proc`; false when Windows refuses.
+/// Installs [`overlay_proc`]; false when Windows refuses.
 fn subclass(window: HWND) -> bool {
     // SAFETY: a live window of this thread; `overlay_proc` takes no data.
     unsafe { SetWindowSubclass(window, Some(overlay_proc), SUBCLASS_ID, 0) }.as_bool()
 }
 
-/// Removes the frame Windows draws and has the client area recalculated through `overlay_proc`.
+/// Removes the frame Windows draws and has the client area recalculated through [`overlay_proc`].
 fn drop_frame(window: HWND) {
     remove_dwm_frame(window);
     // SAFETY: a live window of this thread; only asks Windows to recalculate the client area.
@@ -388,7 +386,7 @@ fn give_foreground_below(window: HWND) {
     }
 }
 
-/// What `next_foreground` needs to know about `window`.
+/// What [`next_foreground`] needs to know about `window`.
 fn below(window: HWND) -> Below {
     let mut owner = 0u32;
     let mut cloaked = 0u32;
@@ -454,7 +452,8 @@ pub(crate) fn modifier_held(key: ModifierKey) -> bool {
     }
 }
 
-/// A thread that runs `tick` until it is dropped; `tick` returns how long to wait.
+/// A thread that runs the tick it was started with until it is dropped; the tick returns how long
+/// to wait.
 struct Poller {
     stop: Option<mpsc::Sender<()>>,
     thread: Option<JoinHandle<()>>,
@@ -634,7 +633,6 @@ fn start_pointer_poller(epoch: u64) -> Result<Poller> {
     })
 }
 
-/// What the shell reports, in `ShellState` terms.
 fn shell_state() -> ShellState {
     // SAFETY: a plain query.
     match unsafe { SHQueryUserNotificationState() } {
@@ -645,7 +643,6 @@ fn shell_state() -> ShellState {
     }
 }
 
-/// Whether the foreground window is on the primary monitor.
 fn foreground_on_primary() -> bool {
     // SAFETY: plain queries; a null window gives no monitor.
     let handle = unsafe { MonitorFromWindow(GetForegroundWindow(), MONITOR_DEFAULTTONULL) };
@@ -658,7 +655,7 @@ fn cover(covered: bool) {
     apply_cover();
 }
 
-/// Hides the overlay while `COVERED`, shows it again (without activating it) after; also for an
+/// Hides the overlay while [`COVERED`], shows it again (without activating it) after; also for an
 /// overlay window the state was not applied to yet.
 fn apply_cover() {
     let mut applied = APPLIED.lock().unwrap_or_else(PoisonError::into_inner);

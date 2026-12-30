@@ -9,8 +9,8 @@ use anyhow::{Result, bail};
 
 use crate::{ForceNeeded, ListeningPort, Pid, listen_address};
 
-/// Windows has no numeric user id: the current user's processes get `OUR_UID`, which
-/// `current_uid` returns, and every other or unknown owner gets `OTHER_UID`.
+/// Windows has no numeric user id: the current user's processes get [`OUR_UID`], which
+/// [`crate::current_uid`] returns, and every other or unknown owner gets [`OTHER_UID`].
 pub const OUR_UID: u32 = 1;
 pub const OTHER_UID: u32 = u32::MAX;
 
@@ -51,7 +51,6 @@ pub fn filetime_ticks(low: u32, high: u32) -> u64 {
 /// A creation time in FILETIME ticks as microseconds since 1970 (negative before), rounded
 /// down.
 pub fn started_us(ticks: u64) -> i64 {
-    // |result| <= u64::MAX / 10, which fits an i64.
     (i128::from(ticks) - UNIX_EPOCH_TICKS).div_euclid(10) as i64
 }
 
@@ -136,7 +135,7 @@ pub struct TopWindow<W> {
 }
 
 /// The windows a polite stop of `pid` posts `WM_CLOSE` to: its visible, unowned top-level
-/// windows, in order. `ForceNeeded` when it has none (a console or background process).
+/// windows, in order. [`ForceNeeded`] when it has none (a console or background process).
 pub fn windows_to_close<W: Copy>(pid: Pid, windows: &[TopWindow<W>]) -> Result<Vec<W>> {
     let chosen: Vec<W> = windows
         .iter()
@@ -218,7 +217,6 @@ mod tests {
         assert_eq!(started_us(epoch - 10), -1);
         assert_eq!(started_us(epoch - 11), -2);
         assert_eq!(started_us(0), -11_644_473_600_000_000, "1601-01-01");
-        // 2024-01-01T00:00:00Z.
         assert_eq!(
             started_us(epoch + 1_704_067_200 * 10_000_000),
             1_704_067_200_000_000

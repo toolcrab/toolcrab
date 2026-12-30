@@ -1,7 +1,7 @@
-//! Free tags on dictations. A tag is `{ id, name, created_at }`; a dictation holds the ids of
-//! its tags in `Dictation::labels`. One tag is built in: `PROMPT`, which is always there and
-//! cannot be renamed or deleted. Pure: names are cleaned and compared here, the controller
-//! writes the files.
+//! Free tags on dictations. A tag is `{ id, name, created_at }`; a dictation holds the ids of its
+//! tags in [`Dictation::labels`]. One tag is built in: [`PROMPT`], which is always there and cannot
+//! be renamed or deleted. Pure: names are cleaned and compared here, the controller writes the
+//! files.
 
 use serde::{Deserialize, Serialize};
 
@@ -10,24 +10,24 @@ use super::dictation::Dictation;
 /// The longest name, in characters.
 pub const MAX_CHARS: usize = 40;
 
-/// The id of the built-in tag of dictations pasted into another app (throwaway prompts).
-/// User tag ids are `new_id`s, so they never take it.
+/// The id of the built-in tag of dictations pasted into another app (throwaway prompts). User tag
+/// ids are [`new_id`]s, so they never take it.
 pub const PROMPT: &str = "prompt";
 /// Its stored name; the UI shows a translated one.
 pub const PROMPT_NAME: &str = "Prompt";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Tag {
-    /// Never changes, not even on a rename (`new_id`).
+    /// Never changes, not even on a rename ([`new_id`]).
     pub id: String,
-    /// As `clean` gives it, unique ignoring case.
+    /// As [`clean`] gives it, unique ignoring case.
     pub name: String,
     /// Unix milliseconds.
     pub created_at: u64,
 }
 
 impl Tag {
-    /// The built-in tag (`PROMPT`): never renamed or deleted.
+    /// The built-in tag ([`PROMPT`]): never renamed or deleted.
     pub fn is_system(&self) -> bool {
         self.id == PROMPT
     }
@@ -45,7 +45,7 @@ pub struct TagUse {
 pub enum NameError {
     /// Nothing but whitespace.
     Empty,
-    /// Longer than `MAX_CHARS` characters.
+    /// Longer than [`MAX_CHARS`] characters.
     TooLong,
     /// Another tag has this name; its spelling.
     Taken(String),

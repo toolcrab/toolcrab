@@ -6,9 +6,9 @@
 //!
 //! Invariants:
 //! - Words go only into Spanish-evident text: Spanish has a join table, so the evidence rule of
-//!   `prepare` holds for it (Spanish must beat each of its rivals alone: English, German, French,
-//!   Italian and Portuguese). A sentence without a number needs no evidence, so its short forms
-//!   are said; a sentence with a number that is not evident goes as written whole.
+//!   [`mod@crate::prepare`] holds for it (Spanish must beat each of its rivals alone: English,
+//!   German, French, Italian and Portuguese). A sentence without a number needs no evidence, so its
+//!   short forms are said; a sentence with a number that is not evident goes as written whole.
 //! - A number whose words depend on the gender of the noun after it (a group ending in 1 but not
 //!   11, "un / una"; a hundreds digit 2–9 below the millions, "doscientos / doscientas") stays as
 //!   written before an ordinary word and alone. It is said where the token fixes the gender: a
@@ -20,11 +20,12 @@
 //!   libros"). "%" and the first end of a range of a masculine noun take the bare number
 //!   ("veintiuno por ciento", "uno a dos euros").
 //! - `None` from the CLDR rules leaves the token as written.
-//! - Nine digits grouped like thousands ("912 345 678"), or with a word that may be a noun after
-//!   them, are a phone only after "+34" or a cue word (`PHONE_CUES`) among the three words before;
-//!   with a unit, a currency or a scale word after them they are an amount; else as written.
-//! - `H:MM` is a time only with a cue (`TIME_BEFORE`, `TIME_AFTER`, "de … a …") or a two-digit
-//!   hour, never with a ratio or score word (`RATIOS`) among the three words before it ("venció
+//! - Nine digits in one run or grouped like thousands ("912 345 678"), or with a word that may be
+//!   a noun after them, are a phone only after "+34" or a cue word ([`PHONE_CUES`],
+//!   [`DOUBTFUL_PHONE_CUES`]), as [`Phone`] says; with a unit, a currency or a scale word after them
+//!   they are an amount; else as written.
+//! - `H:MM` is a time only with a cue ([`TIME_BEFORE`], [`TIME_AFTER`], "de … a …") or a two-digit
+//!   hour, never with a ratio or score word ([`RATIOS`]) among the three words before it ("venció
 //!   por 21:15" stays).
 //!
 //! Words chosen: decimals "tres coma cinco" (1–2 decimals with no leading zero as a number, more
@@ -36,12 +37,12 @@
 //! month-name date's other parts as they are (only the day and the year after "de" are said),
 //! "1.º" / "3.º" before a word that may be a noun ("primer premio" or "primero también" cannot be
 //! told apart; "1.er" says "primer"), round millions before a word that may be a noun (not one of
-//! `not_nouns`: "1.000.000 personas", "1.000.000 PERSONAS"; "1.000.000 euros" is "un millón de
-//! euros", "1.000.000 y más" "un millón y más"), a glued sign-first amount before a scale word
-//! written out, in any case ("$5 mil", "€21 millones", "$5 MILLONES"; "€21 mill." is "veintiún
+//! [`Romance::not_nouns`]: "1.000.000 personas", "1.000.000 PERSONAS"; "1.000.000 euros" is "un
+//! millón de euros", "1.000.000 y más" "un millón y más"), a glued sign-first amount before a scale
+//! word written out, in any case ("$5 mil", "€21 millones", "$5 MILLONES"; "€21 mill." is "veintiún
 //! millones de euros"), a sign after a letter ("US$5"), spaced minutes after the hour mark ("a
 //! las 18 h 30"), the hour noun after the mark ("a las 21 h horas").
-//! Known ceilings: ARCHITECTURE.md §8 and the test `known_ceilings`.
+//! Known ceilings: ARCHITECTURE.md §8 and this file's tests.
 
 use super::super::split::Joins;
 use super::Gender::{F, M, N};
@@ -314,6 +315,8 @@ static LATIN: Latin = Latin {
     ],
     scales: &SCALES,
     scales_written: &["mil"],
+    scale_links: &["de"],
+    homonyms: &[],
     token,
     number,
 };
@@ -337,23 +340,20 @@ fn gendered(n: u64) -> bool {
     romance::groups_gendered(n, 1..=1)
 }
 
-/// Words, lower case, one of which among the three words before nine digits grouped like
-/// thousands, or with a word that may be a noun after them, makes them a phone number.
+/// [`Phone::cues`] of nine digits.
 const PHONE_CUES: &[&str] = &[
     "tel",
     "teléfono",
     "telf",
-    "móvil",
     "fax",
-    "whatsapp",
-    "llama",
-    "llame",
-    "llamen",
     "llámanos",
     "llámenos",
     "llámame",
-    "llamar",
+    "llama gratis",
+    "llame gratis",
 ];
+/// [`Phone::doubtful_cues`]: "se llama Acme", "telefonía móvil", the company WhatsApp.
+const DOUBTFUL_PHONE_CUES: &[&str] = &["móvil", "whatsapp", "llama", "llame", "llamen", "llamar"];
 /// Words, lower case, right before a time ("a las 9:30", "desde las", "a la 1:30").
 const TIME_BEFORE: &[&str] = &["la", "las"];
 /// What may follow a time.
@@ -400,7 +400,6 @@ fn time(r: &Romance, hour: u64, minute: u64, hours: Option<&Noun>) -> Option<Str
 static ES: Romance = Romance {
     code: "es",
     gendered,
-    // CLDR's Spanish feminine set says "doscientas" only below a thousand ("doscientos mil").
     feminine_thousands: false,
     point: "coma",
     minus: "menos",
@@ -438,6 +437,9 @@ static ES: Romance = Romance {
         before_noun: &["er"],
         neutral: &[],
         glued: &[],
+        singular: &[],
+        degree_words: &[],
+        degree_ends: &[],
     },
     centuries: &["siglo", "siglos"],
     ordinal_centuries: false,
@@ -446,6 +448,8 @@ static ES: Romance = Romance {
         digits: 9,
         first: "6789",
         cues: PHONE_CUES,
+        doubtful_cues: DOUBTFUL_PHONE_CUES,
+        other_numbers: None,
         pairs: false,
         longest: 3,
     },
@@ -461,7 +465,10 @@ static ES: Romance = Romance {
     year_set: "spellout-numbering-year",
     elision: ("", ""),
     elided: &[],
-    #[allow(clippy::reversed_empty_ranges)]
+    #[expect(
+        clippy::reversed_empty_ranges,
+        reason = "an empty range on purpose: Spanish leaves no year as written"
+    )]
     written_years: 1..=0,
     first_day_ordinal: false,
 };
@@ -480,7 +487,7 @@ fn number(lang: &Lang, t: &[Token], i: usize, run: &Run) -> Option<Said> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{as_written, check};
+    use super::super::{as_written, check, sentence};
     use crate::prepare::Language;
 
     #[test]
@@ -625,7 +632,6 @@ mod tests {
         );
     }
 
-    /// The known ceilings, as they are said.
     #[test]
     fn known_ceilings() {
         check(
@@ -635,11 +641,6 @@ mod tests {
                 ("1 millón de €", "un millón de €"),
                 ("60 l/m²", "sesenta litros/m²"),
                 ("siglo IX-X", "siglo nueve-X"),
-                ("€1.000.000 de euros", "un millón de euros de euros"),
-                (
-                    "$5 mill. de dólares",
-                    "cinco millones de dólares de dólares",
-                ),
                 ("$ 5", "$ cinco"),
                 ("$ 5 millones", "$ cinco millones"),
                 ("EUR 21 millones", "EUR veintiún millones"),
@@ -649,6 +650,30 @@ mod tests {
                     "España se impuso a Francia por veintiuna dieciocho",
                 ),
                 ("terminó 21:19", "terminó veintiuna diecinueve"),
+            ],
+        );
+    }
+
+    #[test]
+    fn a_currency_named_again_is_said_once() {
+        check(
+            Language::Es,
+            &[
+                ("$5 mill. de dólares", "cinco millones de dólares"),
+                ("€2,5 mill. de euros.", "dos coma cinco millones de euros."),
+                ("€1.000.000 de euros", "un millón de euros"),
+                ("$5 mill. dólares", "cinco millones de dólares"),
+                ("€5 euros", "cinco euros"),
+                ("1.000.000 € de euros.", "un millón de euros."),
+                ("5 mill. $ de dólares", "cinco millones de dólares"),
+                ("5 € de dólares", "cinco euros de dólares"),
+                ("€5 mill. de dólares", "cinco millones de euros de dólares"),
+                ("$5 mill. de ayuda", "cinco millones de dólares de ayuda"),
+                ("$5 mill. de", "cinco millones de dólares de"),
+                (
+                    "$5 mill.\nde dólares",
+                    "cinco millones de dólares\nde dólares",
+                ),
             ],
         );
     }
@@ -1052,7 +1077,6 @@ mod tests {
                 ("Hace 5 ºC.", "Hace cinco grados."),
                 ("5 º C", "cinco grados"),
                 ("la 3ª planta", "la tercera planta"),
-                // Only "º" / "°" glued before "C", "F" or a unit is a degree sign.
                 ("Vive en la 2ª C", "Vive en la segunda C"),
                 ("La 2ª F", "La segunda F"),
                 ("Es el 1er C", "Es el primer C"),
@@ -1071,6 +1095,10 @@ mod tests {
                 "Gira 5º a la derecha.",
                 "25 º",
                 "Vive en el 5º piso.",
+                "Hace 5º grados.",
+                "5º Grados",
+                "5º centígrados",
+                "5º Centígrados",
                 "5º C",
                 "5ºC",
                 "5º km",
@@ -1154,6 +1182,10 @@ mod tests {
                     "Llame al nueve cero cero, uno cero cero, uno cero cero hoy mismo…",
                 ),
                 (
+                    "Llama gratis ya al 900 100 100.",
+                    "Llama gratis ya al nueve cero cero, uno cero cero, uno cero cero.",
+                ),
+                (
                     "llame al 600 000 000 hoy",
                     "llame al seis cero cero, cero cero cero, cero cero cero hoy",
                 ),
@@ -1173,7 +1205,6 @@ mod tests {
                 "al 912 345 678 esta tarde",
                 "812 300 450 habitantes",
                 "…el número gratuito 900 100 100 está disponible…",
-                "Llama gratis ya al 900 100 100.",
                 "912 345 678",
                 "600 100 100 personas",
                 "600 000 000 de euros",
@@ -1190,6 +1221,63 @@ mod tests {
                 "Tengo 2 3",
             ],
         );
+    }
+
+    /// A cue that always means a phone counts anywhere before it in the clause; one with another
+    /// meaning ("se llama", "telefonía móvil") only among the three words before the number.
+    #[test]
+    fn a_phone_far_from_its_cue() {
+        const DIGITS: &str = "seis uno dos, tres cuatro cinco, seis siete ocho";
+        for (before, after) in [
+            ("El teléfono de la casa de mi madre es el", "."),
+            ("Llámanos para reservar mesa al", " esta tarde."),
+            ("Llámame mejor después de comer al", ""),
+            ("Llama ya al", "."),
+            ("Llame gratis ahora mismo y sin esperas al", "."),
+        ] {
+            for phone in ["612 345 678", "612345678"] {
+                let text = format!("{before} {phone}{after}");
+                assert_eq!(
+                    sentence(&text, Language::Es),
+                    format!("{before} {DIGITS}{after}")
+                );
+            }
+        }
+        as_written(
+            Language::Es,
+            &[
+                "Llama la atención que la empresa factura este año 612 345 678.",
+                "La empresa se llama Acme y este año factura 612 345 678, un récord.",
+                "La empresa se llama Acme y este año factura 612345678, un récord.",
+                "Aunque la empresa se llame Acme, este año factura 612 345 678.",
+                "Aunque se llamen Acme y Beta, este año facturan 612 345 678.",
+                "Se va a llamar Acme y este año factura 612 345 678.",
+                "El negocio móvil de Acme facturó este año 612 345 678.",
+                "WhatsApp ingresó el año pasado 612 345 678, un récord.",
+                "El teléfono sonó; la empresa factura este año 612 345 678.",
+                "El teléfono de la empresa generó este año 612 345 000.",
+            ],
+        );
+    }
+
+    /// Nine digits in one run are a phone after "+34" or a cue.
+    #[test]
+    fn phones_in_one_run() {
+        check(
+            Language::Es,
+            &[
+                (
+                    "Llame al 912345678 hoy",
+                    "Llame al nueve uno dos, tres cuatro cinco, seis siete ocho hoy",
+                ),
+                (
+                    "+34 912345678",
+                    "más tres cuatro, nueve uno dos, tres cuatro cinco, seis siete ocho",
+                ),
+                ("600000000 de euros", "seiscientos millones de euros"),
+            ],
+        );
+        as_written(Language::Es, &["934567890", "+44 912345678"]);
     }
 
     #[test]

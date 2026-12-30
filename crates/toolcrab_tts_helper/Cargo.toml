@@ -8,9 +8,13 @@ publish.workspace = true
 # crate depends on this one and it depends on no Toolcrab crate.
 links = "toolcrab_omnivoice"
 
+[lints]
+workspace = true
+
 [[bin]]
 name = "toolcrab-tts"
 path = "src/main.rs"
+doc = false
 
 [dependencies]
 serde.workspace = true

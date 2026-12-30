@@ -1,6 +1,6 @@
 //! Homebrew: the installed packages, which are outdated, and upgrade one, upgrade
-//! all or update Homebrew, one task at a time. `service` holds the logic and must not import
-//! gpui; `ui` holds the section. Agents and the CLI may only read (`homebrew.outdated`,
+//! all or update Homebrew, one task at a time. [`service`] holds the logic and must not import
+//! gpui; [`ui`] holds the section. Agents and the CLI may only read (`homebrew.outdated`,
 //! `homebrew.refresh`).
 
 pub mod service;
@@ -19,7 +19,7 @@ use service::{Brew, Shared, State, Worker};
 pub const ID: &str = "homebrew";
 pub const OUTDATED: &str = "homebrew.outdated";
 pub const REFRESH: &str = "homebrew.refresh";
-/// The choices of the settings page for `check_every_hours`; 0 means never.
+/// The choices of the settings page for [`HomebrewSettings::check_every_hours`]; 0 means never.
 pub const CHECK_CHOICES: [u32; 4] = [0, 1, 6, 24];
 
 /// The `[homebrew]` section of the config.
@@ -41,7 +41,7 @@ impl Default for HomebrewSettings {
     }
 }
 
-/// The longest `check_every_hours` a command may set: a week.
+/// The longest [`HomebrewSettings::check_every_hours`] a command may set: a week.
 pub const MAX_CHECK_HOURS: i64 = 24 * 7;
 
 /// The `[homebrew]` settings for the settings registry.
@@ -241,9 +241,9 @@ fn failed_check_text(error: &service::CheckError, state: &State) -> String {
     )
 }
 
+/// Decision record: `docs/adr/0085-homebrew-processes.md`.
 fn refresh_value(shared: &Shared) -> Result<Value> {
     if shared.state().brew == Brew::Missing {
-        // A refresh looks for brew again (it may have been installed since).
         shared.refresh();
         return Ok(poll());
     }

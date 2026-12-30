@@ -6,18 +6,21 @@ use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
+use icu_normalizer::DecomposingNormalizerBorrowed;
+use icu_properties::CodePointMapData;
+use icu_properties::props::{GeneralCategory, GeneralCategoryGroup, Script};
 use serde::{Deserialize, Serialize};
 
-/// The longest `heard`, in characters after `clean`.
+/// The longest `heard`, in characters after [`clean`].
 pub const MAX_HEARD_CHARS: usize = 60;
 /// The longest `written`, in characters after trimming.
 pub const MAX_WRITTEN_CHARS: usize = 200;
-/// The most words on either side of a learned pair (`learn`).
+/// The most words on either side of a learned pair ([`learn`]).
 pub const MAX_LEARNED_WORDS: usize = 4;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Replacement {
-    /// As `clean` gives it, unique ignoring case.
+    /// As [`clean`] gives it, unique ignoring case.
     pub heard: String,
     /// Trimmed; empty removes the heard words.
     pub written: String,
@@ -28,9 +31,9 @@ pub struct Replacement {
 pub enum EntryError {
     /// `heard` is nothing but whitespace.
     Empty,
-    /// `heard` is longer than `MAX_HEARD_CHARS` characters.
+    /// `heard` is longer than [`MAX_HEARD_CHARS`] characters.
     HeardTooLong,
-    /// `written` is longer than `MAX_WRITTEN_CHARS` characters.
+    /// `written` is longer than [`MAX_WRITTEN_CHARS`] characters.
     WrittenTooLong,
     /// `written` is exactly `heard`.
     Same,
@@ -78,6 +81,8 @@ pub fn place(entries: &[Replacement], heard: &str) -> usize {
 
 /// Adds `heard → written` at the end, or gives the entry with that `heard` (ignoring case) the
 /// new pair in its place; the entry.
+///
+/// Decision record: `docs/adr/0082-dictation-user-lists.md`.
 pub fn add(
     entries: &mut Vec<Replacement>,
     heard: &str,
@@ -177,8 +182,7 @@ pub fn merged<'a>(
     all
 }
 
-/// A set of entries prepared for `apply`: each `heard` split into lowercase words once, and
-/// indexed by its first lowercase char.
+/// A set of entries prepared for [`apply`].
 #[derive(Debug, Clone, Default)]
 pub struct Matcher {
     /// The heard words of each entry, with its written text.
@@ -209,7 +213,7 @@ impl Matcher {
         matcher
     }
 
-    /// `replacements::apply` of the entries it was made from.
+    /// [`apply`] of the entries it was made from.
     pub fn apply(&self, text: &str) -> String {
         if self.patterns.is_empty() {
             return text.to_string();
@@ -371,9 +375,11 @@ fn is_edge_mark(c: char) -> bool {
 }
 
 /// The pair `(heard, written)` an edit of `before` into `after` teaches: the one run of
-/// whitespace-separated words that changed (case counts), 1 to `MAX_LEARNED_WORDS` words before
-/// and 0 to `MAX_LEARNED_WORDS` after, without the punctuation at its edges. `None` for no
+/// whitespace-separated words that changed (case counts), 1 to [`MAX_LEARNED_WORDS`] words before
+/// and 0 to [`MAX_LEARNED_WORDS`] after, without the punctuation at its edges. `None` for no
 /// change, an insertion, longer runs or changes in more than one place.
+///
+/// Decision record: `docs/adr/0082-dictation-user-lists.md`.
 pub fn learn(before: &str, after: &str) -> Option<(String, String)> {
     let old: Vec<&str> = before.split_whitespace().collect();
     let new: Vec<&str> = after.split_whitespace().collect();
@@ -389,7 +395,6 @@ pub fn learn(before: &str, after: &str) -> Option<(String, String)> {
     if old.is_empty() || old.len() > MAX_LEARNED_WORDS || new.len() > MAX_LEARNED_WORDS {
         return None;
     }
-    // A word kept inside the run splits it into separate changes.
     if old.iter().any(|word| new.contains(word)) {
         return None;
     }
@@ -398,19 +403,19 @@ pub fn learn(before: &str, after: &str) -> Option<(String, String)> {
     (!heard.is_empty() && heard != written).then_some((heard, written))
 }
 
-/// The least share of the words of the shorter of the texts before and after an action that
-/// the two have aligned (ignoring case) for `learned_names` to learn from it, as a fraction
+/// The least share of the words of the shorter of the texts before and after an action that the two
+/// have aligned (ignoring case) for [`learned_names`] to learn from it, as a fraction
 /// `numerator / denominator`.
 pub const MIN_KEPT_SHARE: (usize, usize) = (3, 5);
-/// The most pairs one result teaches (`learned_names`).
+/// The most pairs one result teaches ([`learned_names`]).
 pub const MAX_LEARNED_NAMES: usize = 3;
 /// The largest edit distance between the folded heard and written words of a learned name,
 /// over the longer of them.
 pub const MAX_NAME_DISTANCE: f64 = 0.5;
 /// The fewest letters of the heard words of a learned name.
 pub const MIN_NAME_LETTERS: usize = 3;
-/// The largest word alignment `learned_names` makes, in old × new words between the common
-/// ends; a larger change teaches nothing.
+/// The largest word alignment [`learned_names`] makes, in old × new words between the common ends;
+/// a larger change teaches nothing.
 pub const MAX_ALIGN_CELLS: usize = 4_000_000;
 
 /// A whitespace-separated word: as written, without its edge marks, that in lowercase, and
@@ -451,8 +456,8 @@ fn tokens(text: &str) -> Vec<Token<'_>> {
 /// A changed run: the old tokens and the new ones that took their place.
 type Run = (Range<usize>, Range<usize>);
 
-/// The pairs of tokens of `old` and `new` that a longest common subsequence of their keys,
-/// ignoring case, aligns, in text order. `None` past `MAX_ALIGN_CELLS`.
+/// The pairs of tokens of `old` and `new` that a longest common subsequence of their keys, ignoring
+/// case, aligns, in text order. `None` past [`MAX_ALIGN_CELLS`].
 fn aligned(old: &[Token], new: &[Token]) -> Option<Vec<(usize, usize)>> {
     let prefix = old
         .iter()
@@ -508,10 +513,10 @@ fn mark_before(tokens: &[Token], at: usize) -> bool {
         && (tokens[at - 1].raw.ends_with(is_edge_mark) || tokens[at].raw.starts_with(is_edge_mark))
 }
 
-/// The changed runs of `old` into `new`, in text order, given their `aligned` pairs: the words
-/// between the kept ones. An aligned word is kept unless its case changed other than by the
-/// capital of a sentence start; such a changed word joins the words next to it only with no
-/// punctuation mark between them on either side, and never words that were only removed.
+/// The changed runs of `old` into `new`, in text order, given their [`aligned`] pairs: the words
+/// between the kept ones. An aligned word is kept unless its case changed other than by the capital
+/// of a sentence start; such a changed word joins the words next to it only with no punctuation
+/// mark between them on either side, and never words that were only removed.
 fn changed_runs(old: &[Token], new: &[Token], pairs: &[(usize, usize)]) -> Vec<Run> {
     let mut runs = Vec::new();
     let mut start = (0, 0);
@@ -593,7 +598,8 @@ fn capitalised(old: &str, new: &str) -> bool {
     })
 }
 
-/// A rough Latin spelling of a Russian or Ukrainian letter (lowercase).
+/// A rough Latin spelling of a letter of the Russian, Ukrainian or Belarusian alphabet, lowercase
+/// and without its accent (`и` for `й`).
 fn latin_of_cyrillic(c: char) -> Option<&'static str> {
     Some(match c {
         'а' => "a",
@@ -601,10 +607,10 @@ fn latin_of_cyrillic(c: char) -> Option<&'static str> {
         'в' => "v",
         'г' | 'ґ' => "g",
         'д' => "d",
-        'е' | 'ё' | 'э' | 'є' => "e",
+        'е' | 'э' | 'є' => "e",
         'ж' => "zh",
         'з' => "z",
-        'и' | 'і' | 'ї' | 'й' | 'ы' => "i",
+        'и' | 'і' | 'ы' => "i",
         'к' => "k",
         'л' => "l",
         'м' => "m",
@@ -621,24 +627,52 @@ fn latin_of_cyrillic(c: char) -> Option<&'static str> {
         'ч' => "ch",
         'ш' => "sh",
         'щ' => "sch",
-        'ъ' | 'ь' | 'ʼ' => "",
+        'ъ' | 'ь' => "",
         'ю' => "yu",
         'я' => "ya",
         _ => return None,
     })
 }
 
-/// `text`'s letters in rough Latin, lowercase, `c` and `q` as `k`, without anything else;
-/// `None` when it has a letter of neither the Latin nor the Cyrillic script.
+/// The ASCII spelling of a lowercase Latin letter that is no ASCII letter with an accent.
+fn ascii_of_latin(c: char) -> Option<&'static str> {
+    Some(match c {
+        'ß' => "ss",
+        'æ' => "ae",
+        'œ' => "oe",
+        'þ' => "th",
+        'ł' => "l",
+        'ø' => "o",
+        'đ' | 'ð' => "d",
+        'ħ' => "h",
+        'ı' => "i",
+        _ => return None,
+    })
+}
+
+/// `text`'s letters in rough Latin, lowercase and without accents, `c` and `q` as `k`, without
+/// anything else. A Latin or Cyrillic letter that neither [`ascii_of_latin`] nor
+/// [`latin_of_cyrillic`] knows stays itself. `None` when it has a letter of another script.
+///
+/// Decision record: `docs/adr/0122-learned-names-rough-latin.md`.
 fn latin_fold(text: &str) -> Option<String> {
+    let category = CodePointMapData::<GeneralCategory>::new();
+    let script = CodePointMapData::<Script>::new();
+    let lower = text.to_lowercase();
+    let plain = DecomposingNormalizerBorrowed::new_nfd().normalize(&lower);
     let mut out = String::new();
-    for c in text.chars().flat_map(char::to_lowercase) {
-        if c.is_ascii_alphabetic() || (c.is_alphabetic() && matches!(c, 'à'..='ÿ')) {
-            out.push(c);
-        } else if let Some(latin) = latin_of_cyrillic(c) {
+    for c in plain.chars() {
+        if !c.is_alphabetic() || GeneralCategoryGroup::Mark.contains(category.get(c)) {
+            continue;
+        }
+        if let Some(latin) = ascii_of_latin(c).or_else(|| latin_of_cyrillic(c)) {
             out.push_str(latin);
-        } else if c.is_alphabetic() {
-            return None;
+            continue;
+        }
+        match script.get(c) {
+            Script::Latin | Script::Cyrillic => out.push(c),
+            Script::Common | Script::Inherited => {}
+            _ => return None,
         }
     }
     Some(out.replace(['c', 'q'], "k"))
@@ -677,14 +711,15 @@ fn inner_capital(text: &str) -> bool {
 }
 
 /// The names a text action corrected when it turned `before` into `after`: each changed run of
-/// words (`changed_runs`; a case change counts, edge marks do not) of 1 to `MAX_LEARNED_WORDS`
-/// words on both sides whose written side has a capital the sentence start does not explain,
-/// whose heard side has at least `MIN_NAME_LETTERS` letters, and whose two sides, both in Latin
-/// or Cyrillic letters, are at most `MAX_NAME_DISTANCE` apart in rough Latin (`latin_fold`). A
-/// run that only changed case teaches only with at least two words or a capital inside a word
-/// (`inner_capital`): one capitalised word may be an ordinary one. Nothing unless the two texts
-/// align `MIN_KEPT_SHARE` of the words of the shorter. Each pair passes `entry`, once per folded
-/// heard (the first), at most `MAX_LEARNED_NAMES`, in text order.
+/// words (a case change counts, edge marks do not) of 1 to [`MAX_LEARNED_WORDS`] words on both
+/// sides whose written side has a capital the sentence start does not explain, whose heard side has
+/// at least [`MIN_NAME_LETTERS`] letters, and whose two sides are at most [`MAX_NAME_DISTANCE`] apart
+/// in rough Latin; a pair with a letter of a script other than Latin and Cyrillic is taught at any
+/// distance. A run that only changed case
+/// teaches only with at least two words or a capital inside a word: one capitalised word may be an
+/// ordinary one. Nothing unless the two texts align [`MIN_KEPT_SHARE`] of the words of the shorter.
+/// Each pair passes [`entry`], once per folded heard (the first), at most [`MAX_LEARNED_NAMES`], in
+/// text order.
 pub fn learned_names(before: &str, after: &str) -> Vec<(String, String)> {
     let (old, new) = (tokens(before), tokens(after));
     let Some(pairs) = aligned(&old, &new) else {
@@ -1271,6 +1306,68 @@ mod tests {
             names(&[("клод", "Claude")]),
             "removed fillers do not count against a short text"
         );
+    }
+
+    #[test]
+    fn every_latin_and_cyrillic_letter_is_folded_or_kept() {
+        for (text, folded) in [
+            ("", ""),
+            ("42 · —", ""),
+            ("Quick Cafe", "kuikkkafe"),
+            ("Łódź", "lodz"),
+            ("Erdős", "erdos"),
+            ("Straße STRAẞE", "strassestrasse"),
+            ("İzmir Işık", "izmirisik"),
+            ("Ærø Œuvre Þór Đà Garður Ħal", "aerooeuvrethordagardurhal"),
+            ("Быкаў", "bikau"),
+            ("Ёжик їй ґ", "ezhikiig"),
+            ("e\u{301} и\u{306}", "ei"),
+            ("сімʼя сім'я", "simyasimya"),
+            ("ŋə қә", "ŋəқә"),
+        ] {
+            assert_eq!(latin_fold(text).as_deref(), Some(folded), "{text:?}");
+        }
+        for text in ["Ωmega", "東京", "クロード", "clod 클로드", "שלום"] {
+            assert_eq!(latin_fold(text), None, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn a_name_with_letters_past_the_common_ones_is_taught_only_when_it_sounds_alike() {
+        for (heard, written) in [
+            ("лодзь", "Łódź"),
+            ("эрдош", "Erdős"),
+            ("штрассе", "Straße"),
+            ("быкаў", "Bykaŭ"),
+            ("лодзь", "Łóna"),
+            ("қазақстан", "Qazaqstan"),
+        ] {
+            assert_eq!(
+                learned_names(
+                    &format!("вчера мы говорили про {heard} весь вечер дома"),
+                    &format!("вчера мы говорили про {written} весь вечер дома")
+                ),
+                names(&[(heard, written)]),
+                "{heard}"
+            );
+        }
+        for (heard, written) in [
+            ("лодзь", "Łuna"),
+            ("город", "Łódź"),
+            ("учёный", "Erdős"),
+            ("дорога", "Straße"),
+            ("быкаў", "Minsk"),
+            ("қала", "Berlin"),
+        ] {
+            assert_eq!(
+                learned_names(
+                    &format!("вчера мы говорили про {heard} весь вечер дома"),
+                    &format!("вчера мы говорили про {written} весь вечер дома")
+                ),
+                [],
+                "{heard} is not {written}"
+            );
+        }
     }
 
     #[test]

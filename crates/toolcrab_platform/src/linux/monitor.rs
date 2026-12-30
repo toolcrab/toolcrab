@@ -150,7 +150,6 @@ processes 32543
 
     #[test]
     fn the_cpu_line_of_each_kernel_shape_gives_its_ticks() {
-        // user..steal = 4705+356+584+3699176+23060+0+277+12; guest columns are left out.
         let total = 4705 + 356 + 584 + 3_699_176 + 23_060 + 277 + 12;
         assert_eq!(
             cpu_ticks(STAT_6).unwrap(),
@@ -187,7 +186,6 @@ processes 32543
             cpu_ticks("cpu0 1 2 3 4\ncpu1 1 2 3 4\n").is_err(),
             "cores only"
         );
-        // A hot-plugged core changes only the per-core lines.
         let more_cores = format!("{STAT_6}cpu2 1 1 1 1 1 0 0 0 0 0\n");
         assert_eq!(cpu_ticks(&more_cores).unwrap(), cpu_ticks(STAT_6).unwrap());
     }

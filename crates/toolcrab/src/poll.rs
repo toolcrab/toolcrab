@@ -24,7 +24,7 @@ fn next(result: &Value) -> Option<Command> {
 }
 
 /// Follows `first` until a final answer, running each poll with `run` and waiting with `wait`.
-/// After `POLL_LIMIT` it gives up with `on_timeout`.
+/// After [`POLL_LIMIT`] it gives up with `on_timeout`.
 pub fn follow<E>(
     first: Value,
     run: &mut dyn FnMut(Command) -> Result<Value, E>,

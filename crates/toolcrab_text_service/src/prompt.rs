@@ -7,7 +7,7 @@ use icu_properties::props::{GeneralCategory, GeneralCategoryGroup, Script};
 pub use toolcrab_engine_kit::RewriteError;
 
 /// The rewrite error of an engine error; an answer cut at its bound keeps its text
-/// (`RewriteError::Cut`) unless it is blank.
+/// ([`RewriteError::Cut`]) unless it is blank.
 pub fn rewrite_error(error: toolcrab_llm::Error) -> RewriteError {
     use toolcrab_llm::Error as E;
     match error {
@@ -16,25 +16,24 @@ pub fn rewrite_error(error: toolcrab_llm::Error) -> RewriteError {
         E::Cancelled => RewriteError::Cancelled,
         E::NoRoom(refused) => RewriteError::NoRoom(refused),
         E::Unfinished { partial } if !partial.trim().is_empty() => RewriteError::Cut(partial),
-        error @ (E::Unfinished { .. } | E::OutOfMemory | E::Engine(_)) => {
-            RewriteError::Failed(error.to_string())
-        }
+        E::OutOfMemory => RewriteError::OutOfMemory,
+        error @ (E::Unfinished { .. } | E::Engine(_)) => RewriteError::Failed(error.to_string()),
     }
 }
 
-/// The placeholder in an instruction for the language of the text (`fill`).
+/// The placeholder in an instruction for the language of the text ([`fill`]).
 pub const LANG: &str = "{LANG}";
 /// The placeholder in an instruction for the language a translation is written in.
 pub const TARGET: &str = "{TARGET}";
-/// What `LANG` becomes when the language of the text is not known for sure (`language_name`).
+/// What [`LANG`] becomes when the language of the text is not known for sure
+/// ([`language_name`]).
 pub const UNKNOWN_LANGUAGE: &str = "the language of the text";
 
 const LATIN: &[Script] = &[Script::Latin];
 const CYRILLIC: &[Script] = &[Script::Cyrillic];
 const ARABIC: &[Script] = &[Script::Arabic];
 
-/// The English name of each language `toolcrab_speech::languages::LANGUAGES` offers and the
-/// scripts it is written in.
+/// The English name of each language dictation offers and the scripts it is written in.
 pub const ENGLISH_NAMES: &[(&str, &str, &[Script])] = &[
     ("es", "Spanish", LATIN),
     ("it", "Italian", LATIN),
@@ -94,7 +93,7 @@ pub fn english_name(code: &str) -> &str {
         .map_or(code, |(_, name, _)| name)
 }
 
-/// The English name of `lang` for an instruction on `text`; `UNKNOWN_LANGUAGE` without `lang`,
+/// The English name of `lang` for an instruction on `text`; [`UNKNOWN_LANGUAGE`] without `lang`,
 /// for a language not offered, or unless more than half of the letters of `text` are in a
 /// script of `lang`: a misheard tag would make the model translate.
 pub fn language_name<'a>(lang: Option<&'a str>, text: &str) -> &'a str {
@@ -131,7 +130,7 @@ pub fn source_language(tagged: Option<&str>, text: &str) -> Option<&'static str>
     mostly_in(text, scripts).then_some(known)
 }
 
-/// `code` when it is an offered language (a code of `ENGLISH_NAMES`), else `None`.
+/// `code` when it is an offered language (a code of [`ENGLISH_NAMES`]), else `None`.
 pub fn offered(code: &str) -> Option<&'static str> {
     ENGLISH_NAMES
         .iter()
@@ -191,9 +190,9 @@ pub fn target(
     }
 }
 
-/// `instruction` with every `LANG` replaced by the English name of `source` (`UNKNOWN_LANGUAGE`
-/// without one) and, with a `target` code, every `TARGET` by its English name. `source` is
-/// already checked against the text (`source_language`).
+/// `instruction`, trimmed, with every [`LANG`] replaced by the English name of `source`
+/// ([`UNKNOWN_LANGUAGE`] without one) and, with a `target` code, every [`TARGET`] by its English
+/// name. `source` is already checked against the text ([`source_language`]).
 pub fn fill(instruction: &str, source: Option<&str>, target: Option<&str>) -> String {
     let name = source.map_or(UNKNOWN_LANGUAGE, english_name);
     let filled = instruction.trim().replace(LANG, name);
@@ -203,9 +202,9 @@ pub fn fill(instruction: &str, source: Option<&str>, target: Option<&str>) -> St
     }
 }
 
-/// A text of more sentences than this is long (`is_long`).
+/// A text of more sentences than this is long ([`is_long`]).
 pub const LONG_SENTENCES: usize = 10;
-/// A text of more characters than this is long (`is_long`), whatever its sentences: one without
+/// A text of more characters than this is long ([`is_long`]), whatever its sentences: one without
 /// marks to count by is not taken for short.
 pub const LONG_CHARS: usize = 1500;
 
@@ -223,7 +222,7 @@ pub fn sentences(text: &str) -> usize {
     count
 }
 
-/// Whether `text` is long: more than `LONG_SENTENCES` sentences or `LONG_CHARS` characters.
+/// Whether `text` is long: more than [`LONG_SENTENCES`] sentences or [`LONG_CHARS`] characters.
 pub fn is_long(text: &str) -> bool {
     sentences(text) > LONG_SENTENCES || text.chars().count() > LONG_CHARS
 }

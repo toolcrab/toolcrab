@@ -2,17 +2,18 @@
 //! that fits, the rest in one "More" menu, the Translate split button (its target and a menu of
 //! the other languages), then Undo in a slot the fit always leaves free, so nothing moves when it
 //! appears. While an action runs in the row it is one Cancel button; without the language model
-//! it is empty; the line over it (`line`) offers to get the model or says why the last action gave
-//! no text. The window fills a `Row` from its own state; this module is pure, its `view` measures
-//! the labels in the window and paints what `left` gives and the content of the line, the window
-//! paints the line's box and what `field_shows` gives.
+//! it is empty; the line over it ([`line()`]) offers to get the model or says why the last action
+//! gave no text. The window fills a [`Row`] from its own state; this module is pure, its [`view`]
+//! measures the labels in the window and paints what [`left`] gives and the content of the line,
+//! the window paints the line's box and what [`field_shows`] gives.
 
 mod view;
 
 use toolcrab_core::notice::Label;
 use toolcrab_engine_kit::RewriteError;
 pub use view::{
-    GroupClick, Measured, OnGroupClick, Tip, action_group, label_width, line_content, more_width,
+    FAILED_LINE, GroupClick, Measured, OnGroupClick, Tip, action_group, label_width, line_content,
+    more_width,
 };
 
 use crate::i18n::{SPEECH_LANGUAGE_NAMES, text_in};
@@ -35,7 +36,7 @@ const ICON_GAP: f64 = 4.0;
 const SPLIT_CARET: f64 = ICON_BUTTON;
 /// The Translate button without a target: icon and caret in one small button, in points.
 pub const TRANSLATE_CHOOSE_WIDTH: f64 = BUTTON_PAD + SMALL_ICON + ICON_GAP + SMALL_ICON;
-/// The widest an action button grows; a longer name is cut short (`is_cut`).
+/// The widest an action button grows; a longer name is cut short ([`is_cut`]).
 pub const MAX_ACTION_WIDTH: f64 = 160.0;
 
 /// The ids of the built-in actions, as the text service names them.
@@ -59,7 +60,7 @@ pub const TRANSLATE_OTHER: &str = key!("dictation.panel.translate_other");
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Named {
     pub id: String,
-    /// The user's name; a built-in one is labelled by `id` instead (`label`).
+    /// The user's name; a built-in one is labelled by `id` instead ([`label`]).
     pub name: String,
     pub builtin: bool,
 }
@@ -86,11 +87,11 @@ fn builtin_label(id: &str) -> Label {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Row<'a> {
     /// The actions that are buttons or go into "More", the built-in ones first; never
-    /// `TRANSLATE`.
+    /// [`TRANSLATE`].
     pub actions: &'a [Named],
     /// The Translate button shows.
     pub translate: bool,
-    /// The language model is there; without it the group is `Left::Empty`.
+    /// The language model is there; without it the group is [`Left::Empty`].
     pub model: bool,
     /// The action at work in this row, also while it waits for the model.
     pub at_work: Option<AtWork<'a>>,
@@ -128,7 +129,8 @@ pub struct Translate {
     pub target: Option<String>,
     /// The menu's first group: the user's own languages other than `source`, in their order.
     pub own: Vec<String>,
-    /// The submenu (the second group when `flat`): every other offered language but `source`, in `SPEECH_LANGUAGE_NAMES` order.
+    /// The submenu (the second group when `flat`): every other offered language but `source`, in
+    /// [`SPEECH_LANGUAGE_NAMES`] order.
     pub other: Vec<String>,
     /// `other` follows `own` in the menu itself, after a separator, in place of the submenu.
     pub flat: bool,
@@ -183,7 +185,7 @@ pub fn translate_width(label: Option<f64>) -> f64 {
     }
 }
 
-/// The width of a small button with a label `text` wide, cut at `MAX_ACTION_WIDTH`.
+/// The width of a small button with a label `text` wide, cut at [`MAX_ACTION_WIDTH`].
 pub fn button_width(text: f64) -> f64 {
     (text + BUTTON_PAD).min(MAX_ACTION_WIDTH)
 }
@@ -216,7 +218,7 @@ pub fn beside_undo(width: f64) -> f64 {
     width - (ICON_BUTTON + GAP)
 }
 
-/// Buttons `widths` side by side with `GAP` between them.
+/// Buttons `widths` side by side with [`GAP`] between them.
 pub fn spread(widths: &[f64]) -> f64 {
     widths.iter().sum::<f64>() + GAP * widths.len().saturating_sub(1) as f64
 }
@@ -264,7 +266,7 @@ pub struct UndoButton {
     pub enabled: bool,
 }
 
-/// The left group of `row` with `fit` action buttons fitting (`fitting`); `ready`: the row's
+/// The left group of `row` with `fit` action buttons fitting ([`fitting`]); `ready`: the row's
 /// buttons take a click now as far as the window's text goes.
 pub fn left(row: &Row, ready: bool, fit: usize) -> Left {
     if let Some(at_work) = &row.at_work {
@@ -312,17 +314,22 @@ pub fn field_shows(row: &Row) -> FieldShows {
 pub const GET_MODEL: &str = key!("dictation.panel.get_model");
 pub const GET_MODEL_SETTINGS: &str = key!("dictation.panel.get_model_settings");
 
-/// The UI texts of a text action that gave no text or a cut one (`failure_text`);
+/// The UI texts of a text action that gave no text or a cut one ([`failure_text`]);
 /// `ACTION_NO_MODEL` is also the refusal of a run without the model.
 pub const ACTION_NO_MODEL: &str = key!("dictation.action.no_model");
 pub const ACTION_TOO_LONG: &str = key!("dictation.action.too_long");
 pub const ACTION_EMPTY_RESULT: &str = key!("dictation.action.empty_result");
 pub const ACTION_CUT: &str = key!("dictation.action.cut");
+pub const ACTION_OUT_OF_MEMORY: &str = key!("dictation.action.out_of_memory");
+pub const ACTION_UNKNOWN: &str = key!("dictation.action.unknown");
+pub const ACTION_DROPPED: &str = key!("dictation.action.dropped");
 pub const ACTION_FAILED: &str = key!("dictation.action.failed");
 pub const ACTION_NO_ROOM: &str = key!("dictation.action.no_room");
 
 /// The sentence for a text action that gave no text or a cut one, in `locale`; `None` for a
-/// cancel.
+/// cancel. The English reason of [`RewriteError::Failed`] is not in it.
+///
+/// Decision record: `docs/adr/0130-dictation-refusal-reaches-its-reader.md`.
 pub fn failure_text(locale: &str, error: &RewriteError) -> Option<String> {
     let text = |key, args: &[(&str, &dyn std::fmt::Display)]| text_in(locale, key, args);
     Some(match error {
@@ -335,16 +342,19 @@ pub fn failure_text(locale: &str, error: &RewriteError) -> Option<String> {
             ACTION_NO_ROOM,
             &[("needs", &refused.needs_mb()), ("busy", &refused.busy_mb())],
         ),
-        RewriteError::Failed(why) => text(ACTION_FAILED, &[("reason", why)]),
+        RewriteError::OutOfMemory => text(ACTION_OUT_OF_MEMORY, &[]),
+        RewriteError::UnknownAction(_) => text(ACTION_UNKNOWN, &[]),
+        RewriteError::Dropped => text(ACTION_DROPPED, &[]),
+        RewriteError::Failed(_) => text(ACTION_FAILED, &[]),
     })
 }
 
 /// The line over the row about the actions.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Line {
-    /// `GET_MODEL` with a button to the settings of the language model.
+    /// [`GET_MODEL`] with a button to the settings of the language model.
     GetModel,
-    /// The last action in the row gave no text (`failure_text`).
+    /// The last action in the row gave no text ([`failure_text`]).
     Failed(RewriteError),
 }
 
@@ -795,7 +805,7 @@ mod tests {
         assert_eq!(failure_text("en", &RewriteError::Cancelled), None);
         assert_eq!(
             failure_text("en", &RewriteError::Failed("boom".into())).as_deref(),
-            Some("The text action failed: boom")
+            Some("The text action failed. Try again; the log says why.")
         );
         let refused =
             |needs, busy| RewriteError::NoRoom(toolcrab_engine_kit::NoRoom { needs, busy });
@@ -841,20 +851,22 @@ mod tests {
             (RewriteError::Empty, ACTION_EMPTY_RESULT),
             (RewriteError::Cut("half".into()), ACTION_CUT),
             (room, ACTION_NO_ROOM),
+            (RewriteError::OutOfMemory, ACTION_OUT_OF_MEMORY),
+            (RewriteError::UnknownAction("a7f3a".into()), ACTION_UNKNOWN),
+            (RewriteError::Dropped, ACTION_DROPPED),
             (RewriteError::Failed("boom".into()), ACTION_FAILED),
         ] {
-            for locale in ["en", "de"] {
-                let text = failure_text(locale, &error).unwrap();
+            let english = failure_text("en", &error).unwrap();
+            for language in crate::i18n::LANGUAGES {
+                let code = language.code;
+                let text = failure_text(code, &error).unwrap();
+                assert!(!text.trim().is_empty() && text != key, "{code}: {text}");
                 assert!(
-                    !text.trim().is_empty() && text != key,
-                    "{locale} {error}: {text}"
+                    !text.contains("%{") && !text.contains("boom") && !text.contains("a7f3a"),
+                    "{code}: {text}"
                 );
+                assert!(code == "en" || text != english, "{code} {key} untranslated");
             }
-            assert_ne!(
-                failure_text("en", &error),
-                failure_text("de", &error),
-                "{error} translated"
-            );
         }
     }
 }

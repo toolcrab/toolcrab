@@ -1,6 +1,5 @@
 //! Who asked for what a window shows: the user, unless an agent's command did or the pointer only
-//! came to rest on it. A section that may act on an opening only for the user (the launcher chooses
-//! folders and goes on with a kept text) reads it here.
+//! came to rest on it. A section that may act on an opening only for the user reads it here.
 
 use std::collections::HashSet;
 
@@ -25,7 +24,7 @@ pub fn run_for_agent<R>(cx: &mut App, run: impl FnOnce(&mut App) -> R) -> R {
     result
 }
 
-/// Whether an agent's command runs now (`run_for_agent`).
+/// Whether an agent's command runs now ([`run_for_agent`]).
 pub fn agent_acts(cx: &App) -> bool {
     cx.try_global::<Openers>()
         .is_some_and(|openers| openers.agent_commands > 0)
@@ -33,6 +32,8 @@ pub fn agent_acts(cx: &App) -> bool {
 
 /// Notes who asks for what `window` shows from now on. To be called by a window with sections each
 /// time it opens, shows another section or is asked for again; the last call counts.
+///
+/// Decision record: `docs/adr/0070-sections-in-their-windows.md`.
 pub fn note_shown(window: &mut Window, cx: &mut App) {
     let id = window.window_handle().window_id();
     let by_agent = agent_acts(cx);
@@ -41,7 +42,6 @@ pub fn note_shown(window: &mut Window, cx: &mut App) {
     if by_agent {
         openers.by_agent.insert(id);
     } else if openers.by_agent.remove(&id) {
-        // The section on show may have waited for the user.
         window.refresh();
     }
 }

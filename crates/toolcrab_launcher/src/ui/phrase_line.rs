@@ -4,19 +4,24 @@
 
 use gpui::prelude::*;
 use gpui::{
-    ClickEvent, Context, Div, FontWeight, KeyDownEvent, MouseButton, MouseDownEvent, Role,
-    SharedString, Window, div, px,
+    Context, Div, FontWeight, KeyDownEvent, MouseButton, MouseDownEvent, Role, SharedString,
+    Stateful, Window, div, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::spinner::Spinner;
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{ActiveTheme, Icon, Sizable, h_flex};
+use toolcrab_ui::attention::Tone;
+use toolcrab_ui::clicks::OnFirstClick;
+use toolcrab_ui::failure_line::{failure_height, failure_line};
 use toolcrab_ui::phrase::{Line, Mic, SetupButton};
 use toolcrab_ui::{Lucide, labelled_icon_button, tokens};
 
 use super::logic::{self, PhraseSize, Pressed};
 use super::{CHIP_OUTLINE, CHIP_PADDING, LauncherSection, MIC_SIZE, is_press_key};
 
+/// The text of the line under the field.
+const PHRASE_LINE: &str = "launcher-phrase-line";
 /// The mark in the corner of the microphone that says something is to be downloaded.
 const MARK_SIZE: f32 = 13.0;
 
@@ -33,6 +38,8 @@ impl LauncherSection {
 
     /// Follows the speech model and measures the line at the section's width. Holds the tiles when
     /// it moves them without the user's doing.
+    ///
+    /// Decision record: `docs/adr/0049-launcher-render-follows-state.md`.
     pub(super) fn measure_phrase(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let this = cx.weak_entity();
         let redraw = move |cx: &mut gpui::App| {
@@ -47,11 +54,11 @@ impl LauncherSection {
             size_of(&line, label.as_deref(), self.width.get(), window, cx)
         });
         if size != self.phrase_size {
+            let is_moved = logic::phrase_height(size) != logic::phrase_height(self.phrase_size);
             self.phrase_size = size;
-            if !is_by_user && !self.tiles.is_empty() {
+            if is_moved && !is_by_user && !self.tiles.is_empty() {
                 self.guard.hold_every(cx.background_executor().now());
             }
-            // For the island, which read this section's height before.
             window.request_animation_frame();
         }
     }
@@ -64,9 +71,9 @@ impl LauncherSection {
         }
     }
 
-    /// Around a button drawn as `on`: notes the presses that begin on it, for `is_released_on`. One
-    /// just after the line's button took the place of another was meant for that one, and a repeat
-    /// of a held key begins none.
+    /// Around a button drawn as `on`: notes the presses that begin on it, for
+    /// [`Self::is_released_on`]. One just after the line's button took the place of another was
+    /// meant for that one, and a repeat of a held key begins none.
     fn noting_press(around: Div, on: Pressed, cx: &Context<Self>) -> Div {
         around
             .capture_any_mouse_down(cx.listener(move |this, event: &MouseDownEvent, _, cx| {
@@ -129,7 +136,7 @@ impl LauncherSection {
             // Not `loading`: such a button takes no click.
             .when(mic == Mic::SettingUp, |button| button.icon(Spinner::new()))
             .when(mic == Mic::Listening, |button| button.danger())
-            .on_click(cx.listener(move |this, _, window, cx| {
+            .on_first_click(cx.listener(move |this, _, window, cx| {
                 if this.is_released_on(Pressed::Mic(mic), cx) {
                     this.click_mic(window, cx);
                 }
@@ -155,65 +162,67 @@ impl LauncherSection {
         Some(button.relative().children(mark))
     }
 
-    /// The line under the field. The words about the speech model show whole; others are cut to
-    /// `PHRASE_LINES` lines, and the tooltip has all of them.
+    /// The line under the field. A failure and the words about the speech model show whole; others
+    /// are cut to [`logic::PHRASE_LINES`] lines, and the tooltip has all of them.
     pub(super) fn render_phrase_line(
         &self,
         window: &Window,
         cx: &Context<Self>,
     ) -> Option<impl IntoElement + use<>> {
         let line = self.phrase_line(cx)?;
-        let theme = cx.theme();
-        let color = match line.is_failure {
-            true => theme.danger,
-            false => theme.foreground,
-        };
-        let label = SharedString::from(line.label().to_string());
-        let text = SharedString::from(line.text);
-        let full = match line.detail {
-            Some(detail) => format!("{text}\n{detail}").into(),
-            None => text.clone(),
-        };
-        let PhraseSize { lines, .. } = self.phrase_size;
         let button = line
             .button
             .map(|button| self.setup_button(button, window, cx));
+        let text = match line.is_failure {
+            true => failure_line(PHRASE_LINE, Tone::Error, line.text, cx)
+                .flex_1()
+                .min_w_0(),
+            false => self.phrase_text(line, cx),
+        };
         Some(
             h_flex()
                 .flex_none()
                 .w_full()
                 .h(px(logic::phrase_height(self.phrase_size)))
                 .gap(px(tokens::GAP))
-                .child(
-                    div()
-                        .debug_selector(|| "launcher-phrase-line".into())
-                        .id("launcher-phrase-line")
-                        .role(Role::Status)
-                        .aria_label(label)
-                        .flex_1()
-                        .min_w_0()
-                        .h(px(lines as f32 * logic::PHRASE_LINE_HEIGHT))
-                        .line_height(px(logic::PHRASE_LINE_HEIGHT))
-                        .text_size(px(tokens::TEXT_BODY))
-                        .text_color(color)
-                        .overflow_hidden()
-                        .line_clamp(lines)
-                        .text_ellipsis()
-                        .child(text)
-                        .tooltip(move |window, cx| {
-                            Tooltip::new(toolcrab_ui::tooltip::text(&full)).build(window, cx)
-                        }),
-                )
+                .child(text)
                 .children(button),
         )
     }
 
+    /// The text of a `line` that is no failure.
+    fn phrase_text(&self, line: Line, cx: &Context<Self>) -> Stateful<Div> {
+        let label = SharedString::from(line.label().to_string());
+        let text = SharedString::from(line.text);
+        let full = text.clone();
+        let height = self.phrase_size.text;
+        let lines = (height / logic::PHRASE_LINE_HEIGHT).round() as usize;
+        div()
+            .debug_selector(|| PHRASE_LINE.into())
+            .id(PHRASE_LINE)
+            .role(Role::Status)
+            .aria_label(label)
+            .flex_1()
+            .min_w_0()
+            .h(px(height))
+            .line_height(px(logic::PHRASE_LINE_HEIGHT))
+            .text_size(px(tokens::TEXT_BODY))
+            .text_color(cx.theme().foreground)
+            .overflow_hidden()
+            .line_clamp(lines)
+            .text_ellipsis()
+            .child(text)
+            .tooltip(move |window, cx| {
+                Tooltip::new(toolcrab_ui::tooltip::text(&full)).build(window, cx)
+            })
+    }
+
     fn setup_button(&self, button: SetupButton, window: &Window, cx: &Context<Self>) -> Div {
         let width = label_width(&button.label(), window, cx);
-        let on_click = cx.listener(move |this, event: &ClickEvent, _, cx| {
+        let on_click = cx.listener(move |this, _, _, cx| {
             if this.is_released_on(Pressed::Setup(button), cx) {
                 this.phrase_asked = true;
-                button.click(event, cx);
+                button.click(cx);
             }
         });
         let drawn = Button::new("launcher-phrase-button")
@@ -225,7 +234,7 @@ impl LauncherSection {
             .px(px(CHIP_PADDING))
             .tab_stop(true)
             .track_focus(&self.phrase_focus)
-            .on_click(on_click);
+            .on_first_click(on_click);
         let drawn = match button {
             SetupButton::Download | SetupButton::Retry => drawn.primary(),
             SetupButton::Cancel => drawn.outline(),
@@ -244,11 +253,15 @@ pub(super) fn size_of(
     window: &Window,
     cx: &gpui::App,
 ) -> PhraseSize {
-    let button = label.map_or(0.0, |label| label_width(label, window, cx) + tokens::GAP);
+    let has_button = label.is_some();
+    let room = width - label.map_or(0.0, |label| label_width(label, window, cx) + tokens::GAP);
+    if line.is_failure {
+        let text = failure_height(&line.text, room, cx);
+        return PhraseSize { text, has_button };
+    }
     let text = line.widest.as_ref().unwrap_or(&line.text);
-    let text_size = px(tokens::TEXT_BODY);
-    let lines = toolcrab_ui::wrapped_lines(text, text_size, width - button, window);
-    PhraseSize::new(lines, label.is_some())
+    let lines = toolcrab_ui::wrapped_lines(text, px(tokens::TEXT_BODY), room, window);
+    PhraseSize::new(lines, has_button)
 }
 
 /// The width of the line's button with its whole `label`, as `Root` draws it.

@@ -1,10 +1,11 @@
 //! Launch at login on Windows, the plain part: the command line of the `Run` value and reading
 //! it back, and the `StartupApproved` record in which Task Manager and Settings keep their
-//! switch for it. `autostart` reads and writes the registry.
+//! switch for it. The registry is read and written elsewhere.
 
 use anyhow::{Result, bail};
 
 use crate::login_item::LoginCommand;
+use crate::os_entry::EntryProgram;
 
 /// `command` as a command line: the program always in quotes (a path cannot hold one), each
 /// argument quoted as `CommandLineToArgvW` reads it back.
@@ -32,7 +33,6 @@ fn quote(arg: &str) -> String {
             backslashes += 1;
             continue;
         }
-        // Backslashes count only before a quote: doubled there, and one more escapes it.
         let count = if c == '"' {
             backslashes * 2 + 1
         } else {
@@ -58,6 +58,32 @@ pub fn parse_command_line(line: &str) -> LoginCommand {
         program: program.into(),
         args: split_args(rest),
     }
+}
+
+/// The program that the `Run` value `line` starts. Stricter than [`parse_command_line`]: Windows
+/// tries an unquoted path with spaces at each space, so one is read only up to its first `.exe`
+/// before a space or the end. Not understood without that, and when the opening quote has no
+/// closing one that ends the word.
+pub fn program(line: &str) -> EntryProgram {
+    let line = line.trim_start();
+    let ends_word = |rest: &str| rest.is_empty() || rest.starts_with([' ', '\t']);
+    let program = match line.strip_prefix('"') {
+        Some(quoted) => quoted
+            .split_once('"')
+            .filter(|(_, rest)| ends_word(rest))
+            .map(|(program, _)| program),
+        None => line
+            .to_ascii_lowercase()
+            .match_indices(".exe")
+            .map(|(at, extension)| line.split_at(at + extension.len()))
+            .find(|(_, rest)| ends_word(rest))
+            .map(|(program, _)| program),
+    };
+    program
+        .filter(|program| !program.is_empty() && !program.contains('"'))
+        .map_or(EntryProgram::NotUnderstood, |program| {
+            EntryProgram::Path(program.into())
+        })
 }
 
 fn split_args(text: &str) -> Vec<String> {
@@ -196,6 +222,54 @@ mod tests {
             parse_command_line(r#""C:\x.exe" a\\\"b c"#),
             command(r"C:\x.exe", &[r#"a\"b"#, "c"])
         );
+    }
+
+    #[test]
+    fn the_program_is_read_back_from_every_run_value_written() {
+        for path in [
+            PROGRAM,
+            r"D:\Інструменти\my.exe tools\toolcrab.exe",
+            r"\\server\share\100% & more\toolcrab",
+        ] {
+            for args in [&["--background"][..], &[], &["", "a b", r#"q"uote"#]] {
+                let line = command_line(&command(path, args)).unwrap();
+                assert_eq!(program(&line), EntryProgram::Path(path.into()), "{line}");
+            }
+        }
+    }
+
+    #[test]
+    fn an_unquoted_program_is_read_with_its_spaces_and_an_unclear_one_is_not_understood() {
+        for (line, path) in [
+            (
+                r"C:\Program Files\Toolcrab\toolcrab.exe --background",
+                PROGRAM,
+            ),
+            (r"  C:\Tools\TOOLCRAB.EXE", r"C:\Tools\TOOLCRAB.EXE"),
+            (
+                "C:\\a.exefiles\\toolcrab.exe\t-x b.exe",
+                r"C:\a.exefiles\toolcrab.exe",
+            ),
+            (r#"C:\x.exe "a b""#, r"C:\x.exe"),
+            (
+                r"%LOCALAPPDATA%\toolcrab.exe",
+                r"%LOCALAPPDATA%\toolcrab.exe",
+            ),
+        ] {
+            assert_eq!(program(line), EntryProgram::Path(path.into()), "{line}");
+        }
+        for line in [
+            "",
+            "   ",
+            r#""""#,
+            r#""C:\open\toolcrab.exe"#,
+            r#""C:\My Tools"\toolcrab.exe"#,
+            r#"C:\"My Tools"\toolcrab.exe"#,
+            r"C:\Program Files\Toolcrab\toolcrab --background",
+            r"C:\Tools\toolcrab",
+        ] {
+            assert_eq!(program(line), EntryProgram::NotUnderstood, "{line:?}");
+        }
     }
 
     #[test]

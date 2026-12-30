@@ -1,27 +1,27 @@
-//! The voices' samples shipped in the app (`voices::Voice::sample`), decoded to the audio of
-//! each unit of the sample, so a sample plays without the model.
+//! The voices' samples shipped in the app ([`toolcrab_tts::voices::Voice::sample`]), decoded to the
+//! audio of each unit of the sample, so a sample plays without the model.
 
 use std::io::Cursor;
 
 use lewton::inside_ogg::OggStreamReader;
 use toolcrab_tts::SAMPLE_RATE;
 
-/// The highest granule position a page may carry (some 1.4 years at `SAMPLE_RATE`): lewton adds
+/// The highest granule position a page may carry (some 1.4 years at [`SAMPLE_RATE`]): lewton adds
 /// to a page's position unchecked, so a higher one, `u64::MAX` included, can overflow there.
 const MAX_GRANULE: u64 = 1 << 40;
 
-/// The units of `ogg`, a chained Ogg Vorbis with one logical stream per unit, each the mono PCM
-/// of its first channel. An error, never a panic, for anything else: bytes that are no Ogg
-/// Vorbis or end inside a page, a page's granule position above `MAX_GRANULE`, a stream at
-/// another rate than `SAMPLE_RATE`, a unit without audio.
+/// The units of `ogg`, a chained Ogg Vorbis with one logical stream per unit, each the mono PCM of
+/// its first channel. An error, never a panic, for anything else: bytes that are no Ogg Vorbis or
+/// end inside a page, a page's granule position above [`MAX_GRANULE`], a stream at another rate
+/// than [`SAMPLE_RATE`], a unit without audio.
 pub(super) fn decode(ogg: &[u8]) -> Result<Vec<Vec<i16>>, String> {
     streams(ogg)?.into_iter().map(decode_stream).collect()
 }
 
-/// `ogg` cut before each page that begins a logical stream; bytes before the first such page,
-/// or that are no pages, stay with the stream before them. Each stream is decoded alone:
-/// lewton's own chaining misplaces the granule position of a stream of one audio page. An
-/// error for a page whose granule position is above `MAX_GRANULE`.
+/// `ogg` cut before each page that begins a logical stream; bytes before the first such page, or
+/// that are no pages, stay with the stream before them. Each stream is decoded alone: lewton's own
+/// chaining misplaces the granule position of a stream of one audio page. An error for a page whose
+/// granule position is above [`MAX_GRANULE`].
 fn streams(ogg: &[u8]) -> Result<Vec<&[u8]>, String> {
     /// The fixed part of a page's header; its last byte counts the segments that follow.
     const HEADER: usize = 27;
@@ -55,6 +55,7 @@ fn streams(ogg: &[u8]) -> Result<Vec<&[u8]>, String> {
         .collect())
 }
 
+/// Decision record: `docs/adr/0098-speech-player-sound.md`.
 fn decode_stream(ogg: &[u8]) -> Result<Vec<i16>, String> {
     let fail = |error: lewton::VorbisError| format!("the sample does not decode: {error}");
     let mut reader = OggStreamReader::new(Cursor::new(ogg)).map_err(fail)?;
@@ -66,7 +67,6 @@ fn decode_stream(ogg: &[u8]) -> Result<Vec<i16>, String> {
     while let Some(channels) = reader.read_dec_packet().map_err(fail)? {
         unit.extend(channels.into_iter().next().unwrap_or_default());
     }
-    // The last page's granule position is the stream's length: it ends the last block's padding.
     if let Some(end) = reader.get_last_absgp() {
         unit.truncate(usize::try_from(end).unwrap_or(usize::MAX));
     }

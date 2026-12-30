@@ -1,7 +1,7 @@
 //! The system side of [`super::procfs`]: `/proc`, the clock ticks and the boot time.
 
 use std::num::NonZeroU64;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 use super::procfs::{self, Clock, Dir, ProcFs};
@@ -49,6 +49,11 @@ pub(crate) fn listening_ports(pid: Pid) -> Vec<ListeningPort> {
 
 pub(crate) fn process_args(pid: Pid) -> Option<Vec<String>> {
     procfs::process_args(&proc(), pid)
+}
+
+pub(crate) fn appimage(pid: Pid) -> Option<PathBuf> {
+    let real = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.into());
+    procfs::appimage(&proc(), pid, real, Path::is_file).map(|file| real(&file))
 }
 
 pub(crate) fn working_dir(pid: Pid) -> Option<String> {

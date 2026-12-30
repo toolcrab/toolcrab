@@ -1,5 +1,6 @@
-//! The launcher's `FeatureUi`: its section, its hotkey, the button that opens its window, the attention
-//! item of an app or a file that did not open or an action that failed, and its settings page.
+//! The launcher's [`FeatureUi`]: its section, its hotkey, the button that opens its window, the
+//! attention item of an app or a file that did not open or an action that failed, and its settings
+//! page.
 
 use std::rc::Rc;
 use std::sync::Arc;
@@ -9,6 +10,7 @@ use gpui::{AnyView, App, Context, Entity, Global, Subscription, Window};
 use toolcrab_core::Settings;
 use toolcrab_platform::Capability;
 use toolcrab_ui::attention::{Item, Target, Tone};
+use toolcrab_ui::clicks::OnFirstClick;
 use toolcrab_ui::feature::{FeatureUi, HasUi, OnChange, QuickSpec, SectionContext, SectionSpec};
 use toolcrab_ui::settings_page::{Control, Group, PageSpec, Row, Text};
 use toolcrab_ui::{
@@ -60,7 +62,7 @@ impl Render for QuickWindow {
             window_tooltip(cx),
         )
         .debug_selector(|| "quick-launcher-window".into())
-        .on_click(|_, _, cx| host::open_launcher(cx))
+        .on_first_click(|_, _, cx| host::open_launcher(cx))
     }
 }
 
@@ -71,7 +73,7 @@ pub struct LauncherFeatureUi {
     file_search: Arc<FileSearch>,
 }
 
-/// Gives the file search the saved settings (at start and after every change).
+/// Gives the file search the saved settings.
 fn apply_folders(cx: &mut App) {
     let settings = host::section::<LauncherSettings>(cx, ID);
     if let Some(ui) = cx.try_global::<LauncherUi>() {
@@ -157,7 +159,7 @@ pub fn open_folder_access(cx: &App) {
     }
 }
 
-/// The height the section wants in the launcher window (`Presentation::Centre`) before its view
+/// The height the section wants in the launcher window ([`Presentation::Centre`]) before its view
 /// exists.
 pub fn centre_height(cx: &App) -> f32 {
     first_height(Presentation::Centre, cx)
@@ -172,7 +174,7 @@ fn first_height(presentation: Presentation, cx: &App) -> f32 {
 
 /// The launcher's item while what the user ran last from it failed: what it was and its title; the
 /// number brings a dismissed item back at the next failure. Only the text drawn for the user names
-/// a file: `attention.list`, which agents read, makes its own from the id and `Item::file`.
+/// a file: `attention.list`, which agents read, makes its own from the id and [`Item::file`].
 pub fn failed_items(failed: Option<(Ran, &str, u64)>) -> Vec<Item> {
     let Some((ran, title, number)) = failed else {
         return Vec::new();
@@ -304,7 +306,6 @@ impl FeatureUi for LauncherFeatureUi {
 
     fn observe_attention(&self, on_change: OnChange, cx: &mut App) -> Option<Subscription> {
         let model = model(cx).clone();
-        // The model also changes with every icon that came.
         let mut told: Option<Failure> = model.read(cx).failed.clone();
         Some(cx.observe(&model, move |model, cx| {
             let failed = &model.read(cx).failed;
@@ -416,6 +417,39 @@ mod tests {
         assert_eq!(tooltip(None, false), "Open the launcher");
     }
 
+    #[gpui::test]
+    fn the_quick_button_takes_the_first_click_of_a_row(cx: &mut gpui::TestAppContext) {
+        #[derive(Default)]
+        struct Opened(usize);
+        impl Global for Opened {}
+
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            cx.set_global(host::Host {
+                open_launcher: |cx| cx.default_global::<Opened>().0 += 1,
+                ..toolcrab_ui::testing::quiet_host()
+            });
+        });
+        let (_, cx) = cx.add_window_view(|_, _| QuickWindow);
+        cx.run_until_parked();
+        let button = cx.debug_bounds("quick-launcher-window").unwrap();
+        for (click_count, opened) in [(2, 0), (3, 0), (1, 1), (2, 1), (3, 1), (1, 2)] {
+            let position = button.center();
+            cx.simulate_event(gpui::MouseDownEvent {
+                position,
+                click_count,
+                ..Default::default()
+            });
+            cx.simulate_event(gpui::MouseUpEvent {
+                position,
+                click_count,
+                ..Default::default()
+            });
+            let now = cx.update(|_, cx| cx.default_global::<Opened>().0);
+            assert_eq!(now, opened, "{click_count}");
+        }
+    }
+
     #[test]
     fn a_failure_is_one_dismissible_error_that_comes_back_when_it_happens_again() {
         assert!(failed_items(None).is_empty());
@@ -446,7 +480,6 @@ mod tests {
     #[gpui::test]
     fn the_folders_reach_the_file_search_at_start_and_live(cx: &mut gpui::TestAppContext) {
         use toolcrab_ui::testing::TestSettings;
-        // The file search works on threads of its own.
         cx.executor().allow_parking();
         let feature = LauncherFeature::default();
         let (ui, files) = (feature.ui(), feature.files_handle());
@@ -529,7 +562,6 @@ mod tests {
             open(cx);
             assert_eq!(now(cx), (false, offered.clone()));
 
-            // Nothing was offered while the user turned the switch.
             cx.set_global(TestSettings(Settings::default()));
             offer(&UserFolders::default(), cx);
             turn(true, cx);
@@ -539,7 +571,6 @@ mod tests {
             open(cx);
             assert_eq!(now(cx), (false, None), "switched off by the user");
 
-            // The user's own list may be in the file.
             cx.set_global(TestSettings(Settings::default()));
             cx.global_mut::<host::Host>().config_unread = |_| true;
             turn(true, cx);

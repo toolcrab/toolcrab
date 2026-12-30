@@ -1,9 +1,8 @@
-//! The plain rules of reading a selection on Windows (`selection`): global points to device
-//! pixels, whether a press landed on a window of Toolcrab's own, which element a read
-//! may start from and how it walks up to the first with a selection (`walk`), how the selected
-//! ranges become one text, what the element tells of its editability and of being a text field,
-//! the union of the selection's rectangles, and when an app's tree may still be being built
-//! (`Warming`).
+//! The plain rules of reading a selection on Windows: global points to device pixels, whether a
+//! press landed on a window of Toolcrab's own, which element a read may start from and how it walks
+//! up to the first with a selection ([`walk`]), how the selected ranges become one text, what the
+//! element tells of its editability and of being a text field, the union of the selection's
+//! rectangles, and when an app's tree may still be being built ([`Warming`]).
 
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
@@ -70,8 +69,8 @@ pub fn full_screen(frame: ScreenRect, captioned: bool, displays: &[ScreenRect]) 
     !captioned && covers_display(frame, displays)
 }
 
-/// The windows of other processes than `own` that take presses, in the same order, for
-/// `press_window`: a click-through overlay is no window a press lands on.
+/// The windows of other processes than `own` that take presses, in the same order: a
+/// click-through overlay is no window a press lands on.
 pub fn others(windows: &[OnScreen], own: u32) -> Vec<WindowFrame> {
     windows
         .iter()
@@ -87,7 +86,7 @@ pub fn focus_counts(pid: Option<u32>, front: &[u32], own: u32) -> bool {
 }
 
 /// Whether the element under the pointer, of process `pid`, may be read: as the focused one
-/// (`focus_counts`), it belongs to the app in front and is not Toolcrab's.
+/// ([`focus_counts`]), it belongs to the app in front and is not Toolcrab's.
 pub fn point_counts(pid: Option<u32>, front: &[u32], own: u32) -> bool {
     focus_counts(pid, front, own)
 }
@@ -140,7 +139,7 @@ pub enum Seen<T> {
 
 /// What an element's answer to "a password field?" (`None`: no answer) makes of it in a
 /// walk: `None` when it may be read; a password field stops the walk; one that does not
-/// answer is not read (`Seen::Unanswered`).
+/// answer is not read ([`Seen::Unanswered`]).
 pub fn unreadable<T>(password: Option<bool>) -> Option<Seen<T>> {
     match password {
         Some(false) => None,
@@ -241,7 +240,7 @@ pub fn joined(ranges: impl IntoIterator<Item = String>) -> String {
 }
 
 /// How many UTF-16 units a read may still take after `taken`, as `GetText` takes its maximum;
-/// `None` once `MAX_TEXT_UNITS` are taken.
+/// `None` once [`MAX_TEXT_UNITS`] are taken.
 pub fn units_left(taken: usize) -> Option<i32> {
     let left = MAX_TEXT_UNITS.checked_sub(taken).filter(|left| *left > 0)?;
     Some(i32::try_from(left).unwrap_or(i32::MAX))
@@ -267,7 +266,7 @@ pub fn editability(read_only: Option<bool>, control: Control, browser: bool) -> 
     }
 }
 
-/// What told a selection's editability (`selection_editability`).
+/// What told a selection's editability ([`selection_editability`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Decided {
     /// The selected range's own read-only text attribute.
@@ -297,9 +296,12 @@ impl std::fmt::Display for Decided {
 /// encloses the selection (`enclosing`) tells, not the one whose text pattern gave it: a page's
 /// document also holds a field's selection. The `IsReadOnly` (`read_only`) of the nearest of
 /// `enclosing` and its `parents` nearest parents that answers decides. When none answers, or
-/// `in_time` fails before one does, `editability` of `enclosing` without one, by its `kind`
+/// `in_time` fails before one does, [`editability`] of `enclosing` without one, by its `kind`
 /// (control, browser); without an enclosing element, `found`. Returns what decided with it.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each closure is one UI Automation question asked only when the answers before it do not decide, and the tests answer each on its own"
+)]
 pub fn selection_editability<E>(
     range_read_only: impl FnOnce() -> Option<bool>,
     enclosing: impl FnOnce() -> Option<E>,
@@ -348,8 +350,7 @@ pub fn selection_editability<E>(
     }
 }
 
-/// What a read's walk met on its focus route, told when the text was not found at the focused
-/// element itself. Kinds and numbers only, never text.
+/// What a read's walk met on its focus route. Kinds and numbers only, never text.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FocusMet {
     /// No focused element.
@@ -454,7 +455,7 @@ pub struct Ends {
 }
 
 /// `ends` as the selected range (start, length) and the field's length that
-/// `select_read::click_verdict` compares: the same verdict as the true numbers give.
+/// [`crate::select_read::click_verdict`] compares: the same verdict as the true numbers give.
 pub fn click_numbers(ends: Ends) -> ((isize, isize), i64) {
     let location = isize::from(!ends.at_start);
     if ends.empty {
@@ -489,9 +490,9 @@ pub fn union(values: &[f64]) -> Option<PixelRect> {
     })
 }
 
-/// When each app was first and last asked, and the app whose last read found no text pattern
-/// while it was asked first less than `WARM` before: its tree may still be being built, so the
-/// caller may try again (`SelectionSource::warming`).
+/// When each app was first and last asked, and the last app in which a read less than [`WARM`]
+/// after its first ask found nothing, until a read finds something there: its tree may still be
+/// being built, so the caller may try again ([`crate::SelectionSource::warming`]).
 #[derive(Debug, Default)]
 pub struct Warming {
     asked: HashMap<u32, (Instant, Instant)>,
@@ -500,7 +501,7 @@ pub struct Warming {
 
 impl Warming {
     /// App `pid` is asked at `now`; how long ago it was first asked. First forgets each app
-    /// last asked `FORGET` or longer before and each other one whose process is gone (`runs`
+    /// last asked [`FORGET`] or longer before and each other one whose process is gone (`runs`
     /// tells it), so a new process with a reused id starts afresh.
     pub fn asked(&mut self, pid: u32, now: Instant, runs: impl Fn(u32) -> bool) -> Duration {
         self.asked.retain(|&other, (_, last)| {
@@ -518,7 +519,7 @@ impl Warming {
     }
 
     /// A read of app `pid`, first asked `since` before it, found a selection or a password
-    /// field (`found`) or nothing. Nothing within `WARM` makes the app cold, a text pattern
+    /// field (`found`) or nothing. Nothing within [`WARM`] makes the app cold, a text pattern
     /// without a range too (a fresh Firefox has one); nothing later keeps what it had, so the
     /// caller's tries go on until it gives up by its own clock.
     pub fn read(&mut self, pid: u32, found: bool, since: Duration) {
@@ -573,7 +574,6 @@ mod tests {
             (-1920, 0),
             "a monitor left of the primary"
         );
-        // A point that falls inside a pixel lands in it, also left of the origin.
         assert_eq!(to_pixels((10.5, 10.9), 1.0), (10, 10));
         assert_eq!(to_pixels((-0.5, 0.0), 1.0), (-1, 0));
         for x in [-2000, -1, 0, 1, 333, 2879] {
@@ -778,7 +778,7 @@ mod tests {
         assert!(!point_counts(Some(40), &[], 7), "no app in front");
     }
 
-    /// A walk over elements that are numbers: each one's parent is one more, up to `top`.
+    /// A walk over elements that are numbers: each one's parent is one more, two parents at most.
     fn walked(
         focus: Option<u32>,
         under: Option<u32>,
@@ -1382,7 +1382,6 @@ mod tests {
 
     #[test]
     fn the_union_spans_every_rect_with_an_area_out_to_whole_pixels() {
-        // Three lines of a paragraph, as Edge gave them.
         let lines = [
             32.0, 130.0, 229.0, 27.0, 32.0, 170.0, 260.0, 27.0, 32.0, 210.0, 225.0, 27.0,
         ];
@@ -1437,7 +1436,6 @@ mod tests {
             Some(Duration::from_millis(300))
         );
         assert_eq!(warming.warming(41, at(300)), None, "another app in front");
-        // A later read past `WARM` that still finds none keeps it, for the caller's last tries.
         assert_eq!(
             warming.asked(40, at(2_500), every),
             Duration::from_millis(2_500)
@@ -1449,7 +1447,6 @@ mod tests {
         );
         warming.read(40, true, Duration::from_millis(2_700));
         assert_eq!(warming.warming(40, at(2_800)), None, "built");
-        // Found nothing for the first time only after `WARM`: not warming.
         assert_eq!(warming.asked(50, at(0), every), Duration::ZERO);
         warming.read(50, true, Duration::ZERO);
         assert_eq!(
@@ -1465,7 +1462,6 @@ mod tests {
             None,
             "at two seconds no more"
         );
-        // A read that found something in another app leaves the cold one alone.
         warming.asked(60, at(0), every);
         warming.read(60, false, Duration::ZERO);
         warming.read(61, true, Duration::ZERO);
@@ -1498,7 +1494,6 @@ mod tests {
             Duration::ZERO,
             "a gap of FORGET: a new process with the same id"
         );
-        // Another app's ask forgets one that went unasked for long too, and its cold mark.
         let base = 4 * forget;
         warming.asked(50, at(base), every);
         warming.read(50, false, Duration::ZERO);
@@ -1509,7 +1504,6 @@ mod tests {
             warming.asked(50, at(base + forget + 2), every),
             Duration::ZERO
         );
-        // A gone process is forgotten at the next ask of another app; the asked one never is.
         let gone = |pid| pid != 60;
         warming.asked(60, at(0), every);
         warming.read(60, false, Duration::ZERO);

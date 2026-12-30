@@ -1,5 +1,6 @@
-//! The points of an equalizer (`EqChoice::Points`): one stored point, the list of them, and
-//! their forms in `volumes.json`, in command arguments and on the audio thread. Pure logic.
+//! The points of an equalizer ([`crate::service::EqChoice::Points`]): one stored point, the list of
+//! them, and their forms in `volumes.json`, in command arguments and on the audio thread. Pure
+//! logic.
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -13,12 +14,10 @@ const DEFAULT_Q: f32 = 1.0;
 /// The kinds a point can have.
 const KINDS: [BandKind; 3] = [BandKind::Peak, BandKind::LowShelf, BandKind::HighShelf];
 
-/// The ids of the kinds a point can have.
 pub fn kind_ids() -> [&'static str; 3] {
     KINDS.map(kind_id)
 }
 
-/// The id of a kind, for settings and commands.
 fn kind_id(kind: BandKind) -> &'static str {
     match kind {
         BandKind::Peak => "peak",
@@ -39,8 +38,8 @@ fn kind_from_id(id: &str) -> Result<BandKind, String> {
         })
 }
 
-/// One point: always within the ranges of `EqBand::clamped` (a shelf's Q up to one rounding
-/// step above), on whole Hz, half dB and hundredths of Q.
+/// One point: always within the ranges of [`EqBand::clamped`] (a shelf's Q up to one rounding step
+/// above), on whole Hz, half dB and hundredths of Q.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EqPoint {
     kind: BandKind,
@@ -61,7 +60,7 @@ impl EqPoint {
         })
     }
 
-    /// As `new`, but a value outside its range is an error that names the range.
+    /// As [`Self::new`], but a value outside its range is an error that names the range.
     pub fn checked(band: EqBand) -> Result<Self, String> {
         let not_finite = || "`hz`, `db` and `q` must be finite numbers".to_string();
         let clamped = band.clamped().ok_or_else(not_finite)?;
@@ -85,7 +84,7 @@ impl EqPoint {
     }
 
     /// The values of the point as a band. A shelf's Q may lie a rounding step above
-    /// `MAX_SHELF_Q`; `EqPoints::curve` brings it back.
+    /// [`toolcrab_platform::equalizer::MAX_SHELF_Q`]; [`EqPoints::curve`] brings it back.
     pub fn band(self) -> EqBand {
         EqBand {
             kind: self.kind,
@@ -156,7 +155,7 @@ pub fn band_of_json(value: &Value) -> Result<EqBand, String> {
     })
 }
 
-/// The band `hz:db[:q[:kind]]` names, as `band_of_json`.
+/// The band `hz:db[:q[:kind]]` names, as [`band_of_json`].
 pub fn band_of_text(text: &str) -> Result<EqBand, String> {
     let parts: Vec<&str> = text.split(':').map(str::trim).collect();
     let (hz, db, rest) = match parts[..] {
@@ -183,15 +182,15 @@ pub fn band_of_text(text: &str) -> Result<EqBand, String> {
 }
 
 /// The points of one equalizer in any order, `None` for an unused slot. A point keeps its slot
-/// while it or another one changes: the tap glides each slot by itself, so sorting or closing a
-/// gap would be heard. In the file a list, `null` for a gap; read leniently (a bad point
-/// leaves its slot unused, a number out of range is brought into it however large, entries after
-/// `BANDS` are cut, anything but a list is no points).
+/// while it or another one changes: the tap glides each slot by itself, so sorting or closing a gap
+/// would be heard. In the file a list, `null` for a gap; read leniently (a bad point leaves its
+/// slot unused, a number out of range is brought into it however large, entries after [`BANDS`] are
+/// cut, anything but a list is no points).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct EqPoints(pub [Option<EqPoint>; BANDS]);
 
 impl EqPoints {
-    /// `points` in the first slots; `None` when there are more than `BANDS`.
+    /// `points` in the first slots; `None` when there are more than [`BANDS`].
     pub fn of(points: &[EqPoint]) -> Option<Self> {
         (points.len() <= BANDS).then(|| Self(std::array::from_fn(|slot| points.get(slot).copied())))
     }
@@ -214,7 +213,7 @@ impl EqPoints {
     }
 
     /// The points an output at `sample_rate` Hz plays and those its filter leaves out
-    /// (`EqBand::plays_at`), each in its slot; an unknown rate leaves out none.
+    /// ([`EqBand::plays_at`]), each in its slot; an unknown rate leaves out none.
     pub fn split_at_rate(&self, sample_rate: Option<f32>) -> (Self, Self) {
         let plays = self.curve().bands.map(|band| {
             band.is_some_and(|band| sample_rate.is_none_or(|rate| band.plays_at(rate)))
@@ -227,7 +226,7 @@ impl EqPoints {
         (only(true), only(false))
     }
 
-    /// The points of the list `value`, read leniently (see `EqPoints`).
+    /// The points of the list `value`, read leniently (see [`EqPoints`]).
     pub(super) fn of_json(value: &Value) -> Self {
         let point = |value: &Value| band_of_json(value).ok().and_then(EqPoint::new);
         Self(std::array::from_fn(|slot| value.get(slot).and_then(point)))
@@ -413,7 +412,6 @@ pub(crate) mod tests {
             "`db` must be -12 to 12",
             "`q` must be 0.3 to 6 for `kind` `peak`",
         ];
-        // Around the largest f32 (3.4028e38) and, in text, the largest f64 (1.7977e308).
         for number in [
             "1e30", "3.4e38", "3.5e38", "1e39", "1.7e308", "1.8e308", "1e999",
         ] {
@@ -566,7 +564,6 @@ pub(crate) mod tests {
         assert!(EqPoints::default().is_empty());
         for slot in [0, 4, BANDS - 1] {
             let mut points = EqPoints::default();
-            // At 0 dB: a point that changes nothing is still one.
             points.0[slot] = EqPoint::new(peak(100.0, 0.0, 1.0));
             assert!(!points.is_empty(), "slot {slot}");
         }

@@ -1,6 +1,6 @@
 //! What the audio logic reads from and asks of the sound server (PulseAudio or
 //! pipewire-pulse), and the [`Server`] seam in front of it: the real one speaks the native
-//! protocol (`system`), tests use a fake. The server's own records are turned into these
+//! protocol ([`super::system`]), tests use a fake. The server's own records are turned into these
 //! smaller ones here, so the conversion is tested on every OS.
 
 use std::collections::HashMap;
@@ -245,7 +245,7 @@ pub trait Server: Send + Sync + 'static {
     fn call(&self, call: &Call) -> Result<()>;
     /// Starts listening to the server's change events.
     fn subscribe(&self) -> Result<Subscription>;
-    /// Starts recording `what` (see `meter`).
+    /// Starts recording `what` (see [`super::meter`]).
     fn record(&self, what: Recorded) -> Result<Recording>;
 }
 

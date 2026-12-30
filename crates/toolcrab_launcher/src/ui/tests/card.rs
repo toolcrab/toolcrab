@@ -160,6 +160,52 @@ fn the_button_stores_the_checked_folders_and_then_the_switch(cx: &mut TestAppCon
 }
 
 #[gpui::test]
+fn a_check_box_takes_the_first_click_of_a_row_and_each_key(cx: &mut TestAppContext) {
+    let mut rig = ready("launcher-card-row", Presentation::Window, cx);
+    let is_checked = |rig: &mut Rig| {
+        let folder = Path::new(ROOT).join(NAMES[0]);
+        let view = rig.view.clone();
+        (rig.window).read(|cx| view.read(cx).checked_folders(cx).contains(&folder))
+    };
+    let center = drawn(&mut rig, BOXES[0]).unwrap().center();
+    let (x, y) = (center.x.into(), center.y.into());
+    for click_count in [2, 3] {
+        rig.click_number(click_count, x, y);
+        assert!(is_checked(&mut rig), "begun elsewhere, {click_count}");
+    }
+    for click_count in [1, 2, 3] {
+        rig.click_number(click_count, x, y);
+        assert!(!is_checked(&mut rig), "a triple click, {click_count}");
+    }
+    rig.click_number(1, x, y);
+    assert!(is_checked(&mut rig), "a click of its own");
+    let to_first_box = "tab ".repeat(Filter::ALL.len() + 1);
+    rig.keys(&format!("{to_first_box}space"));
+    assert!(!is_checked(&mut rig), "Space");
+    rig.keys("enter");
+    assert!(is_checked(&mut rig), "Enter");
+}
+
+#[gpui::test]
+fn the_button_takes_the_first_click_of_a_row(cx: &mut TestAppContext) {
+    let mut rig = ready("launcher-card-confirm-row", Presentation::Window, cx);
+    let center = drawn(&mut rig, CONFIRM).unwrap().center();
+    let (x, y) = (center.x.into(), center.y.into());
+    for click_count in [2, 3] {
+        rig.click_number(click_count, x, y);
+        assert!(stored(&mut rig).is_empty(), "elsewhere, {click_count}");
+        assert!(has_card(&mut rig), "elsewhere, {click_count}");
+    }
+    for click_count in [1, 2, 3] {
+        rig.click_number(click_count, x, y);
+        let once = choice(Path::new(ROOT), &NAMES);
+        assert_eq!(stored(&mut rig), once, "a triple click, {click_count}");
+    }
+    assert!(!has_card(&mut rig) && pages(&mut rig).is_empty());
+    assert!(rig.launched().is_empty() && rig.ran().is_empty());
+}
+
+#[gpui::test]
 fn all_folders_are_checked_at_first_and_none_checked_stores_nothing(cx: &mut TestAppContext) {
     let mut rig = ready("launcher-card-none", Presentation::Window, cx);
     for folder in BOXES {
@@ -167,7 +213,6 @@ fn all_folders_are_checked_at_first_and_none_checked_stores_nothing(cx: &mut Tes
     }
     click(&mut rig, CONFIRM);
     assert!(stored(&mut rig).is_empty() && has_card(&mut rig));
-    // Checked again in another order: they are stored in their own.
     for folder in [BOXES[2], BOXES[0], BOXES[1]] {
         click(&mut rig, folder);
     }
@@ -181,6 +226,21 @@ fn more_folders_opens_the_settings_page_and_stores_nothing(cx: &mut TestAppConte
     click(&mut rig, MORE);
     assert_eq!(pages(&mut rig), [crate::ID]);
     assert!(stored(&mut rig).is_empty() && has_card(&mut rig));
+}
+
+#[gpui::test]
+fn more_folders_takes_the_first_click_of_a_row(cx: &mut TestAppContext) {
+    let mut rig = ready("launcher-card-more-row", Presentation::Window, cx);
+    let center = drawn(&mut rig, MORE).unwrap().center();
+    let (x, y) = (center.x.into(), center.y.into());
+    for click_count in [2, 3] {
+        rig.click_number(click_count, x, y);
+        assert!(pages(&mut rig).is_empty(), "elsewhere, {click_count}");
+    }
+    for click_count in [1, 2, 3] {
+        rig.click_number(click_count, x, y);
+        assert_eq!(pages(&mut rig), [crate::ID], "{click_count}");
+    }
 }
 
 #[gpui::test]
@@ -356,9 +416,7 @@ fn a_search_switched_off_stays_off_until_the_click_which_reads_the_folders(
     let reading = Some(StateLine::ReadingFolders);
     rig.wait("the reading", |rig| rig.rig.line() == reading);
     assert!(!has_card(&mut rig.rig));
-    // The line shows from the moment the folders are chosen, before the disk is touched.
     rig.wait("the look at the folders", |rig| calls(rig) != before);
-    // The files of the first folder show while the others are still read.
     rig.disk
         .set(|world| world.stuck_walks = NAMES[1..].to_vec());
     rig.wait_titles(&["Report Desktop.txt"]);
@@ -418,7 +476,6 @@ fn escape_in_the_card_under_all_gives_the_field_the_keyboard(cx: &mut TestAppCon
     offer(&mut rig, Some(Path::new(ROOT)));
     write(&mut rig, &[("files", json!(false))]);
     resize(&mut rig, 308.0);
-    // A check box, the button that stores and the one to the settings.
     for (i, place) in [0, 3, 4].into_iter().enumerate() {
         rig.window.simulate_input("report");
         assert!(has_card(&mut rig), "{place}");
@@ -726,7 +783,6 @@ fn an_opening_leaves_what_the_user_wrote_and_an_unread_config(cx: &mut TestAppCo
         &[("files", json!(true)), ("folders", json!([]))],
         &[("files", json!(false)), ("folders", docs)],
         &[("files", json!(false))],
-        // It does not fit, so it reads as absent.
         &[("folders", json!("/one path"))],
     ];
     for values in written {

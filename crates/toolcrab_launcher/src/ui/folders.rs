@@ -11,6 +11,7 @@ use gpui_component::setting::RenderOptions;
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{ActiveTheme, Disableable, Sizable, h_flex, v_flex};
 use serde_json::json;
+use toolcrab_ui::clicks::OnFirstClick;
 use toolcrab_ui::{Lucide, host, i18n, icon_button, key, t, tn};
 
 use super::card::{is_undecided, name, turn_on};
@@ -90,8 +91,9 @@ fn state_text(status: &FolderStatus, guarded: &[PathBuf]) -> String {
 }
 
 /// Whether the folder has been read, so that a reading of it is not its first; `before` is the
-/// answer for its last state. While `Reading`, `entries` does not tell. An empty folder stays read
-/// while it is read again, but one whose files are gone from the index is read anew.
+/// answer for its last state. While [`FolderState::Reading`], [`FolderStatus::entries`] does not
+/// tell. An empty folder stays read while it is read again, but one whose files are gone from the
+/// index is read anew.
 pub(super) fn was_read(before: bool, status: &FolderStatus) -> bool {
     match status.state {
         FolderState::Ready => true,
@@ -163,9 +165,10 @@ fn offered(cx: &App) -> Vec<PathBuf> {
 /// Takes the answer of the folder window; `None` when the user closed it. A first list also gets
 /// the folders that an opening would have chosen, as it takes that choice away. The search is
 /// turned on unless `launcher.files` is in the config.
+///
+/// Decision record: `docs/adr/0048-launcher-no-paths-in-log.md`.
 fn take_answer(answer: anyhow::Result<Option<Vec<PathBuf>>>, cx: &mut App) {
     if answer.is_err() {
-        // Without the error, whose text comes from the system and may hold a path.
         log::warn!("the system could not open the window to choose a folder");
     }
     if let Some(ui) = cx.try_global::<LauncherUi>() {
@@ -176,7 +179,6 @@ fn take_answer(answer: anyhow::Result<Option<Vec<PathBuf>>>, cx: &mut App) {
     let Some(picked) = with_added(&[], picked) else {
         return;
     };
-    // The setting may have changed while the window was open. Of an unread config nothing is known.
     let is_absent = |key| !host::config_unread(cx) && !host::settings(cx).has_key(ID, key);
     let (is_first, is_new_search) = (is_absent("folders"), is_absent("files"));
     let mut added = if is_first { offered(cx) } else { Vec::new() };
@@ -258,6 +260,8 @@ fn note(text: String, cx: &App) -> Div {
 }
 
 /// Folder `i` of the setting; `status` is `None` while it is not searched.
+///
+/// Decision record: `docs/adr/0040-launcher-double-click.md`.
 fn line(
     i: usize,
     path: PathBuf,
@@ -272,6 +276,8 @@ fn line(
     let label = SharedString::from(path.display().to_string());
     let full = label.clone();
     let stopped = path.clone();
+    let stop_id = SharedString::from(format!("launcher-folder-stop-{label}"));
+    let remove_id = SharedString::from(format!("launcher-folder-remove-{label}"));
     h_flex()
         .w_full()
         .gap_2()
@@ -297,18 +303,18 @@ fn line(
                     let button = refused::access_button(("launcher-folder-access", i), cx)
                         .debug_selector(|| selector)
                         .small()
-                        .on_click(|_, _, cx| super::contract::open_folder_access(cx));
+                        .on_first_click(|_, _, cx| super::contract::open_folder_access(cx));
                     text.child(h_flex().pt_1().child(button))
                 }),
         )
         .when(stops, |line| {
             line.child(
-                Button::new(("launcher-folder-stop", i))
+                Button::new(stop_id)
                     .debug_selector(move || format!("launcher-folder-stop-{i}"))
                     .small()
                     .flex_none()
                     .label(t!("settings.launcher.stop"))
-                    .on_click(move |_, _, cx| {
+                    .on_first_click(move |_, _, cx| {
                         if let Some(ui) = cx.try_global::<LauncherUi>() {
                             ui.0.read(cx).stop_reading(&stopped);
                         }
@@ -316,19 +322,10 @@ fn line(
             )
         })
         .child(
-            icon_button(
-                ("launcher-folder-remove", i),
-                Lucide::X,
-                t!("settings.launcher.remove_folder"),
-            )
-            .debug_selector(move || format!("launcher-folder-remove-{i}"))
-            .flex_none()
-            .on_click(move |event, _, cx| {
-                // On a double click the next folder is already here. 0 is a first click too.
-                if event.click_count() <= 1 {
-                    remove(&path, cx);
-                }
-            }),
+            icon_button(remove_id, Lucide::X, t!("settings.launcher.remove_folder"))
+                .debug_selector(move || format!("launcher-folder-remove-{i}"))
+                .flex_none()
+                .on_first_click(move |_, _, cx| remove(&path, cx)),
         )
         .into_any_element()
 }
@@ -372,7 +369,7 @@ pub(super) fn render(_: &RenderOptions, _: &mut Window, cx: &mut App) -> AnyElem
                         .debug_selector(|| "launcher-folders-add".into())
                         .small()
                         .label(t!("settings.launcher.add_folder"))
-                        .on_click(|_, _, cx| pick(cx)),
+                        .on_first_click(|_, _, cx| pick(cx)),
                 )
                 .when(!is_empty, |buttons| {
                     buttons.child(
@@ -381,7 +378,7 @@ pub(super) fn render(_: &RenderOptions, _: &mut Window, cx: &mut App) -> AnyElem
                             .small()
                             .label(t!("settings.launcher.refresh"))
                             .disabled(!is_searched)
-                            .on_click(|_, _, cx| {
+                            .on_first_click(|_, _, cx| {
                                 if let Some(ui) = cx.try_global::<LauncherUi>() {
                                     ui.0.clone().update(cx, |model, _| model.refresh_folders());
                                 }
@@ -427,7 +424,8 @@ pub(super) mod tests {
     use crate::service::files::search::FileSearch;
     use crate::service::files::service::Files;
     use crate::service::files::service::tests::FakeDisk;
-    use crate::service::launcher::tests::PATIENCE;
+    use crate::service::launcher::Launcher;
+    use crate::service::launcher::tests::{FakeSystem, PATIENCE, wait_for};
     use crate::ui::LauncherModel;
 
     /// How often `storing_host` stored.
@@ -551,6 +549,7 @@ pub(super) mod tests {
     }
 
     struct Rig {
+        system: FakeSystem,
         disk: FakeDisk,
         files: Arc<Files>,
         dir: TempDir,
@@ -574,9 +573,10 @@ pub(super) mod tests {
             others: &[&str],
             cx: &'a mut TestAppContext,
         ) -> (Self, &'a mut VisualTestContext) {
-            // The service works on threads of its own.
             cx.executor().allow_parking();
             let (disk, dir) = (FakeDisk::default(), TempDir::new(name));
+            let system = FakeSystem::default();
+            let launcher = Arc::new(Launcher::new(Box::new(system.clone())));
             let files = Arc::new(Files::new(Box::new(disk.clone())));
             files.start();
             let mut paths: Vec<String> = Vec::new();
@@ -594,7 +594,6 @@ pub(super) mod tests {
                 settings.set_key(ID, "folders", paths);
                 cx.set_global(TestSettings(settings));
                 cx.set_global(storing_host());
-                let launcher = LauncherFeature::default().launcher_handle();
                 let search = FileSearch::new(launcher.clone(), files.clone());
                 let model =
                     LauncherModel::with_files(launcher, files.clone(), Arc::new(search), cx);
@@ -605,6 +604,7 @@ pub(super) mod tests {
             });
             let (_, window) = cx.add_window_view(|_, _| Page);
             let rig = Self {
+                system,
                 disk,
                 files,
                 dir,
@@ -659,6 +659,25 @@ pub(super) mod tests {
         cx.simulate_click(bounds.center(), Modifiers::default());
     }
 
+    /// The click `click_count` of a row.
+    #[track_caller]
+    fn click_number(selector: &'static str, click_count: usize, cx: &mut VisualTestContext) {
+        assert!(shows(selector, cx), "{selector}");
+        let position = cx.debug_bounds(selector).unwrap().center();
+        cx.simulate_event(MouseDownEvent {
+            position,
+            button: MouseButton::Left,
+            click_count,
+            ..Default::default()
+        });
+        cx.simulate_event(MouseUpEvent {
+            position,
+            button: MouseButton::Left,
+            click_count,
+            ..Default::default()
+        });
+    }
+
     use FolderState::{NoRights, NotConnected, PrivacyRefused, Reading, Ready, Stopped};
 
     #[gpui::test]
@@ -672,7 +691,6 @@ pub(super) mod tests {
         rig.disk.set(|world| world.stuck_walks.clear());
         wait_states(&[Ready], cx);
         assert!(rig.woken.get() > before);
-        // Neither the page nor a setting that is applied took the service's one callback.
         turn(false, cx);
         wait_states(&[], cx);
         turn(true, cx);
@@ -808,7 +826,6 @@ pub(super) mod tests {
         }
         assert!(!shows("launcher-folder-stop-0", cx));
 
-        // As the main window does when the user comes back to it.
         rig.disk.set(|world| world.refused.clear());
         cx.update(|_, cx| crate::ui::contract::refresh_refused_folders(cx));
         let deadline = Instant::now() + PATIENCE;
@@ -894,7 +911,6 @@ pub(super) mod tests {
         cx.update(|_, cx| host::store("launcher.folders", json!(left), cx));
         turn(true, cx);
         wait_states(&[Ready, Ready, Ready, NotConnected], cx);
-        // `a`, then `a b`, then the first, then the one with a slash.
         for (at, known) in [(2, 4), (1, 3), (0, 2), (1, 1)] {
             let selector = [
                 "launcher-folder-remove-0",
@@ -934,13 +950,97 @@ pub(super) mod tests {
                 click_count,
                 ..Default::default()
             });
-            // The next folder is drawn in the place of the removed one.
             assert!(shows("launcher-folder-remove-0", cx), "{click_count}");
             let place = cx.debug_bounds("launcher-folder-remove-0").unwrap();
             assert!(place.contains(&position));
             let left = cx.update(|_, cx| chosen(cx));
             assert_eq!(left, [PathBuf::from("/second")], "{click_count}");
         }
+        click("launcher-folder-remove-0", cx);
+        assert!(cx.update(|_, cx| chosen(cx)).is_empty());
+    }
+
+    #[gpui::test]
+    fn stop_and_refresh_take_the_first_click_of_a_row(cx: &mut TestAppContext) {
+        const STOP: &str = "launcher-folder-stop-0";
+        const REFRESH: &str = "launcher-folders-refresh";
+        let (rig, cx) = Rig::open("folders-row", &["docs"], &[], cx);
+        rig.disk.set(|world| world.stuck_walks = vec!["docs"]);
+        turn(true, cx);
+        wait_states(&[Reading], cx);
+        for click_count in [2, 3] {
+            click_number(STOP, click_count, cx);
+            assert_eq!(rig.files.folders()[0].state, Reading, "{click_count}");
+        }
+        click_number(STOP, 1, cx);
+        wait_states(&[Stopped], cx);
+        for click_count in [2, 3] {
+            click_number(REFRESH, click_count, cx);
+            assert_eq!(rig.files.folders()[0].state, Stopped, "{click_count}");
+        }
+        rig.disk.set(|world| world.stuck_walks.clear());
+        click_number(REFRESH, 1, cx);
+        wait_states(&[Ready], cx);
+        let walks = rig.walks();
+        click_number(REFRESH, 2, cx);
+        assert_eq!(rig.files.folders()[0].state, Ready);
+        assert_eq!(rig.walks(), walks);
+    }
+
+    #[gpui::test]
+    fn the_way_to_the_access_takes_the_first_click_of_a_row(cx: &mut TestAppContext) {
+        let (rig, cx) = Rig::open("folders-access-row", &["docs"], &[], cx);
+        rig.disk
+            .set(|world| world.unusable = [("docs", PrivacyRefused)].into());
+        turn(true, cx);
+        wait_states(&[PrivacyRefused], cx);
+        let opened = || rig.system.get(|world| world.folder_access_opened);
+        for click_count in [2, 3, 1, 2, 3] {
+            click_number("launcher-folder-access-0", click_count, cx);
+        }
+        wait_for("the first click", || opened() > 0);
+        assert_eq!(opened(), 1);
+    }
+
+    #[gpui::test]
+    fn a_double_click_on_add_asks_for_one_folder_window(cx: &mut TestAppContext) {
+        let (_rig, cx) = Rig::open("folders-add-row", &[], &[], cx);
+        for click_count in [2, 3] {
+            click_number(ADD, click_count, cx);
+            assert!(!cx.did_prompt_for_paths(), "{click_count}");
+        }
+        click_number(ADD, 1, cx);
+        click_number(ADD, 2, cx);
+        cx.simulate_path_prompt_response(|_| None);
+        cx.run_until_parked();
+        assert!(!cx.did_prompt_for_paths(), "a second one");
+    }
+
+    #[gpui::test]
+    fn a_press_on_one_folder_and_a_release_over_another_removes_none(cx: &mut TestAppContext) {
+        let (_rig, cx) = Rig::open("folders-press", &[], &["/first", "/second"], cx);
+        assert!(shows("launcher-folder-remove-0", cx));
+        let position = cx
+            .debug_bounds("launcher-folder-remove-0")
+            .unwrap()
+            .center();
+        cx.simulate_event(MouseDownEvent {
+            position,
+            button: MouseButton::Left,
+            click_count: 1,
+            ..Default::default()
+        });
+        cx.update(|_, cx| remove(Path::new("/first"), cx));
+        assert!(shows("launcher-folder-remove-0", cx));
+        let place = cx.debug_bounds("launcher-folder-remove-0").unwrap();
+        assert!(place.contains(&position), "the next folder's button");
+        cx.simulate_event(MouseUpEvent {
+            position,
+            button: MouseButton::Left,
+            click_count: 1,
+            ..Default::default()
+        });
+        assert_eq!(cx.update(|_, cx| chosen(cx)), [PathBuf::from("/second")]);
         click("launcher-folder-remove-0", cx);
         assert!(cx.update(|_, cx| chosen(cx)).is_empty());
     }
@@ -966,7 +1066,6 @@ pub(super) mod tests {
             (&[], &["/a", "/a/", "/a"], Some(&["/a"])),
             (&["/a"], &["b", "./c", ""], None),
             (&[], &["b", "/c"], Some(&["/c"])),
-            // What the setting holds stays as it is.
             (&["/a", "/a/"], &["/b"], Some(&["/a", "/a/", "/b"])),
             (&["/a"], &[], None),
         ] {
@@ -988,7 +1087,6 @@ pub(super) mod tests {
             for (rule, told) in SkipRule::all(os).iter().zip(&told) {
                 assert_eq!(skip_text(*rule), *told);
                 assert!(!told.contains("settings.launcher"), "{rule:?} has no text");
-                // An item that is itself found must not be told as left out.
                 assert_eq!(told.contains("inside"), rule.keeps_entry(), "{rule:?}");
             }
             let distinct: std::collections::HashSet<_> = told.iter().collect();
@@ -1041,7 +1139,6 @@ pub(super) mod tests {
         assert_eq!(stores(cx), 3, "nothing new");
         assert_eq!(rig.files.folders().len(), 2, "they are searched");
 
-        // A folder removed while the window is open stays removed.
         click(ADD, cx);
         click("launcher-folder-remove-0", cx);
         let third = rig.dir.join("c");
@@ -1053,7 +1150,6 @@ pub(super) mod tests {
     #[gpui::test]
     fn a_folder_window_that_does_not_open_is_told_until_the_next_answer(cx: &mut TestAppContext) {
         let (rig, cx) = Rig::open("folders-picker", &[], &[], cx);
-        // The test platform can only answer with `Ok`.
         let fail = |cx: &mut VisualTestContext| {
             cx.update(|_, cx| take_answer(Err(anyhow::anyhow!("no portal")), cx));
             cx.run_until_parked();
@@ -1128,7 +1224,6 @@ pub(super) mod tests {
         assert_eq!(stores(cx), 2);
         wait_states(&[Ready, Ready, Ready, Ready], cx);
 
-        // One of the offered folders itself.
         offered(&rig, &[], &OFFERED, cx);
         answer(Some(vec![three[1].clone()]), cx);
         assert_eq!(config(cx), (Some(true), three));
@@ -1156,7 +1251,6 @@ pub(super) mod tests {
         for (files, list, after) in [
             (None, vec![], true),
             (None, vec![old.clone()], true),
-            // Picked again.
             (None, vec![mine.clone()], true),
             (Some(true), vec![], true),
             (Some(false), vec![], false),

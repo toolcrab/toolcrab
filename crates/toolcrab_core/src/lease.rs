@@ -1,7 +1,7 @@
-//! A watcher lease for a sampler thread: the thread reads only while someone holds the lease,
-//! which every draw of a view and every command renews, and sleeps without waking otherwise.
-//! `SamplerThread` runs such a thread and stops it at once. `Warmup` runs a command's cold
-//! one-off reading on a worker, one at a time, and `stale` says when a reading is too old for it.
+//! A watcher lease for a sampler thread: the thread reads only while someone holds the lease, which
+//! every draw of a view and every command renews, and sleeps without waking otherwise.
+//! [`SamplerThread`] runs such a thread and stops it at once. [`Warmup`] runs a command's cold
+//! one-off reading on a worker, one at a time, and [`stale`] says when a reading is too old for it.
 
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::{self, JoinHandle};
@@ -42,7 +42,7 @@ impl Warmup {
     }
 }
 
-/// Where a lease reads the time (`Instant::now`, or a fake in tests).
+/// Where a lease reads the time ([`Instant::now`], or a fake in tests).
 type Clock = Box<dyn Fn() -> Instant + Send + Sync>;
 
 #[derive(Default)]
@@ -85,7 +85,7 @@ impl Lease {
         self.hold_for(self.length);
     }
 
-    /// Holds the lease for `length` from now (replacing a later end), like `renew`.
+    /// Holds the lease for `length` from now (replacing a later end), like [`Lease::renew`].
     pub fn hold_for(&self, length: Duration) {
         let mut state = lock(&self.state);
         let now = (self.clock)();
@@ -100,7 +100,6 @@ impl Lease {
         lease_active(lock(&self.state).until, (self.clock)())
     }
 
-    /// Ends the lease now.
     pub fn end(&self) {
         lock(&self.state).until = None;
     }
@@ -156,14 +155,16 @@ impl Lease {
     }
 }
 
-/// A sampler thread that waits on a `Lease`; stopped and joined by `stop` or on drop.
+/// A sampler thread that waits on a [`Lease`]; stopped and joined by [`SamplerThread::stop`] or on
+/// drop.
 pub struct SamplerThread {
     lease: Arc<Lease>,
     thread: Option<JoinHandle<()>>,
 }
 
 impl SamplerThread {
-    /// Starts `run` (a loop around `wait_for_lease` and `pause`) on a thread called `name`.
+    /// Starts `run` (a loop around [`Lease::wait_for_lease`] and [`Lease::pause`]) on a thread
+    /// called `name`.
     pub fn spawn(
         name: &str,
         lease: Arc<Lease>,

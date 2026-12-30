@@ -1,10 +1,10 @@
-//! The boost, for a volume above 100 % and for an equalizer (`session_model::boosted`): one
-//! thread per captured process tree takes the app's sound with a process loopback
-//! (`ActivateAudioInterfaceAsync`, Windows build 20348 and later) and plays it again on the
-//! device the app's sessions are on, divided by the session volume it was captured at, through
-//! the equalizer and × gain. Without a boost the same capture runs without playback, only for
-//! the spectrum's samples, and starts playing in place when the app is boosted. The thread runs
-//! under MMCSS "Pro Audio" and has its own COM apartment; the rules live in `session_model`.
+//! The boost, for a volume above 100 % and for an equalizer ([`model::boosted`]): one thread per
+//! captured process tree takes the app's sound with a process loopback
+//! (`ActivateAudioInterfaceAsync`, Windows build 20348 and later) and plays it again on the device
+//! the app's sessions are on, divided by the session volume it was captured at, through the
+//! equalizer and × gain. Without a boost the same capture runs without playback, only for the
+//! spectrum's samples, and starts playing in place when the app is boosted. The thread runs under
+//! MMCSS "Pro Audio" and has its own COM apartment; the rules live in [`super::session_model`].
 
 use std::mem::ManuallyDrop;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
@@ -37,9 +37,10 @@ use ::windows::Win32::System::Threading::{
 use ::windows::Win32::System::Variant::VT_BLOB;
 use ::windows::core::{HRESULT, HSTRING, IUnknown, Interface, Ref, w};
 
+use super::audio::none_if_absent;
 use super::imaging::Com;
 use super::session_model::{self as model, ChangedApps};
-use crate::audio::{ChannelGains, TapError, TapMeter, peak_of};
+use crate::audio::{ChannelGains, TapError, TapMeter, output_there, peak_of};
 
 /// The format both streams use; Windows converts to and from the device's own.
 pub(super) const RATE: u32 = 48_000;
@@ -86,22 +87,22 @@ pub(super) fn clock() -> u64 {
     (i128::from(count) * 10_000_000 / i128::from(frequency)) as u64
 }
 
-/// `time` on the `clock`.
+/// `time` on the [`clock`].
 pub(super) fn ticks(time: Duration) -> u64 {
     (time.as_nanos() / 100) as u64
 }
 
-/// The volumes a boost's captured sound was taken at, shared with the worker
-/// (`session_model::Replay`): from the start the copy tops the app up to the gain, and once the
-/// worker lowers the sessions it plays the whole gain.
+/// The volumes a boost's captured sound was taken at, shared with the worker ([`model::Replay`]):
+/// from the start the copy tops the app up to the gain, and once the worker lowers the sessions it
+/// plays the whole gain.
 pub(super) struct Level {
     before: AtomicU32,
     quiet: AtomicU32,
-    /// The app's own volume, which a relative tap's gain scales (`session_model::heard_gain`).
+    /// The app's own volume, which a relative tap's gain scales ([`model::heard_gain`]).
     own: AtomicU32,
     from: AtomicU64,
     gone: AtomicU64,
-    /// When the first block not hushed was handed to the playback (`clock`); 0 before.
+    /// When the first block not hushed was handed to the playback ([`clock`]); 0 before.
     first: AtomicU64,
     hush: Arc<model::Hush>,
 }
@@ -126,7 +127,6 @@ impl Level {
         self.before.store(before.to_bits(), Ordering::SeqCst);
     }
 
-    /// The app's own volume is `own` from now on.
     pub(super) fn set_own(&self, own: f32) {
         self.own.store(own.to_bits(), Ordering::SeqCst);
     }
@@ -135,13 +135,13 @@ impl Level {
         f32::from_bits(self.own.load(Ordering::SeqCst))
     }
 
-    /// When the copy handed its first block not hushed to the playback (`clock`).
+    /// When the copy handed its first block not hushed to the playback ([`clock`]).
     pub(super) fn first(&self) -> Option<u64> {
         Some(self.first.load(Ordering::SeqCst)).filter(|&first| first != 0)
     }
 
-    /// The sessions are at `quiet` for every block captured from `from` (`clock`) on, and the
-    /// app is no longer heard at its old volume from `gone` on.
+    /// The sessions are at `quiet` for every block captured from `from` ([`clock`]) on, and the app
+    /// is no longer heard at its old volume from `gone` on.
     pub(super) fn lower(&self, quiet: f32, from: u64, gone: u64) {
         self.quiet.store(quiet.to_bits(), Ordering::SeqCst);
         self.from.store(from, Ordering::SeqCst);
@@ -175,7 +175,7 @@ pub(super) fn hush(pid: Option<u32>) {
     CHANGED.mark(pid);
 }
 
-/// Whether a `hush` waits for the worker.
+/// Whether a [`hush`] waits for the worker.
 pub(super) fn hush_pending() -> bool {
     CHANGED.pending()
 }
@@ -191,11 +191,11 @@ pub(super) fn hushing(hush: &model::Hush) -> bool {
     hush.hushes(&CHANGED, clock())
 }
 
-/// How many pids a `PidSet` tells apart.
+/// How many pids a [`PidSet`] tells apart.
 const MOST_PIDS: usize = 64;
 
-/// Pids the worker publishes for the session callbacks: atomics only, so a callback can read
-/// them. Past `MOST_PIDS` every pid counts as listed.
+/// Pids the worker publishes for the session callbacks: atomics only, so a callback can read them.
+/// Past [`MOST_PIDS`] every pid counts as listed.
 pub(super) struct PidSet {
     /// The pids (0: a free slot).
     slots: [AtomicU32; MOST_PIDS],
@@ -211,12 +211,12 @@ impl PidSet {
     }
 
     /// Lists exactly `pids` (one writer at a time). A pid listed before and after stays in its
-    /// slot, so `contains` finds it at every moment of the update.
+    /// slot, so [`PidSet::contains`] finds it at every moment of the update.
     pub(super) fn set(&self, pids: &[u32]) {
         self.set_stepped(pids, || {});
     }
 
-    /// `set`, calling `step` after each store.
+    /// [`PidSet::set`], calling `step` after each store.
     fn set_stepped(&self, pids: &[u32], mut step: impl FnMut()) {
         let overflow = pids.len() > MOST_PIDS;
         if overflow {
@@ -266,7 +266,6 @@ impl PidSet {
 /// The pids of the apps a boost is on or starting on.
 static BOOSTED: PidSet = PidSet::new();
 
-/// Sets the pids of the boosted apps.
 pub(super) fn set_boosted(pids: &[u32]) {
     BOOSTED.set(pids);
 }
@@ -293,8 +292,10 @@ pub(super) struct Link {
 }
 
 impl Link {
-    /// Starts capturing the process tree of `root`; until `play`, the capture only feeds
+    /// Starts capturing the process tree of `root`; until [`Link::play`], the capture only feeds
     /// `meter`'s samples, as captured. Waits until the capture runs.
+    ///
+    /// Decision record: `docs/adr/0022-windows-audio-boost-order.md`.
     pub(super) fn start(root: u32, meter: Arc<TapMeter>) -> Result<Self, TapError> {
         let stop = Arc::new(AtomicBool::new(false));
         let alive = Arc::new(AtomicBool::new(true));
@@ -307,7 +308,7 @@ impl Link {
                 run(root, &meter, &received, &thread_stop, ready);
                 thread_alive.store(false, Ordering::Relaxed);
             })
-            .map_err(|_| failed("start the boost thread", HRESULT(0)))?;
+            .map_err(|error| not_spawned(&error))?;
         let mut link = Self {
             stop,
             alive,
@@ -318,7 +319,6 @@ impl Link {
             Ok(Ok(())) => Ok(link),
             Ok(Err(error)) => Err(error),
             Err(_) => {
-                // Not joined: the thread is still in its own `START_WAIT` and ends after it.
                 drop(link.thread.take());
                 Err(failed("start the boost in time", HRESULT(0)))
             }
@@ -344,7 +344,7 @@ impl Link {
         self.commands.send(Command::Quiet(done)).is_ok() && answer.recv_timeout(START_WAIT).is_ok()
     }
 
-    /// False once the thread ended by itself (the app or the device went).
+    /// False once the thread ended by itself; it logged why.
     pub(super) fn alive(&self) -> bool {
         self.alive.load(Ordering::Relaxed)
     }
@@ -364,6 +364,47 @@ fn failed(step: &'static str, error: HRESULT) -> TapError {
         step,
         status: error.0,
     }
+}
+
+/// The steps of a running link that can fail.
+const CAPTURE_ON: &str = "go on capturing the app's sound";
+const PLAY_ON: &str = "go on playing the app's sound";
+
+/// Why the link thread could not start, with the OS error code when `error` has one, else 0.
+fn not_spawned(error: &std::io::Error) -> TapError {
+    failed(
+        "start the boost thread",
+        HRESULT(error.raw_os_error().unwrap_or(0)),
+    )
+}
+
+/// Why the link thread could not be prepared, with the system's code in `error`.
+fn not_prepared(error: &anyhow::Error) -> TapError {
+    let code = error
+        .downcast_ref::<::windows::core::Error>()
+        .map_or(HRESULT(0), ::windows::core::Error::code);
+    failed("prepare the boost thread", code)
+}
+
+/// The log line of a link that runs without the "Pro Audio" priority, which Windows refused with
+/// `error`.
+fn no_priority_line(error: &::windows::core::Error) -> String {
+    let refused = failed("give the boost thread its audio priority", error.code());
+    format!("an app's capture goes on without the priority: {refused}")
+}
+
+/// The log line of a link that ends by itself, from what its last [`pump`] gave; `None` while it
+/// goes on.
+fn end_line(pumped: Result<(), TapError>) -> Option<String> {
+    let error = pumped.err()?;
+    Some(format!("an app's capture ended: {error}"))
+}
+
+/// The device to play on, from what the system `found`.
+fn output_device<T>(found: ::windows::core::Result<T>) -> Result<T, TapError> {
+    output_there(
+        none_if_absent(found).map_err(|error| failed("find the output device", error.code())),
+    )
 }
 
 /// A Win32 event handle, closed when dropped.
@@ -427,16 +468,16 @@ fn run(
 ) {
     let _com = match Com::init() {
         Ok(com) => com,
-        Err(_) => {
-            let _ = ready.send(Err(failed("prepare the boost thread", HRESULT(0))));
+        Err(error) => {
+            let _ = ready.send(Err(not_prepared(&error)));
             return;
         }
     };
     let mut index = 0u32;
     // SAFETY: a NUL-terminated task name; `index` receives the task index.
     let _pro_audio = unsafe { AvSetMmThreadCharacteristicsW(w!("Pro Audio"), &raw mut index) }
-        .ok()
-        .map(ProAudio);
+        .map(ProAudio)
+        .inspect_err(|error| log::warn!("{}", no_priority_line(error)));
     let capture = match open_capture(root) {
         Ok(capture) => capture,
         Err(error) => {
@@ -464,7 +505,8 @@ fn run(
                 }
             }
         }
-        if packet && pump(&capture, render.as_mut(), meter, &mut input).is_err() {
+        if packet && let Some(line) = end_line(pump(&capture, render.as_mut(), meter, &mut input)) {
+            log::warn!("{line}");
             return;
         }
     }
@@ -511,17 +553,14 @@ fn open_capture(root: u32) -> Result<Capture, TapError> {
     })
 }
 
-/// Opens the playback on endpoint `output` and starts it with `PREFILL` of silence.
+/// Opens the playback on endpoint `output` and starts it with [`PREFILL`] of silence.
 fn open_render(output: &HSTRING, level: Arc<Level>) -> Result<Render, TapError> {
     let wanted = format();
     // SAFETY: plain values; COM is initialised on this thread.
     let client: IAudioClient = unsafe {
         let devices: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)
             .map_err(|error| failed("find the output device", error.code()))?;
-        let device = devices
-            .GetDevice(output)
-            .map_err(|_| TapError::NoOutputDevice)?;
-        device
+        output_device(devices.GetDevice(output))?
             .Activate(CLSCTX_ALL, None)
             .map_err(|error| failed("open the output device", error.code()))?
     };
@@ -574,16 +613,19 @@ fn frames_in(time: Duration) -> u32 {
 }
 
 /// Plays (or, without `render`, only keeps the samples of) every captured packet that is
-/// waiting. An error ends the link (the app or the device went).
+/// waiting. An error ends the link; it says whether the capture or the playback failed.
+///
+/// Decision record: `docs/adr/0022-windows-audio-boost-order.md`.
 fn pump(
     capture: &Capture,
     mut render: Option<&mut Render>,
     meter: &TapMeter,
     input: &mut [f32],
-) -> ::windows::core::Result<()> {
+) -> Result<(), TapError> {
+    let not_captured = |error: ::windows::core::Error| failed(CAPTURE_ON, error.code());
     loop {
         // SAFETY: a live capture client.
-        if unsafe { capture.client.GetNextPacketSize() }? == 0 {
+        if unsafe { capture.client.GetNextPacketSize() }.map_err(not_captured)? == 0 {
             return Ok(());
         }
         let mut data = std::ptr::null_mut();
@@ -597,7 +639,8 @@ fn pump(
                 None,
                 Some(&raw mut captured),
             )
-        }?;
+        }
+        .map_err(not_captured)?;
         if captured == 0 || flags & AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR.0 as u32 != 0 {
             captured = clock();
         }
@@ -610,19 +653,21 @@ fn pump(
             block.copy_from_slice(unsafe { std::slice::from_raw_parts(data as *const f32, count) });
         }
         // SAFETY: releases the packet `GetBuffer` gave.
-        unsafe { capture.client.ReleaseBuffer(frames) }?;
+        unsafe { capture.client.ReleaseBuffer(frames) }.map_err(not_captured)?;
         match render.as_deref_mut() {
-            Some(render) => play(render, meter, block, captured)?,
-            // Captured after the session volume (the gain up to 100 %): no gain again.
+            Some(render) => play(render, meter, block, captured)
+                .map_err(|error| failed(PLAY_ON, error.code()))?,
             None => meter.keep_samples(block, CHANNELS, 1.0, Instant::now()),
         }
     }
 }
 
-/// Plays one block, captured at `captured` (`clock`), through the meter's equalizer: as much of
+/// Plays one block, captured at `captured` ([`clock`]), through the meter's equalizer: as much of
 /// it as the playback has room for, gliding on from where the last block played left off
-/// (`ReplayGlide`); a block not played leaves the glide there. A hushed block is cut to silence
-/// at once.
+/// ([`model::ReplayGlide`]); a block not played leaves the glide there. A hushed block is cut to
+/// silence at once.
+///
+/// Decision record: `docs/adr/0022-windows-audio-boost-order.md`.
 fn play(
     render: &mut Render,
     meter: &TapMeter,
@@ -638,9 +683,7 @@ fn play(
     let level = meter.level();
     let session = replay.session(captured);
     let fits = model::fits_session(session, peak, hushed);
-    // On the app's own sound, as `filter` hands it over.
     let gain = if fits {
-        // The block is heard after the frames already queued.
         let mixed = clock() + u64::from(queued) * 10_000_000 / u64::from(RATE);
         let gain = model::heard_gain(level.gain, level.relative, render.level.own());
         replay.factor(gain, captured, mixed, peak) * session
@@ -749,9 +792,17 @@ fn activate_loopback(root: u32) -> Result<IAudioClient, TapError> {
     result
         .ok()
         .map_err(|error| failed("capture the app's sound", error.code()))?;
-    client
-        .and_then(|client| client.cast().ok())
-        .ok_or_else(|| failed("capture the app's sound", HRESULT(0)))
+    loopback_client(client)
+}
+
+/// The audio client of a completed activation; the code is 0 when the system reported success
+/// but gave no object.
+fn loopback_client(activated: Option<IUnknown>) -> Result<IAudioClient, TapError> {
+    const STEP: &str = "capture the app's sound";
+    activated
+        .ok_or_else(|| failed(STEP, HRESULT(0)))?
+        .cast()
+        .map_err(|error| failed(STEP, error.code()))
 }
 
 #[cfg(test)]
@@ -767,6 +818,139 @@ mod tests {
             .collect();
         pids.sort_unstable();
         pids
+    }
+
+    #[test]
+    fn a_boost_has_no_output_device_only_when_windows_answers_with_none() {
+        use ::windows::Win32::Foundation::{E_ACCESSDENIED, E_FAIL, E_INVALIDARG};
+        const NONE: HRESULT = HRESULT(0x8007_0490_u32 as i32);
+        const SERVICE_NOT_RUNNING: HRESULT = HRESULT(0x8889_0010_u32 as i32);
+        assert_eq!(output_device(Ok(7)), Ok(7));
+        let answer = |code: HRESULT| output_device::<u32>(Err(code.into()));
+        assert_eq!(answer(NONE), Err(TapError::NoOutputDevice));
+        for code in [E_FAIL, E_ACCESSDENIED, E_INVALIDARG, SERVICE_NOT_RUNNING] {
+            assert_eq!(answer(code), Err(failed("find the output device", code)));
+        }
+    }
+
+    #[test]
+    fn a_link_thread_that_cannot_start_keeps_the_code_of_windows() {
+        use std::io::{Error, ErrorKind};
+        const NOT_ENOUGH_MEMORY: i32 = 8;
+        const NO_MORE_THREADS: i32 = 164;
+        let told = |error: Error| not_spawned(&error);
+        for code in [NOT_ENOUGH_MEMORY, NO_MORE_THREADS, 0, i32::MAX, -1] {
+            let error = told(Error::from_raw_os_error(code));
+            assert_eq!(error, failed("start the boost thread", HRESULT(code)));
+            assert_eq!(model::boost_retry(&error), model::BOOST_RETRY);
+        }
+        for without_code in [ErrorKind::OutOfMemory.into(), Error::other("no code")] {
+            assert_eq!(
+                told(without_code),
+                failed("start the boost thread", HRESULT(0))
+            );
+        }
+        assert_eq!(
+            told(Error::from_raw_os_error(NOT_ENOUGH_MEMORY)).to_string(),
+            "the audio system could not start the boost thread (error 0x00000008)"
+        );
+    }
+
+    #[test]
+    fn an_activation_without_an_audio_client_keeps_the_code_of_windows() {
+        use ::windows::Win32::Foundation::E_NOINTERFACE;
+        const STEP: &str = "capture the app's sound";
+        let (done, _completed) = mpsc::channel();
+        let handler: IActivateAudioInterfaceCompletionHandler = Activated(done).into();
+        let other: IUnknown = handler.cast().unwrap();
+        let told = |activated| loopback_client(activated).err();
+        assert_eq!(told(Some(other)), Some(failed(STEP, E_NOINTERFACE)));
+        assert_eq!(told(None), Some(failed(STEP, HRESULT(0))), "no object");
+        assert_eq!(
+            model::boost_retry(&failed(STEP, E_NOINTERFACE)),
+            model::BOOST_RETRY
+        );
+    }
+
+    #[test]
+    fn a_link_thread_that_cannot_be_prepared_keeps_the_code_of_windows() {
+        use ::windows::Win32::Foundation::{E_OUTOFMEMORY, E_UNEXPECTED};
+        use anyhow::Context as _;
+        const STEP: &str = "prepare the boost thread";
+        for code in [E_OUTOFMEMORY, E_UNEXPECTED, HRESULT(0)] {
+            let answer: ::windows::core::Result<()> = Err(code.into());
+            let bare = anyhow::Error::from(::windows::core::Error::from(code));
+            let told = answer.context("initialising COM").unwrap_err();
+            assert_eq!(not_prepared(&bare), failed(STEP, code));
+            assert_eq!(not_prepared(&told), failed(STEP, code), "with a context");
+            assert_eq!(model::boost_retry(&not_prepared(&told)), model::BOOST_RETRY);
+        }
+        assert_eq!(
+            not_prepared(&anyhow::anyhow!("no code")),
+            failed(STEP, HRESULT(0))
+        );
+    }
+
+    #[test]
+    fn a_link_without_its_audio_priority_says_so_with_the_code_of_windows() {
+        const NO_SUCH_TASK: HRESULT = HRESULT(0x8007_060E_u32 as i32);
+        const ACCESS_DENIED: HRESULT = HRESULT(0x8007_0005_u32 as i32);
+        for (code, shown) in [
+            (NO_SUCH_TASK, "0x8007060e"),
+            (ACCESS_DENIED, "0x80070005"),
+            (HRESULT(0), "0x00000000"),
+        ] {
+            assert_eq!(
+                no_priority_line(&code.into()),
+                format!(
+                    "an app's capture goes on without the priority: the audio system could not \
+                     give the boost thread its audio priority (error {shown})"
+                )
+            );
+        }
+    }
+
+    #[test]
+    fn a_link_that_ends_says_which_step_failed_and_the_code_of_windows() {
+        const INVALIDATED: HRESULT = HRESULT(0x8889_0004_u32 as i32);
+        assert_eq!(end_line(Ok(())), None, "it goes on");
+        let line = |step, code| end_line(Err(failed(step, code)));
+        assert_eq!(
+            line(CAPTURE_ON, INVALIDATED).as_deref(),
+            Some(
+                "an app's capture ended: the audio system could not go on capturing the app's \
+                 sound (error 0x88890004)"
+            )
+        );
+        assert_eq!(
+            line(PLAY_ON, INVALIDATED).as_deref(),
+            Some(
+                "an app's capture ended: the audio system could not go on playing the app's \
+                 sound (error 0x88890004)"
+            )
+        );
+        assert_eq!(
+            line(CAPTURE_ON, HRESULT(0)).as_deref(),
+            Some(
+                "an app's capture ended: the audio system could not go on capturing the app's \
+                 sound (error 0x00000000)"
+            ),
+            "an error without a code still ends it with a line"
+        );
+    }
+
+    #[test]
+    fn a_link_that_ended_is_tried_again_like_an_end_without_a_reason() {
+        for step in [CAPTURE_ON, PLAY_ON] {
+            for code in [HRESULT(0x8889_0004_u32 as i32), HRESULT(0)] {
+                let error = failed(step, code);
+                assert_eq!(model::boost_retry(&error), model::BOOST_RETRY);
+                assert_eq!(
+                    model::boost_problem(&error),
+                    Some(crate::audio::BoostProblem::CaptureFailed)
+                );
+            }
+        }
     }
 
     #[test]

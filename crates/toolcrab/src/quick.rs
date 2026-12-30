@@ -1,10 +1,9 @@
 //! The quick strip above the tabs, in the popover and the island: the items the user chose
 //! (`[popover] quick`, `[island] quick`) among the features' quick items
-//! (`FeatureUi::quick_items`), built from the running features, plus those that show by
-//! themselves (`FeatureUi::automatic_quick`: the timer while a timer exists, Pause and Stop
-//! reading while a reading runs, the media controls while something plays or always where nothing hears what
-//! plays; in the island, not while its widget panel shows them), and in the island the attention indicator while something needs
-//! attention (the popover has its own row).
+//! ([`toolcrab_ui::feature::FeatureUi::quick_items`]), built from the running features, plus those
+//! that show by themselves ([`toolcrab_ui::feature::FeatureUi::automatic_quick`]; in the island,
+//! not while its widget panel shows them), and in the island the attention indicator while
+//! something needs attention (the popover has its own row).
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -28,7 +27,7 @@ pub fn items() -> Vec<QuickSpec> {
 }
 
 /// Shown when the config does not say, in this order. A saved list gets an item made a default
-/// later once, at load (`settings_commands::offer_new_defaults`).
+/// later once, at load ([`crate::settings_commands::offer_new_defaults`]).
 pub fn defaults() -> Vec<&'static str> {
     items()
         .into_iter()
@@ -53,7 +52,7 @@ impl Place {
     }
 }
 
-/// The key of the chosen items in the section of a `Place`.
+/// The key of the chosen items in the section of a [`Place`].
 pub(crate) const KEY: &str = "quick";
 
 /// `[<place>] quick` for the settings registry.
@@ -122,10 +121,9 @@ fn configured(place: Place, settings: &Settings) -> Option<Vec<String>> {
     )
 }
 
-/// The ids shown: the chosen ones that are `available` and choosable (`items`), in their order
-/// (`defaults` when none are saved), then the `automatic` ones (in order) that are available
-/// and not chosen, and last the attention indicator when `attention`, which belongs to no
-/// feature.
+/// The ids shown: the chosen ones that are `available` and choosable ([`items`]), in their order
+/// (`defaults` when none are saved), then the `automatic` ones (in order) that are available and
+/// not chosen, and last the attention indicator when `attention`, which belongs to no feature.
 pub fn decide(
     configured: Option<&[String]>,
     defaults: &[&'static str],
@@ -259,7 +257,7 @@ fn saved_order(current: &[String], shown: &[gpui::SharedString]) -> Vec<String> 
     toolcrab_ui::sortable::merge_subset(current, &shown)
 }
 
-/// The shapes `build` gives the items `ids` now, for the height functions.
+/// The shapes [`build`] gives the items `ids` now, for the height functions.
 pub fn shapes(ids: &[&str], cx: &App) -> Vec<QuickShape> {
     let uis = cx.global::<UiRegistry>();
     ids.iter()
@@ -663,7 +661,10 @@ mod tests {
     }
 
     #[test]
-    #[allow(clippy::single_range_in_vec_init)]
+    #[expect(
+        clippy::single_range_in_vec_init,
+        reason = "a row with one container is a list of one range, not of its indices"
+    )]
     fn shapes_match_the_built_items() {
         use toolcrab_timer::ui::logic::{quick_item_width, quick_width};
         use toolcrab_ui::{QuickKind, quick_layout, tokens};
@@ -712,7 +713,10 @@ mod tests {
     }
 
     #[test]
-    #[allow(clippy::single_range_in_vec_init)]
+    #[expect(
+        clippy::single_range_in_vec_init,
+        reason = "a row with one container is a list of one range, not of its indices"
+    )]
     fn every_item_at_once_takes_three_rows_in_either_popover() {
         use toolcrab_ui::quick_layout;
         let shapes: Vec<QuickShape> = crate::features::uis()

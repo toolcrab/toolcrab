@@ -1,12 +1,11 @@
 //! A feature's floating panel window: borderless, transparent, never taking the focus, at the
-//! bottom centre of the primary display or by the text caret (`PanelPlace`). The feature says
-//! each time what it wants (`Wanted`: up or not, the shape it is sized for, the caret anchor);
-//! `place` opens, resizes or closes the window to match (`window_step`). Helpers read the app in
-//! front (`watch_front`) and the caret (`read_caret`) off the main thread. The panels share one
-//! place: each says how firmly it claims it (`claim`) and shows only while it `holds` it; the
-//! frame of the one shown there is kept (`shown_panel_frame`). A
-//! popup at a text selection (`PopupWindow`, its frame by `selection_frame`) has a window of
-//! its own outside that place.
+//! bottom centre of the primary display or by the text caret ([`PanelPlace`]). The feature says
+//! each time what it wants ([`Wanted`]: up or not, the shape it is sized for, the caret anchor);
+//! [`place`] opens, resizes or closes the window to match ([`window_step`]). Helpers read the app
+//! in front ([`watch_front`]) and the caret ([`read_caret`]) off the main thread. The panels share
+//! one place: each says how firmly it claims it ([`claim`]) and shows only while it [`holds`] it;
+//! the frame of the one shown there is kept ([`shown_panel_frame`]). A popup at a text selection
+//! ([`PopupWindow`], its frame by [`selection_frame`]) has a window of its own outside that place.
 
 use std::rc::Rc;
 use std::time::Duration;
@@ -25,7 +24,7 @@ pub const MARGIN: f64 = 24.0;
 pub const CARET_GAP: f64 = 8.0;
 /// Space between a popup at a selection and the selection (or the pointer).
 const SELECTION_GAP: f64 = 8.0;
-/// How often `watch_front` reads the app in front.
+/// How often [`watch_front`] reads the app in front.
 const FRONT_POLL: Duration = Duration::from_millis(250);
 
 /// Whether the caret is to be read for a new panel: the user chose it, this session offers it,
@@ -39,9 +38,9 @@ pub fn reads_caret(place: PanelPlace, offered: bool, toolcrab_active: bool) -> b
 pub enum Anchor {
     /// The bottom centre of this visible area; the bottom edge stays whatever the height.
     BottomCentre(ScreenRect),
-    /// `side` of `caret`, inside `visible` (the caret's display); the edge toward the caret
-    /// stays whatever the height. `caret` is the band kept clear (`caret_clearance`): the
-    /// caret's line or its whole one-line field.
+    /// `side` of `caret`, inside `visible` (the caret's display); the edge toward the caret stays
+    /// whatever the height. `caret` is the band kept clear
+    /// ([`toolcrab_platform::caret_clearance`]): the caret's line or its whole one-line field.
     Caret {
         caret: ScreenRect,
         visible: ScreenRect,
@@ -49,12 +48,13 @@ pub enum Anchor {
     },
 }
 
-/// The frame of a popup of `size` points by a text selection (`near_selection`): `selection` is
-/// its rect when the app gives one, `pointer` where the selecting button went up (global
-/// points). It is on the display holding `pointer`, or on the primary display (the first of
-/// `displays`) when it is off every display; `None` without a display. Its point `lead` points
-/// from its left edge goes at `pointer`'s x as far as the selection's edges and the display let
-/// it. `side` is the side of the selection it goes on when it can.
+/// The frame of a popup of `size` points by a text selection
+/// ([`toolcrab_platform::near_selection`]): `selection` is its rect when the app gives one,
+/// `pointer` where the selecting button went up (global points). It is on the display holding
+/// `pointer`, or on the primary display (the first of `displays`) when it is off every display;
+/// `None` without a display. Its point `lead` points from its left edge goes at `pointer`'s x as
+/// far as the selection's edges and the display let it. `side` is the side of the selection it goes
+/// on when it can.
 pub fn selection_frame(
     selection: Option<ScreenRect>,
     pointer: (f64, f64),
@@ -74,8 +74,9 @@ pub fn selection_frame(
     ))
 }
 
-/// The frame of a result window of `size` points by a text selection (`below_selection`), at
-/// least `floor` points tall: `selection`, `pointer` and the display as for `selection_frame`.
+/// The frame of a result window of `size` points by a text selection
+/// ([`toolcrab_platform::below_selection`]), at least `floor` points tall: `selection`, `pointer`
+/// and the display as for [`selection_frame`].
 pub fn result_frame(
     selection: Option<ScreenRect>,
     pointer: (f64, f64),
@@ -152,7 +153,7 @@ pub enum Firmness {
     /// Gives the place to any firmer claim and gets it back when that one ends.
     Yields,
     /// Holds the place against a yielding claim; gives it up to one that takes it, and when an
-    /// occupant it hides asks it back (`ask_back`).
+    /// occupant it hides asks it back ([`ask_back`]).
     Holds,
     /// Takes the place from every other claim.
     Takes,
@@ -201,7 +202,7 @@ struct Seat {
     claims: Claims,
     replace: Vec<(Occupant, Replace)>,
     give_up: Vec<(Occupant, Replace)>,
-    /// The panel window shown at the place and the frame `place` last put it at.
+    /// The panel window shown at the place and the frame [`place`] last put it at.
     shown: Option<(WindowId, ScreenRect)>,
 }
 
@@ -238,16 +239,16 @@ pub fn on_turn(who: Occupant, replace: impl Fn(&mut App) + 'static, cx: &mut App
         .push((who, Rc::new(replace)));
 }
 
-/// Sets how `who` gives the place up when an occupant it hides asks it back (`ask_back`); it
-/// ends its claim, now or later. Call once per occupant.
+/// Sets how `who` gives the place up when an occupant it hides asks it back ([`ask_back`]); it ends
+/// its claim, now or later. Call once per occupant.
 pub fn on_ask_back(who: Occupant, give_up: impl Fn(&mut App) + 'static, cx: &mut App) {
     cx.default_global::<Seat>()
         .give_up
         .push((who, Rc::new(give_up)));
 }
 
-/// Asks the place back for `who`, which claims it but another occupant holds: the holder gives
-/// it up (`on_ask_back`). Whether `who` was hidden so.
+/// Asks the place back for `who`, which claims it but another occupant holds: the holder gives it
+/// up ([`on_ask_back`]). Whether `who` was hidden so.
 pub fn ask_back(who: Occupant, cx: &mut App) -> bool {
     let Some(seat) = cx.try_global::<Seat>() else {
         return false;
@@ -295,7 +296,7 @@ pub fn holds(who: Occupant, cx: &App) -> bool {
         .is_none_or(|holder| holder == who)
 }
 
-/// What `place` does to the panel's window.
+/// What [`place`] does to the panel's window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WindowStep {
     Keep,
@@ -323,7 +324,7 @@ pub fn window_step<S: PartialEq>(
 }
 
 /// A panel's window while it is open, with the shape `S` it was sized for and the frame it was
-/// placed at. Kept by the feature (in its global) and handed to `place` through an accessor.
+/// placed at. Kept by the feature (in its global) and handed to [`place`] through an accessor.
 pub struct PanelWindow<S> {
     open: Option<(WindowHandle<Root>, S, ScreenRect)>,
     /// A failure to open or place it was logged; later ones are not.
@@ -366,13 +367,13 @@ pub struct Wanted<S> {
     pub shape: S,
     /// `shape`'s size in points.
     pub size: (f64, f64),
-    /// The caret anchor read for the panel; `None` places it by `bottom_centre`.
+    /// The caret anchor read for the panel; `None` places it by [`bottom_centre`].
     pub caret: Option<Anchor>,
     /// The caret is still being read: the window waits for it before it opens.
     pub caret_pending: bool,
 }
 
-/// Opens, resizes or closes the window `slot` gives as `wanted` says (`window_step`), showing
+/// Opens, resizes or closes the window `slot` gives as `wanted` says ([`window_step`]), showing
 /// `view` once it opens. Without a display or a view, or where the window cannot be opened or
 /// placed, it stays as it is; the first such failure is logged, naming the panel `name`.
 pub fn place<S: Copy + PartialEq>(
@@ -442,10 +443,10 @@ pub struct PopupWindow {
     open: Option<Popup>,
     /// A failure to open or place it was logged; later ones are not.
     logged: bool,
-    /// The pointer passes through the window to what is under it, and it is in front of the
-    /// other popups and panels (`passing_pointer`).
+    /// The pointer passes through the window to what is under it, and it is in front of the other
+    /// popups and panels ([`Self::passing_pointer`]).
     passes_pointer: bool,
-    /// Where the window's last picture stays while its frame changes (`hold`).
+    /// Where the window's last picture stays while its frame changes ([`Self::hold`]).
     held: Held,
 }
 
@@ -456,9 +457,9 @@ struct Popup {
 }
 
 impl PopupWindow {
-    /// A popup the pointer passes through, as if it were not there: it takes no click and no
-    /// hover, so it only shows something, such as a tooltip. It is in front of the other popups
-    /// and panels (`toolcrab_platform::set_tip_frame`).
+    /// A popup the pointer passes through, as if it were not there: it takes no click and no hover,
+    /// so it only shows something, such as a tooltip. It is in front of the other popups and panels
+    /// ([`toolcrab_platform::set_tip_frame`]).
     pub fn passing_pointer() -> Self {
         Self {
             passes_pointer: true,
@@ -466,17 +467,17 @@ impl PopupWindow {
         }
     }
 
-    /// Keeps the window's last picture at `held` while a later `show` changes its frame, until
-    /// the view is drawn at the new size: the place the view lays its content out from.
+    /// Keeps the window's last picture at `held` while a later [`Self::show`] changes its frame,
+    /// until the view is drawn at the new size: the place the view lays its content out from.
     pub fn hold(&mut self, held: Held) {
         self.held = held;
     }
 
-    /// Shows `view` at `frame` (global points, as `selection_frame` gives); while it is up, the
-    /// same window moves there and shows `view` instead, and a window that cannot be placed
-    /// (closed from outside) gives way to a new one. Where no window can be opened or placed it
-    /// is closed; the first such failure is logged, naming the popup `name`. Not to be called
-    /// from a handler of the popup's own window, where that window cannot be placed.
+    /// Shows `view` at `frame` (global points, as [`selection_frame`] gives); while it is up, the
+    /// same window moves there and shows `view` instead, and a window that cannot be placed (closed
+    /// from outside) gives way to a new one. Where no window can be opened or placed it is closed;
+    /// the first such failure is logged, naming the popup `name`. Not to be called from a handler
+    /// of the popup's own window, where that window cannot be placed.
     pub fn show(&mut self, frame: ScreenRect, view: AnyView, name: &str, cx: &mut App) {
         let shown = match self.open.take() {
             Some(open) => {
@@ -525,9 +526,10 @@ impl PopupWindow {
 
     /// Closes the window if it is up. It may be called from the popup's own handlers: the window
     /// goes away at the end of the current update.
+    ///
+    /// Decision record: `docs/adr/0056-deferred-window-updates.md`.
     pub fn close(&mut self, cx: &mut App) {
         if let Some(open) = self.open.take() {
-            // GPUI holds a window out of reach while it handles that window's event.
             cx.defer(move |cx| remove(open.window, cx));
         }
     }
@@ -541,7 +543,10 @@ impl PopupWindow {
 }
 
 /// Opens a panel window showing `view` at `frame`, with the shell around the view, placed as
-/// `put` says; a window that cannot be placed is closed again.
+/// [`put`] says; a window that cannot be placed is closed again.
+///
+/// Decision record: `docs/adr/0064-panel-and-island-placement.md`.
+/// Decision record: `docs/adr/0074-theme-and-translucent-windows.md`.
 fn open_window(
     frame: ScreenRect,
     view: AnyView,
@@ -557,7 +562,6 @@ fn open_window(
         titlebar: None,
         kind: WindowKind::PopUp,
         focus: false,
-        // macOS shows it when it is placed (`set_panel_frame`), not at the first frame's spot.
         show: !cfg!(target_os = "macos"),
         is_movable: false,
         is_resizable: false,
@@ -571,7 +575,6 @@ fn open_window(
     });
     let window = cx.open_window(options, |window, cx| {
         crate::glass::follow(crate::glass::Place::Shaped, window, cx);
-        // The root's default, the theme background, would fill the window's clear corners too.
         cx.new(|cx| {
             crate::paste::report_focus(window, cx);
             Root::new(shell.clone(), window, cx).bg(gpui::transparent_black())
@@ -611,8 +614,10 @@ fn remove(window: WindowHandle<Root>, cx: &mut App) {
 }
 
 /// Places `window` at `frame`, in front of the other panels when `raised`
-/// (`toolcrab_platform::set_tip_frame`), its last picture `held` until it is drawn again, and
+/// ([`toolcrab_platform::set_tip_frame`]), its last picture `held` until it is drawn again, and
 /// lays it out for its new size.
+///
+/// Decision record: `docs/adr/0064-panel-and-island-placement.md`.
 fn put(
     window: WindowHandle<Root>,
     frame: ScreenRect,
@@ -627,9 +632,6 @@ fn put(
             } else {
                 toolcrab_platform::set_panel_frame(window, frame, held)?;
             }
-            // Windows reports the new size synchronously, while this update holds the app, so
-            // GPUI's resize handler cannot run and would keep laying out the old size. macOS
-            // places the window on the next turn, and GPUI's handler then runs.
             #[cfg(not(target_os = "macos"))]
             window.bounds_changed(cx);
             #[cfg(target_os = "macos")]
@@ -639,12 +641,14 @@ fn put(
         .and_then(|placed| placed)
 }
 
-/// Reads the app in front every `FRONT_POLL` and hands it to `on_front`, until the task is dropped.
+/// Reads the app in front every [`FRONT_POLL`] and hands it to `on_front`, until the task is
+/// dropped.
+///
+/// Decision record: `docs/adr/0062-main-thread-boundary.md`.
 pub fn watch_front(cx: &mut App, on_front: impl Fn(Option<AppId>, &mut App) + 'static) -> Task<()> {
     cx.spawn(async move |cx| {
         loop {
             cx.background_executor().timer(FRONT_POLL).await;
-            // Off the main thread: on X11 this asks the X server.
             let front = cx
                 .background_executor()
                 .spawn(async { toolcrab_platform::frontmost_app() })
@@ -654,15 +658,16 @@ pub fn watch_front(cx: &mut App, on_front: impl Fn(Option<AppId>, &mut App) + 's
     })
 }
 
-/// Reads the caret once and hands its anchor for a panel up to `height` tall (`caret_anchor`)
-/// to `done`; dropping the task drops the read.
+/// Reads the caret once and hands its anchor for a panel up to `height` tall ([`caret_anchor`]) to
+/// `done`; dropping the task drops the read.
+///
+/// Decision record: `docs/adr/0062-main-thread-boundary.md`.
 pub fn read_caret(
     height: f64,
     cx: &mut App,
     done: impl FnOnce(Option<Anchor>, &mut App) + 'static,
 ) -> Task<()> {
     cx.spawn(async move |cx| {
-        // Off the main thread: it asks the focused app, which may be slow.
         let caret = cx
             .background_executor()
             .spawn(async { toolcrab_platform::caret() })
@@ -760,7 +765,6 @@ mod tests {
             Some(Anchor::Caret { visible, .. }) => visible,
             other => panic!("{other:?}"),
         };
-        // The caret's centre decides: 1279 + 2 / 2 is the second display's left edge.
         assert_eq!(visible_of(rect(1279.0, 300.0, 2.0, 18.0)), desk[1].visible);
         assert_eq!(visible_of(rect(1278.0, 300.0, 2.0, 18.0)), desk[0].visible);
         assert_eq!(
@@ -907,7 +911,6 @@ mod tests {
             display(2, rect(-1920.0, -280.0, 1920.0, 1080.0)),
         ];
         let lines = Some(rect(-900.0, 300.0, 400.0, 36.0));
-        // On the primary the selection would count as none and the frame be pushed to x 0.
         assert_eq!(
             selection_frame(
                 lines,
@@ -1031,11 +1034,11 @@ mod tests {
         }
     }
 
+    /// Decision record: `docs/adr/0073-tests-on-every-system.md`.
     #[gpui::test]
     fn a_show_that_cannot_place_the_popup_leaves_no_window_logs_once_and_claims_nothing(
         cx: &mut gpui::TestAppContext,
     ) {
-        // The test platform's windows have no native handle, so placing one fails.
         let mut popup = PopupWindow::default();
         cx.update(|cx| {
             claim(Occupant::Dictation, Some(Firmness::Holds), cx);
@@ -1083,7 +1086,6 @@ mod tests {
         });
         cx.run_until_parked();
         cx.update(|cx| {
-            // The test platform's windows have no native handle, so placing one fails.
             assert_eq!(slot(cx).frame(), None, "not placed: no frame");
             let at = frame(Anchor::BottomCentre(visible), (200.0, 100.0));
             let view: AnyView = cx.new(|_| Blank).into();
@@ -1121,7 +1123,6 @@ mod tests {
                 .expect("opened")
             };
             let (first, other) = (open(), open());
-            // The test platform cannot place a window: put as `place` puts one.
             slot(cx).open = Some((first, 1, at));
             record_shown(first, at, cx);
             assert_eq!(shown_panel_frame(cx), Some(at));

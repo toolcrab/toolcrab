@@ -1,5 +1,5 @@
 //! Which part of a pasteboard change Toolcrab records, and the order it is read in. Pure:
-//! the caller lists the types the pasteboard holds and fetches through `RawPasteboard`. A
+//! the caller lists the types the pasteboard holds and fetches through [`RawPasteboard`]. A
 //! copy that refers to files (file URLs, the old file-name list, or a file promise) is never
 //! recorded as an image: apps put the file's icon next to such references, and that icon is
 //! not what the user copied.
@@ -85,7 +85,7 @@ pub enum Marker {
     Transient,
 }
 
-/// The marker among `types`; `Concealed` wins over `Transient`.
+/// The marker among `types`; [`Marker::Concealed`] wins over [`Marker::Transient`].
 pub fn marker<'a>(types: impl IntoIterator<Item = &'a str>, kinds: &Kinds) -> Option<Marker> {
     let mut found = None;
     for kind in types {
@@ -138,14 +138,13 @@ pub fn read_as<'a>(types: impl IntoIterator<Item = &'a str>, kinds: &Kinds) -> R
     }
 }
 
-/// The fetches `read_offer` makes from one pasteboard system; each reads the pasteboard as it
+/// The fetches [`read_offer`] makes from one pasteboard system; each reads the pasteboard as it
 /// is now.
 pub trait RawPasteboard {
     /// Paths of every item that carries a file URL; `None` when there are none.
     fn files(&self) -> Option<Vec<PathBuf>>;
     /// The image as PNG bytes; `None` when there is no image to read.
     fn image_png(&self) -> Result<Option<Vec<u8>>>;
-    /// The plain text.
     fn text(&self) -> Option<String>;
     /// The app that named itself as the copy's source.
     fn source_app(&self) -> Option<AppId>;
@@ -157,7 +156,7 @@ pub trait RawPasteboard {
 
 /// Reads the one form worth keeping from a pasteboard that lists `types` (every type of every
 /// item). A marked copy is not fetched at all; a form that was listed but cannot be fetched
-/// reads as `Empty`.
+/// reads as [`PasteboardRead::Empty`].
 pub fn read_offer(
     types: &[String],
     kinds: &Kinds,
@@ -171,7 +170,6 @@ pub fn read_offer(
     let content = match read_as(types.iter().map(String::as_str), kinds) {
         ReadAs::Files => match raw.files() {
             Some(files) => PasteboardContent::Files(files),
-            // File references we cannot turn into paths: nothing, never their icon.
             None => return Ok(PasteboardRead::Empty),
         },
         ReadAs::Image => match raw.image_png()? {
@@ -244,8 +242,6 @@ mod tests {
     fn real_image_copies_stay_images() {
         assert_eq!(read_as([PNG], &MACOS), ReadAs::Image, "a screenshot");
         assert_eq!(read_as([TIFF], &MACOS), ReadAs::Image);
-        // "Copy Image" in a browser: the image plus the page's URL as text and as a web URL
-        // (public.url), never a file URL.
         assert_eq!(
             read_as([TIFF, TEXT, "public.url", "public.html"], &MACOS),
             ReadAs::Image

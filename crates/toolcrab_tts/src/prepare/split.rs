@@ -185,6 +185,8 @@ pub(super) struct Joins {
 /// Whether `before`, a sentence that ends with a lone dot, goes on into `after`, the next one, by
 /// `joins`. With [`Joins::ordinal_dot`], a dot after 1–3 digits not after a letter, `:` or `,`
 /// goes on before a letter ("am 8. Dezember").
+///
+/// Decision record: `docs/adr/0103-tts-numbers-only-when-sure.md`.
 pub(super) fn goes_on(before: &[Ch], after: &[Ch], joins: &Joins) -> bool {
     let [.., last_but_one, last] = before else {
         return false;
@@ -218,7 +220,6 @@ pub(super) fn goes_on(before: &[Ch], after: &[Ch], joins: &Joins) -> bool {
         if !joins.ordinal_dot {
             return false;
         }
-        // After `:` or `,` it is a time or a decimal, after a letter a code.
         let lead = (before.len() - digits).checked_sub(1).map(|k| before[k].c);
         let free = lead.is_none_or(|c| !c.is_alphanumeric() && !":,".contains(c));
         return digits <= 3 && free && !next.is_empty();
@@ -324,7 +325,6 @@ mod tests {
             ),
             ("本当？はい！そうです", &["本当？", "はい！", "そうです"]),
             ("本当？！ はい。", &["本当？！", "はい。"]),
-            // A quote that the sentence goes on after does not end it.
             (
                 "始め。「行こう。」と彼は言った。",
                 &["始め。", "「行こう。」と彼は言った。"],
@@ -333,13 +333,11 @@ mod tests {
                 "彼は「はい。」って言った。",
                 &["彼は「はい。」って言った。"],
             ),
-            // Closing brackets stay with their sentence.
             ("「行こう。」 次。", &["「行こう。」", "次。"]),
             ("「行こう。」「はい。」", &["「行こう。」", "「はい。」"]),
             ("（はい。）", &["（はい。）"]),
             ("「はい。」OK.", &["「はい。」", "OK."]),
             ("終わり。", &["終わり。"]),
-            // Mixed with Latin: a Latin mark still needs a capital after it.
             ("OK. はい。done. Next", &["OK. はい。", "done.", "Next"]),
         ];
         for (text, expected) in cases {

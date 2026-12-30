@@ -21,7 +21,6 @@ pub fn fold(text: &str) -> String {
     for c in text.chars() {
         match c {
             '\u{307}' | '\u{200e}' | '\u{200f}' => {}
-            // A mark that has no composed letter with the Latin one before it.
             '\u{300}'..='\u{36f}' if folded.ends_with(|c: char| c.is_ascii_alphabetic()) => {}
             'ё' => folded.push('е'),
             'ґ' => folded.push('г'),

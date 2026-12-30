@@ -26,9 +26,9 @@ pub struct Facts {
     pub login_item: Option<LoginItem>,
     pub capabilities: Capabilities,
     /// The checks of the undocumented sound interfaces, by name (Windows only,
-    /// `toolcrab_platform::interface_checks`).
+    /// [`toolcrab_platform::interface_checks`]).
     pub interfaces: Vec<(&'static str, &'static str)>,
-    /// The permissions this OS asks for (`permission_states`), in `Need::ALL` order.
+    /// The permissions this OS asks for ([`permission_states`]), in [`Need::ALL`] order.
     pub permissions: Vec<(Need, Permission)>,
     pub dirs: [(&'static str, DirState); 5],
 }
@@ -89,7 +89,7 @@ pub(crate) fn app_state() -> AppState {
     }
 }
 
-/// The permissions of the shared list (`permissions::Need`) that the OS `os` asks for, each as
+/// The permissions of the shared list ([`Need`]) that the OS `os` asks for, each as
 /// `read` says.
 pub fn permission_states(os: &str, read: impl Fn(Need) -> Permission) -> Vec<(Need, Permission)> {
     Need::ALL
@@ -155,7 +155,7 @@ pub fn os_text(os: &str, os_version: Option<&str>, arch: &str) -> String {
     format!("{os} {} ({arch})", os_version.unwrap_or("unknown"))
 }
 
-/// `os_text` of this machine.
+/// [`os_text`] of this machine.
 pub fn this_os_text() -> String {
     os_text(
         toolcrab_platform::os_words().name,
@@ -164,7 +164,7 @@ pub fn this_os_text() -> String {
     )
 }
 
-/// The head of `text`: version, OS, session, app and login entry, for an issue report.
+/// The head of [`text`]: version, OS, session, app and login entry, for an issue report.
 pub fn summary(facts: &Facts) -> String {
     let mut text = format!(
         "Toolcrab {} ({})\nOS: {}\n",
@@ -203,7 +203,7 @@ pub fn text(facts: &Facts) -> String {
     text
 }
 
-/// The report as one JSON object, with the same words as `text`.
+/// The report as one JSON object, with the same words as [`text`].
 pub fn json(facts: &Facts) -> Value {
     let object = |rows: Vec<(&str, String)>| {
         Value::Object(

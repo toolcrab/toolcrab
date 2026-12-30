@@ -1,7 +1,8 @@
 //! Remembered app volumes, balances and equalizers (a preset, a custom curve or points):
-//! `<dir>/volumes.json`, keyed by the text form of each app's `AppId` (the bundle id on macOS),
-//! and the master equalizer and the user's own presets at the top. Apps at 100 %, not muted, at the centre, following the
-//! master equalizer and without a custom curve or points are not stored.
+//! `<dir>/volumes.json`, keyed by the text form of each app's [`toolcrab_platform::AppId`] (the
+//! bundle id on macOS), and the master equalizer and the user's own presets at the top. Apps at
+//! 100 %, not muted, at the centre, following the master equalizer and without a custom curve or
+//! points are not stored.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -81,7 +82,7 @@ impl VolumeStore {
         self.dir.join("volumes.json")
     }
 
-    /// The stored volumes (see `load_all`).
+    /// The stored volumes (see [`Self::load_all`]).
     pub fn load(&self) -> Result<BTreeMap<String, Setting>> {
         self.load_all().map(|saved| saved.apps)
     }
@@ -145,7 +146,6 @@ impl VolumeStore {
 
 fn saved_of(file: VolumesFile) -> Saved {
     let presets = file.equalizer_presets;
-    // An out-of-range value written by hand is brought back into range.
     let app = |setting: Setting| Setting {
         equalizer: setting.equalizer.and_then(|choice| presets.resolve(choice)),
         ..setting.with_volume(i64::from(setting.volume))
@@ -649,7 +649,6 @@ mod tests {
         let dir = TempDir::new("vol-eq-huge");
         let store = VolumeStore::new(dir.path().to_path_buf());
         let digits = "9".repeat(400);
-        // Around the largest f32 (3.4028e38) and the largest f64 (1.7977e308).
         for huge in [
             "1e30", "3.4e38", "3.5e38", "1.7e308", "1.8e308", "1e999", &digits,
         ] {
@@ -1090,7 +1089,6 @@ mod tests {
     fn a_preset_the_file_does_not_have_follows_the_master_and_the_master_is_flat() {
         let dir = TempDir::new("vol-unknown-preset");
         let store = VolumeStore::new(dir.path().to_path_buf());
-        // Id 2 is a repeated name and id 5 a bad entry: both are left out.
         let presets = r#"[{"id":1,"name":"Night","bands":[1,1,1,1,1,1,1,1,1,1]},
             {"id":2,"name":"night","points":[]},{"id":5,"name":"Bad"}]"#;
         for unknown in [

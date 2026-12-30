@@ -28,7 +28,7 @@
 //! Calls are blocking and single-threaded: each [`Connection`] waits for the reply of one
 //! request at a time and queues what the server sends meanwhile. Use one connection per
 //! [`RecordStream`]. To wait with a limit, use [`Connection::next_event_timeout`] or
-//! [`RecordStream::read_timeout`]; to stop a reader on another thread, see [`unix`].
+//! [`RecordStream::read_timeout`]; to stop a reader on another thread, see the `unix` module.
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]

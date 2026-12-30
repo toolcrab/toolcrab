@@ -31,8 +31,7 @@ impl TryFrom<Pid> for i32 {
     }
 }
 
-/// How to end a process. macOS sends SIGTERM / SIGKILL; Windows will post WM_CLOSE / call
-/// TerminateProcess.
+/// How to end a process: SIGTERM / SIGKILL on Unix, `WM_CLOSE` / `TerminateProcess` on Windows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum StopMode {
     /// The process may clean up, or ignore the request.
@@ -42,7 +41,7 @@ pub enum StopMode {
 }
 
 /// A polite stop that cannot reach the process (on Windows: it has no window to close); only
-/// `StopMode::Force` can end it. Never returned on Unix, where SIGTERM always goes.
+/// [`StopMode::Force`] can end it. Never returned on Unix, where SIGTERM always goes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ForceNeeded;
 

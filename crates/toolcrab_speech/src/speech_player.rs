@@ -2,13 +2,11 @@
 //! time ([`Clip`]: samples, where its sentences start, whether it ends a paragraph), and the
 //! stream ends only when the caller says so.
 //!
-//! Each unit is trimmed of silence (a drift below hearing counts as silence) at both ends and of
-//! a click or a breath at either end of its speech, its long silences inside shortened, faded in
-//! and out over 8 ms and levelled to one loudness; then it is time-stretched to the
-//! speed (pitch kept, `wsola`; at 1x it is copied as it is) and followed by a pause of exact
-//! length, divided by the speed. A feeder thread renders into the output's ring through the
-//! same `Resampler` as the dictation player; the controls lock the same state and act at once.
-//! The audio callback only drains the ring.
+//! Each unit is trimmed of silence (a drift below hearing counts as silence) at both ends and of a
+//! click or a breath at either end of its speech, its long silences inside shortened, faded in and
+//! out over 8 ms and levelled to one loudness; then it is time-stretched to the speed (pitch kept,
+//! `wsola`; at 1x it is copied as it is) and followed by a pause of exact length, divided by the
+//! speed.
 
 use std::collections::VecDeque;
 use std::num::{NonZeroU16, NonZeroU32};
@@ -31,23 +29,23 @@ use crate::wav::{I16_FULL_SCALE, i16_to_f32};
 /// Slowest and fastest speed; [`SpeechPlayer::set_speed`] clamps to them.
 pub const MIN_SPEED: f32 = 0.5;
 pub const MAX_SPEED: f32 = 2.0;
-/// The feeder's wait while paused, instead of `TICK`: every change it must act on wakes it at
+/// The feeder's wait while paused, instead of [`TICK`]: every change it must act on wakes it at
 /// once; an output error, which does not, is reported within this time.
 const PAUSED_TICK: Duration = Duration::from_secs(1);
 
 /// The silence trim looks at windows this long; which windows are speech is told by
-/// [`speech_windows`] (`TRIM_LEVEL`, `HIGH_PASS_HZ`). It keeps `KEEP_BEFORE_MS` before the first
-/// speech window and `KEEP_AFTER_MS` after the last.
+/// [`speech_windows`] ([`TRIM_LEVEL`], [`HIGH_PASS_HZ`]). It keeps [`KEEP_BEFORE_MS`] before the
+/// first speech window and [`KEEP_AFTER_MS`] after the last.
 const TRIM_WINDOW_MS: u32 = 10;
 const TRIM_LEVEL: f32 = 0.02;
 const KEEP_BEFORE_MS: u32 = 30;
 const KEEP_AFTER_MS: u32 = 60;
-/// A run of speech windows at an end at most `BURST_MS` long, at least `GAP_MS` of silence
-/// away from more speech, is a click of the model, not speech: the trim drops it.
+/// A run of speech windows at an end at most `BURST_MS` long, at least [`GAP_MS`] of silence away
+/// from more speech, is a click of the model, not speech: the trim drops it.
 const BURST_MS: u32 = 50;
 const GAP_MS: u32 = 150;
-/// Such a run at most `BREATH_MS` long whose RMS is under `BREATH_RMS` of the speech windows'
-/// RMS is a breath the model adds: the trim drops it, and the silence it would keep with it.
+/// Such a run at most `BREATH_MS` long whose RMS is under [`BREATH_RMS`] of the speech windows' RMS
+/// is a breath the model adds: the trim drops it, and the silence it would keep with it.
 const BREATH_MS: u32 = 500;
 const BREATH_RMS: f32 = 0.45;
 /// Corner of the high-pass the trim also looks through: some voices carry a drift of a few
@@ -58,9 +56,8 @@ const HIGH_PASS_HZ: f32 = 40.0;
 /// (640 ms) and above the paragraph pause.
 const MAX_INNER_SILENCE_MS: u32 = 800;
 const FADE_MS: u32 = 8;
-/// Loudness: the RMS of a unit goes to 2600 of 16-bit full scale unless that would lift its
-/// peak above 30000 (so it never clips) or the gain above `MAX_GAIN` (a near-silent unit stays
-/// quiet).
+/// Loudness: the RMS of a unit goes to 2600 of 16-bit full scale unless that would lift its peak
+/// above 30000 (so it never clips) or the gain above [`MAX_GAIN`] (a near-silent unit stays quiet).
 const TARGET_RMS: f32 = 2600.0 / I16_FULL_SCALE;
 const PEAK_LIMIT: f32 = 30000.0 / I16_FULL_SCALE;
 const MAX_GAIN: f32 = 10.0;
@@ -126,29 +123,29 @@ pub enum SpeechEvent {
     /// The playback is now in this sentence: it crossed into it (each sentence crossed is
     /// reported, in order) or jumped to it.
     Sentence(Sentence),
-    /// `true`: every unit given was played, the pause after the last one too, and no `end`
-    /// came: silence plays until the next unit. `false`: that is over, as sound plays again, the
-    /// player paused or was cleared. Told on each change, never `true` while paused or before a
-    /// unit came.
+    /// `true`: every unit given was played, the pause after the last one too, and no
+    /// [`SpeechPlayer::end`] came: silence plays until the next unit. `false`: that is over, as
+    /// sound plays again, the player paused or was cleared. Told on each change, never `true` while
+    /// paused or before a unit came.
     Waiting(bool),
-    /// The playback ended by itself, once: everything up to `end` was played, or the output
-    /// failed. Nothing is reported after it.
+    /// The playback ended by itself, once: everything up to [`SpeechPlayer::end`] was played, or
+    /// the output failed. Nothing is reported after it.
     End(PlayEnd),
 }
 
 /// A speech playback. Dropping it stops it like [`SpeechPlayer::stop`].
 pub struct SpeechPlayer {
     inner: Arc<Mutex<Inner>>,
-    /// The speech's sample rate, as given to `start`.
+    /// The speech's sample rate, as given to [`SpeechPlayer::start`].
     rate: u32,
     stop: Arc<AtomicBool>,
     feeder: Option<JoinHandle<()>>,
 }
 
 impl SpeechPlayer {
-    /// Starts an empty stream of `rate` Hz audio on `output`; until a clip comes it plays
-    /// silence. `speed` as [`SpeechPlayer::set_speed`]; a non-finite speed is 1x. `on_event`
-    /// runs on the feeder thread, never after `stop` returns; it may drop or stop the player.
+    /// Starts an empty stream of `rate` Hz audio on `output`; until a clip comes it plays silence.
+    /// `speed` as [`SpeechPlayer::set_speed`]; a non-finite speed is 1x. `on_event` runs on the
+    /// feeder thread, never after [`SpeechPlayer::stop`] returns; it may drop or stop the player.
     pub fn start(
         mut output: Box<dyn Output>,
         rate: u32,
@@ -232,7 +229,7 @@ impl SpeechPlayer {
         }
     }
 
-    /// Adds the next unit. A clip after `end` is ignored.
+    /// Adds the next unit. A clip after [`SpeechPlayer::end`] is ignored.
     pub fn push(&self, clip: Clip) {
         let unit = Unit::new(clip, self.rate);
         let mut inner = lock(&self.inner);
@@ -279,9 +276,8 @@ impl SpeechPlayer {
     }
 
     /// Sets the speed: 1.0 plays the units as they are, 2.0 twice as fast at the same pitch;
-    /// clamped to [`MIN_SPEED`]..=[`MAX_SPEED`], a non-finite value is ignored. Heard within
-    /// about 300 ms (the ring's 250 ms, the pending block and the stretcher's held-back
-    /// output); the pauses still to come follow the new speed.
+    /// clamped to [`MIN_SPEED`]..=[`MAX_SPEED`], a non-finite value is ignored. Heard within about
+    /// 300 ms; the pauses still to come follow the new speed.
     pub fn set_speed(&self, speed: f32) {
         let Some(speed) = clamp_speed(speed) else {
             return;
@@ -296,9 +292,9 @@ impl SpeechPlayer {
         lock(&self.inner).pauses = pauses;
     }
 
-    /// Jumps to the start of the current sentence, or to the one before it when the current
-    /// one started less than [`PREVIOUS_GRACE_MS`] ago (as heard). Paused stays paused. When
-    /// the output cannot start again, the playback ends with `End(PlayEnd::Failed)`.
+    /// Jumps to the start of the current sentence, or to the one before it when the current one
+    /// started less than [`PREVIOUS_GRACE_MS`] ago (as heard). Paused stays paused. When the output
+    /// cannot start again, the playback ends with [`SpeechEvent::End`] of [`PlayEnd::Failed`].
     pub fn previous_sentence(&self) {
         self.move_to(|inner| {
             let here = inner.halt();
@@ -335,9 +331,10 @@ impl SpeechPlayer {
         })
     }
 
-    /// Drops every unit, played or waiting, and the `end`: silence until the next unit pushed,
-    /// which becomes unit 0 and plays from its start. Paused stays paused; a failed output as
-    /// [`SpeechPlayer::previous_sentence`]. `false` when the playback ended: nothing changed.
+    /// Drops every unit, played or waiting, and the [`SpeechPlayer::end`]: silence until the next
+    /// unit pushed, which becomes unit 0 and plays from its start. Paused stays paused; a failed
+    /// output as [`SpeechPlayer::previous_sentence`]. `false` when the playback ended: nothing
+    /// changed.
     pub fn clear(&self) -> bool {
         self.move_to(|inner| {
             inner.halt();
@@ -350,7 +347,7 @@ impl SpeechPlayer {
 
     /// Jumps to the start of the next sentence; `false` (and nothing changes) when it has not
     /// arrived yet or the playback ended. Also `false` when the output cannot start again: the
-    /// playback then ends with `End(PlayEnd::Failed)`.
+    /// playback then ends with [`SpeechEvent::End`] of [`PlayEnd::Failed`].
     pub fn next_sentence(&self) -> bool {
         let mut inner = lock(&self.inner);
         if inner.done {
@@ -401,14 +398,17 @@ impl SpeechPlayer {
     }
 }
 
-/// [`SpeechPlayer::start`] as the read-aloud voice of `arbiter`: the voice that sounds stops
-/// first; refused while a recording is on, and `None` (nothing started) when a recording began
-/// or another voice took the floor since `since`, or `still_wanted` (run inside the arbiter's
-/// turn) answers false ([`Arbiter::take_since`]). Dropping the floor
-/// stops the speech; drop it on `End` too, so the floor is free. `on_event` must not call
-/// `Arbiter::take`, `record` or `hush`, nor wait for the dictation service thread, which may
+/// [`SpeechPlayer::start`] as the read-aloud voice of `arbiter`: the voice that sounds stops first;
+/// refused while a recording is on, and `None` (nothing started) when a recording began or another
+/// voice took the floor since `since`, or `still_wanted` (run inside the arbiter's turn) answers
+/// false ([`Arbiter::take_since`]). Dropping the floor stops the speech; drop it on
+/// [`SpeechEvent::End`] too, so the floor is free. `on_event` must not call [`Arbiter::take`],
+/// [`Arbiter::record`] or [`Arbiter::hush`], nor wait for the dictation service thread, which may
 /// wait in those for this speech's drop: a deadlock.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the arguments of `SpeechPlayer::start` and the three that take the floor, passed on unchanged"
+)]
 pub fn read_aloud(
     arbiter: &Arbiter,
     since: Era,
@@ -506,9 +506,9 @@ fn trim(raw: &[f32], rate: u32) -> (usize, usize, Vec<std::ops::Range<usize>>) {
     (from, to, inner_silences(&raw[from..to], rate))
 }
 
-/// The part of `d` to keep: from `KEEP_BEFORE_MS` before the first speech window to
-/// `KEEP_AFTER_MS` after the last, clicks (`BURST_MS`) and breaths (`BREATH_MS`) at either end
-/// left out unless they are all there is; empty when all of it is silent.
+/// The part of `d` to keep: from [`KEEP_BEFORE_MS`] before the first speech window to
+/// [`KEEP_AFTER_MS`] after the last, clicks ([`BURST_MS`]) and breaths ([`BREATH_MS`]) at either
+/// end left out unless they are all there is; empty when all of it is silent.
 fn speech_bounds(d: &[f32], rate: u32) -> (usize, usize) {
     let window = ms(rate, TRIM_WINDOW_MS).max(1);
     let windows = speech_windows(d, window, rate);
@@ -591,9 +591,9 @@ impl Ends {
     }
 }
 
-/// `d` in windows of `window` samples at `rate`: (speech, mean power of the high-passed `d`)
-/// each. A window is speech when its peak is above `TRIM_LEVEL` of the loudest window's peak,
-/// in `d` and in `d` high-passed both: a drift is no speech, nor the filter's own tail after it.
+/// `d` in windows of `window` samples at `rate`: (speech, mean power of the high-passed `d`) each.
+/// A window is speech when its peak is above [`TRIM_LEVEL`] of the loudest window's peak, in `d`
+/// and in `d` high-passed both: a drift is no speech, nor the filter's own tail after it.
 fn speech_windows(d: &[f32], window: usize, rate: u32) -> Vec<(bool, f32)> {
     let mut audible = d.to_vec();
     high_pass(&mut audible, rate);
@@ -612,7 +612,7 @@ fn speech_windows(d: &[f32], window: usize, rate: u32) -> Vec<(bool, f32)> {
         .collect()
 }
 
-/// Two one-pole high-passes at `HIGH_PASS_HZ` in a row (12 dB per octave), in place, from rest.
+/// Two one-pole high-passes at [`HIGH_PASS_HZ`] in a row (12 dB per octave), in place, from rest.
 fn high_pass(d: &mut [f32], rate: u32) {
     let a = 1.0 / (1.0 + std::f32::consts::TAU * HIGH_PASS_HZ / rate as f32);
     for _ in 0..2 {
@@ -626,7 +626,7 @@ fn high_pass(d: &mut [f32], rate: u32) {
 }
 
 /// The middles to cut out of `d` (sorted, apart): of each run of silent windows between speech
-/// longer than `MAX_INNER_SILENCE_MS`, all but half of that at each side.
+/// longer than [`MAX_INNER_SILENCE_MS`], all but half of that at each side.
 fn inner_silences(d: &[f32], rate: u32) -> Vec<std::ops::Range<usize>> {
     let window = ms(rate, TRIM_WINDOW_MS).max(1);
     let keep = ms(rate, MAX_INNER_SILENCE_MS / 2);
@@ -749,8 +749,8 @@ struct Run {
     fifo: VecDeque<(f32, f64)>,
 }
 
-/// Rendered samples at the output rate, `start..end` in the count of `PlaySignals::played`,
-/// that stand for `from..to` of a unit's speech or pause.
+/// Rendered samples at the output rate, `start..end` in the count of [`PlaySignals::played`], that
+/// stand for `from..to` of a unit's speech or pause.
 struct Segment {
     start: u64,
     end: u64,
@@ -776,7 +776,7 @@ struct Inner {
     pull: Vec<f32>,
     hop: usize,
     /// Samples of fade-in still to apply after a jump or a resume inside a unit's sound, of
-    /// `FADE_MS`.
+    /// [`FADE_MS`].
     ramp: usize,
     output: Box<dyn Output>,
     out_rate: u32,
@@ -788,11 +788,11 @@ struct Inner {
     /// Resampled, not yet in the ring: `pending[sent..]`.
     pending: Vec<f32>,
     sent: usize,
-    /// The `played` count the sample after `pending` will have.
+    /// The [`PlaySignals::played`] count the sample after `pending` will have.
     made: u64,
     segments: VecDeque<Segment>,
     reported: Option<Sentence>,
-    /// The last `SpeechEvent::Waiting` told.
+    /// The last [`SpeechEvent::Waiting`] told.
     waiting: bool,
 }
 
@@ -870,6 +870,8 @@ impl Inner {
 
     /// Renders the next block into `block`: (unit, is pause, from, to) on its timeline. `None`
     /// when the next unit has not arrived (or there is none).
+    ///
+    /// Decision record: `docs/adr/0098-speech-player-sound.md`.
     fn render(&mut self) -> Option<(usize, bool, f64, f64)> {
         loop {
             let Pos { unit, phase } = self.cursor;
@@ -878,7 +880,6 @@ impl Inner {
             let block = ms(self.rate, BLOCK_MS).max(1);
             match phase {
                 Phase::Pause(at) => {
-                    // A ramp left from a flush belongs to that unit's sound, not to what follows.
                     self.ramp = 0;
                     let total = self.pause_len(paragraph_end);
                     if at >= total {
@@ -1114,6 +1115,8 @@ impl Inner {
     }
 
     /// Drops everything rendered; the next block starts at `to`.
+    ///
+    /// Decision record: `docs/adr/0098-speech-player-sound.md`.
     fn flush(&mut self, to: Pos) {
         self.cursor = to;
         self.mode = Mode::Idle;
@@ -1123,14 +1126,13 @@ impl Inner {
         self.sent = 0;
         self.segments.clear();
         self.made = self.signals.played.load(Ordering::Relaxed);
-        // A unit's start and end carry their own fade; only a cut inside its sound needs one.
         self.ramp = match (to.phase, self.units.get(to.unit)) {
             (Phase::Speech(at), Some(u)) if at > 0 && at < u.len() => ms(self.rate, FADE_MS),
             _ => 0,
         };
     }
 
-    /// Plays from `to` after `halt`; a paused player stays paused. `false` when the output
+    /// Plays from `to` after [`Inner::halt`]; a paused player stays paused. `false` when the output
     /// cannot start again: the error goes to the feeder, which ends the playback with it.
     fn jump(&mut self, to: Pos) -> bool {
         self.flush(to);
@@ -1182,7 +1184,7 @@ impl Inner {
     }
 }
 
-/// Pulls all the stretcher can give into `run.fifo`, dropping what `run.discard` asks for and
+/// Pulls all the stretcher can give into [`Run::fifo`], dropping what [`Run::discard`] asks for and
 /// cutting at the unit's end (`len`).
 fn pull_into(stretch: &mut TimeStretch, buf: &mut [f32], run: &mut Run, len: usize) {
     let tempo = f64::from(stretch.tempo());
