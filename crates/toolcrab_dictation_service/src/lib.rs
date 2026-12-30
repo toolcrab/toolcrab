@@ -2098,6 +2098,8 @@ impl Controller {
 
     /// [`Self::write`] whose failure is only logged: one that repeats for the same reason only
     /// once until a write works.
+    ///
+    /// Decision record: `docs/adr/0140-failures-say-why-in-the-apps-language.md`.
     fn save(&self, d: &Dictation) {
         if let Err(error) = self.write(d) {
             let why = format!("{error:#}");

@@ -861,6 +861,8 @@ impl DictationSection {
     }
 
     /// Sends command `name` for the dictation `id`; its row says why when it is refused.
+    ///
+    /// Decision record: `docs/adr/0130-dictation-refusal-reaches-its-reader.md`.
     fn send_for_row(&mut self, name: &'static str, id: &str, cx: &mut Context<Self>) -> Change {
         self.set_row_refused(None);
         let id = id.to_string();

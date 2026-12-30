@@ -30,12 +30,17 @@ be another one. The system can also refuse a tap, and the change the user made d
   `E_NOINTERFACE` on Windows (and for the balance fewer than two channels). `AudioObjectHasProperty` is not asked before a change, because it
   also says no for a device that is gone. A snapshot has a state of its own for a default device that could
   not be looked up (`DefaultDevice::Failed`), and the rest of the snapshot stays. The service logs
-  such a failure once, until the lookup works again or fails in another way. The mute and the volume
+  such a failure once, until the lookup works again or fails in another way. The screen shows such a
+  device as unknown, not as none (`CurrentDevice::Unread`). The mute and the volume
   in a snapshot have the same third state (`ControlState::Failed`). It keeps the device's error when
   the device could not be looked up, because then its controls are not known either. When the lookup of one
   process of an app fails, the tap fails too, because it would cover only a part of the app.
   Without a default device a snapshot has its mute as absent too, so a mute button looks at the
   device first: it says "No output" or "No input", and not that the device has no mute control.
+- A default device whose lookup failed is looked up again after growing waits (`LookupRetries`: 8
+  tries in about two minutes), because the system reports only changes, and a failed lookup is none.
+  Each try is a second, short watch, so the running one stays. The number of tries is limited because
+  on macOS each watch leaves its listener's sender allocated.
 - The error of a refusal that undid a change is shown under the settings lock, and `change_app`
   clears an app's error under the same lock. So a later change always clears it, and a change
   never clears the error of the refusal that undid it.
@@ -60,7 +65,7 @@ be another one. The system can also refuse a tap, and the change the user made d
   `Controller::reconcile`, `Controller::create`, `AudioApp::master_left_out`,
   `lookup_failure_line`, `LookupRetries`, `control_failure_line`.
 - `toolcrab_audio/src/service/volume.rs`: `remedy`, `can_heal`.
-- `toolcrab_audio/src/ui/logic.rs`: `mute_all_button`, `mic_button`.
+- `toolcrab_audio/src/ui/logic.rs`: `CurrentDevice`, `mute_all_button`, `mic_button`.
 - `toolcrab_platform/src/audio.rs`: `DefaultDevice`, `ControlState`,
   `DeviceControl::found`.
 - `toolcrab_platform/src/macos/audio.rs`: `object_in`, `processes_there`, `control_in`.

@@ -265,6 +265,8 @@ pub fn problem_label(app: &AudioApp) -> Option<String> {
 }
 
 /// The default device of one side as the pickers and the widget show it.
+///
+/// Decision record: `docs/adr/0037-audio-taps-and-settings.md`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CurrentDevice {
     Listed(OutputDevice),

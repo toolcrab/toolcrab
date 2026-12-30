@@ -46,6 +46,7 @@ use an id such as `a7f3a`. The CLI and agents need that id and the command to ca
   stays in the list until the answer, and until then no other one of that list can be deleted. The
   row of a dictation shows the refusal also while it is closed, because its menu is there too. The
   reason goes with the dictation.
+- Copy and Retry of a dictation show their refusal in the same place, under its row.
 - A discard ends the recording first and deletes after, so the next recording can start at once and
   the panel does not wait. When the folder cannot be deleted, no form is left to say it: a notice
   says what to do, and the dictation is in the list at once, in the state the next start would give
@@ -147,6 +148,10 @@ use an id such as `a7f3a`. The CLI and agents need that id and the command to ca
 - An answer taken by `wait` is not there for `dictation.status --call`.
 - A button that uses `dispatch` learns only of a refusal before the service. Several buttons outside
   the forms do so today.
+- The audio of the phrase recorder (`probe.wav`) that cannot be deleted is only logged. The owner
+  accepted this limit on 2026-12-29.
+- Two fast clicks on remove buttons that are meant for two entries remove one. The owner accepted this
+  limit on 2026-12-29.
 
 ## Code
 
@@ -158,7 +163,7 @@ use an id such as `a7f3a`. The CLI and agents need that id and the command to ca
 - `crates/toolcrab_dictation/src/ui/replacements.rs`: `Form::remove`.
 - `crates/toolcrab_dictation/src/ui/section.rs`: `DictationSection::take_offer`,
   `DictationSection::set_tagging`, `DictationSection::send_managed`,
-  `DictationSection::delete_row`.
+  `DictationSection::delete_row`, `DictationSection::send_for_row`.
 - `crates/toolcrab_dictation/src/ui/contract.rs`: `ModelDelete::send`.
 - `crates/toolcrab_dictation/src/calls.rs`: `Calls::submit`, `Calls::wait`, `Reply`, `Refused`.
 - `crates/toolcrab_dictation/src/commands.rs`: `refusal_text`, `reason`, `action_refusal`,
