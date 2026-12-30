@@ -230,3 +230,4 @@ The ADRs of 2026-12-28 made from code comments have no "Options considered": the
 | [0140](0140-failures-say-why-in-the-apps-language.md) | A failure says why in the app's language, and the log keeps the raw detail | Accepted |
 | [0141](0141-every-click-handler-says-first-or-each.md) | Every click handler says whether it takes the first click or each one | Accepted |
 | [0142](0142-uninstall-deletes-downloads-keeps-content.md) | An uninstall deletes what Toolcrab downloaded and keeps the person's own content | Accepted |
+| [0143](0143-one-core-test-run-before-a-pull-request.md) | The tests also run on one core before a pull request, and a timing test is fixed at its first failure | Accepted |
