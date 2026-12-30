@@ -214,6 +214,15 @@ fn kept(item: &Item, keep: &Keep) -> (Need, String) {
                 app.display()
             ),
         ),
+        Keep::NotReached(apps) => (
+            Need::Look,
+            format!(
+                "given back, except for these apps, which could not be reached: {}. If one of them \
+                 sounds wrong the next time it plays, set its volume and output device yourself in \
+                 the system's sound settings.",
+                apps.join(", ")
+            ),
+        ),
         Keep::MaybeOnlyCopy => (
             Need::Failure,
             "kept, because it may be the only copy of an installed Toolcrab. Delete it by hand if you \

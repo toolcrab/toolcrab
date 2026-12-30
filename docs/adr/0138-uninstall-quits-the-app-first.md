@@ -39,7 +39,9 @@ must not get one.
     `changed-sessions.json` on Windows), not the forced end. It is also there after an earlier crash, and
     after a clean quit when an app had closed while changed.
   - The uninstall runs the give-back of the app's start, not one of its own. It reaches apps with an open
-    sound stream, also a silent one. The others are named, with what to do by hand, and the exit code is 1.
+    sound stream, also a silent one. The others are named, with what to do by hand. That is a success, and the
+    program goes: an app is often closed for long, and a failure would end an ordinary uninstall with an
+    error. The owner decided this on 2026-12-30.
   - While a process of the app may still run, nothing is given back: it would change the volumes again.
   - On Linux an app that seems to wait is looked at again after a second. Only then it shows whether
     the sound server gave its open stream the volume left behind.
@@ -144,8 +146,8 @@ must not get one.
   The owner accepted this limit on 2026-12-29.
 - An app from before `app.quit` answers "unknown command". The user has to quit it.
 - An app that is closed during the uninstall keeps the changed volume, because the system remembers it for
-  the app's next start. The report names it. The list stays in Toolcrab's state folder, so a second run
-  can give the volume back once the app plays.
+  the app's next start. The report names it, and the program is removed all the same. The list stays in
+  Toolcrab's state folder, so a later install gives the volume back at a start while the app has a sound stream.
 - On Linux the list cannot keep an app whose stream is gone and whose volume the user had set in
   Toolcrab. Only the first run names it.
 - A copy of the app in another folder that nothing names is not found, and loses its permissions too.
@@ -157,7 +159,7 @@ must not get one.
   `processes`, `Outside`.
 - `crates/toolcrab/src/uninstall/run.rs`: `run`, `Outcome::needs_another_run`, `Real::quit`, `Real::os_entry`,
   `Real::permissions`, `Real::leftovers`, `entry_outcome`.
-- `crates/toolcrab/src/uninstall/plan.rs`: `OsEntry`.
+- `crates/toolcrab/src/uninstall/plan.rs`: `OsEntry`, `Keep::NotReached`.
 - `crates/toolcrab/src/uninstall/facts.rs`: `os_entries`.
 - `crates/toolcrab/src/uninstall/copies.rs`: `permissions`, `Permissions`.
 - `crates/toolcrab/src/uninstall/leftovers.rs`: `leftovers`, `Fate`.

@@ -123,6 +123,11 @@ pub enum Keep {
     Entry(KeptFor),
     /// The permissions, which the other copy of the app at this path has too.
     Shared(PathBuf),
+    /// The volumes of these apps, by name, which could not be reached; every other app has its own
+    /// back. Never in a plan.
+    ///
+    /// Decision record: `docs/adr/0138-uninstall-quits-the-app-first.md`.
+    NotReached(Vec<String>),
     /// A hidden app that may be the only copy of an installed one.
     MaybeOnlyCopy,
     /// A folder with downloaded files that is behind a link.

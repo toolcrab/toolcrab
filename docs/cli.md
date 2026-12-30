@@ -147,6 +147,7 @@ recordings stay. It does this, in this order:
 3. It quits the app and ends its helper processes. If the app cannot be quit, the steps below are
    not done; only the folders of step 9 are still named.
 4. Linux and Windows: it gives other apps the volumes and output devices back that Toolcrab changed.
+   An app that is closed is named and keeps them until you set them yourself.
 5. It removes Toolcrab's entries in the system: the start at login, on macOS and Linux the
    background job that notices when Toolcrab is deleted (see below), and on Linux the entry in the
    apps menu with its icon. An entry that starts another program stays and is named.

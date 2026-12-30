@@ -51,7 +51,8 @@ pub enum Cause {
 
 impl Outcome {
     /// Its step did not do its work, and a second run can. An item that is kept because of whose it
-    /// is or may be is none: a second run would keep it too.
+    /// is or may be is none: a second run would keep it too. Nor are the volumes of apps that could
+    /// not be reached: those apps may stay closed for long.
     ///
     /// Decision record: `docs/adr/0138-uninstall-quits-the-app-first.md`.
     pub fn needs_another_run(&self) -> bool {
@@ -63,6 +64,7 @@ impl Outcome {
                 | Keep::LineLost
                 | Keep::Entry(_)
                 | Keep::Shared(_)
+                | Keep::NotReached(_)
                 | Keep::MaybeOnlyCopy
                 | Keep::Link
                 | Keep::PersonsContent

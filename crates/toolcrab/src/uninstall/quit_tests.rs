@@ -762,9 +762,11 @@ fn volumes_told(os: Os, fake: &Fake) -> Option<(String, String, i32)> {
     };
     let (told, out, err) = (line(told), line(out), line(err));
     assert_eq!(told.is_some(), out.is_some());
-    let failed = out.clone().filter(|line| line.starts_with("not given"));
-    assert_eq!(err, failed);
-    assert!(failed.is_none() || exit != EXIT_OK);
+    let quiet = ["given back", "nothing to give back"];
+    let asks = out.clone().filter(|line| !quiet.contains(&line.as_str()));
+    assert_eq!(err, asks);
+    let failed = asks.is_some_and(|line| line.starts_with("not given"));
+    assert!(!failed || exit != EXIT_OK);
     Some((told?, out?, exit))
 }
 
@@ -782,6 +784,29 @@ fn hung(gives: fn() -> anyhow::Result<VolumesBack>) -> Fake {
 }
 
 const WOULD: &str = "would be given back, and the apps named where that cannot be done";
+const NOT_REACHED: &str = "given back, except for these apps, which could not be reached: a, b. If \
+                           one of them sounds wrong the next time it plays, set its volume and \
+                           output device yourself in the system's sound settings.";
+
+#[test]
+fn an_app_that_cannot_be_reached_is_a_line_to_read_and_needs_no_other_run() {
+    let system = system();
+    let fake = Fake {
+        changed: Cell::new(true),
+        gives: || Ok(VolumesBack::except(["b".into(), "a".into(), "b".into()])),
+        ..Fake::new(false, vec![this(CLI)])
+    };
+    let met = real(&system, &fake).volumes();
+    let [(Item::Volumes, outcome)] = &met[..] else {
+        panic!("{met:?}");
+    };
+    let text = format!("Volumes of other apps: {NOT_REACHED}");
+    assert_eq!(
+        report::line(&Item::Volumes, outcome),
+        (report::Need::Look, text)
+    );
+    assert!(!outcome.needs_another_run());
+}
 
 #[test]
 fn after_a_forced_end_the_volumes_are_given_back_and_each_outcome_is_told() {
@@ -795,10 +820,8 @@ fn after_a_forced_end_the_volumes_are_given_back_and_each_outcome_is_told() {
         ),
         (
             || Ok(VolumesBack::except(["b".into(), "a".into(), "b".into()])),
-            "not given back. These apps could not be reached: a, b. Start them, let them play a \
-             sound and run this again, or set their volume and output device yourself in the \
-             system's sound settings.",
-            EXIT_COMMAND_ERROR,
+            NOT_REACHED,
+            EXIT_OK,
         ),
         (
             || Err(anyhow::anyhow!("no answer").context("the sound server")),

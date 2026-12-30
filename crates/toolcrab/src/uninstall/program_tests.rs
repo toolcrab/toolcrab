@@ -530,6 +530,11 @@ fn what_an_earlier_step_keeps_by_design_does_not_keep_the_program() {
             EXIT_COMMAND_ERROR,
         ),
         kept(
+            (Work::Volumes, Item::Volumes),
+            Keep::NotReached(vec!["a".into()]),
+            EXIT_OK,
+        ),
+        kept(
             (Work::Permissions, Item::Permissions),
             Keep::Shared("/o.app".into()),
             EXIT_OK,

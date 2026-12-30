@@ -17,7 +17,7 @@ use toolcrab_update::install::Install;
 
 use super::data::{self, OwnData};
 use super::facts::{Running, Seen};
-use super::plan::OsEntry;
+use super::plan::{Keep, OsEntry};
 use super::run::{Outcome, sentence};
 use crate::agents::connect::Owner;
 use crate::agents::{Os, RealSystem, System};
@@ -371,14 +371,7 @@ pub fn volumes(os: Os, system: &dyn System, outside: &dyn Outside, cli: &Path) -
     match outside.give_volumes_back() {
         Ok(VolumesBack::NothingLeft) => Outcome::NothingThere,
         Ok(VolumesBack::All) => Outcome::Removed(Vec::new()),
-        Ok(VolumesBack::Except(apps)) => Outcome::Failed {
-            why: Some(format!(
-                "These apps could not be reached: {}.",
-                apps.join(", ")
-            )),
-            by_hand: format!("Start them, let them play a sound and run this again, or {BY_HAND}"),
-            cause: None,
-        },
+        Ok(VolumesBack::Except(apps)) => Outcome::Kept(Keep::NotReached(apps)),
         Err(error) => Outcome::Failed {
             why: Some(sentence(&format!("{error:#}"))),
             by_hand: format!("Run this again, or look at your apps and {BY_HAND}"),

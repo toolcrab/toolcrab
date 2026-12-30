@@ -82,7 +82,8 @@ pub(crate) trait System {
     /// Whether `path` is in a Trash of any volume, at any depth; `None` when it cannot be told.
     fn in_trash(&self, path: &Path) -> Option<bool>;
 
-    /// As the function [`file_in`].
+    /// A file directly in `folder`, or a link there to a file, with a `wanted` name. `Nothing`
+    /// also when there is no such folder.
     fn file_in(&self, folder: &Path, wanted: &dyn Fn(&OsStr) -> bool) -> Lookup<PathBuf>;
 }
 
@@ -124,8 +125,7 @@ pub(crate) fn file_id(path: &Path) -> Lookup<FileId> {
     }
 }
 
-/// A file directly in `folder`, or a link there to a file, with a `wanted` name. `Nothing` also
-/// when there is no such folder.
+/// The answer of [`System::file_in`].
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 pub(crate) fn file_in(folder: &Path, wanted: &dyn Fn(&OsStr) -> bool) -> Lookup<PathBuf> {
     use std::io::ErrorKind;
