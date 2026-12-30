@@ -11,6 +11,7 @@ use toolcrab_platform::{
 };
 use toolcrab_update::install::Install;
 
+use super::data::OwnData;
 use super::facts::{Facts, Running, Seen};
 use super::plan::{Expect, Item, OsEntry, Work, plan};
 use super::plan_tests::written;
@@ -117,6 +118,10 @@ impl Outside for Untouched {
 
     fn install(&self) -> Install {
         unreachable!()
+    }
+
+    fn own_data(&self) -> anyhow::Result<OwnData> {
+        Ok(OwnData::default())
     }
 }
 
@@ -351,6 +356,10 @@ impl Outside for Fake {
     /// The one kind that has no line of its own.
     fn install(&self) -> Install {
         Install::WindowsInstaller
+    }
+
+    fn own_data(&self) -> anyhow::Result<OwnData> {
+        Ok(OwnData::default())
     }
 }
 

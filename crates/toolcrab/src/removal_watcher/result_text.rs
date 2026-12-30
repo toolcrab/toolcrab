@@ -1,6 +1,6 @@
 //! The words for a clean-up and its result, in the user's language. They never offer a second try:
-//! the watcher is gone afterwards. The quoted words of an agent's own program are for the screen
-//! only, never for the log.
+//! the watcher is gone afterwards, except after [`End::NotConfirmed`]. The quoted words of an agent's
+//! own program are for the screen only, never for the log.
 
 use std::path::{Path, PathBuf};
 
@@ -24,6 +24,9 @@ pub enum End {
     Done,
     SomeLeft,
     NothingTried,
+    /// There was no clean-up: after the answer Remove, Toolcrab was not seen as removed any more.
+    /// The watcher stays. [`End::of`] never gives it.
+    NotConfirmed,
 }
 
 impl End {
@@ -48,6 +51,7 @@ impl End {
                 key!("removal_result.nothing_tried"),
                 &[("path", &login_file())],
             ),
+            End::NotConfirmed => i18n::text_in(locale, key!("removal_question.not_confirmed"), &[]),
         }
     }
 }
@@ -56,7 +60,7 @@ impl End {
 pub fn is_left(line: &Line) -> bool {
     matches!(
         line.became,
-        Became::Failed { .. } | Became::Kept(Kept::Login(KeptFor::NotUnderstood))
+        Became::Failed { .. } | Became::Kept(Kept::Login(KeptFor::NotUnderstood) | Kept::Link(_))
     )
 }
 
@@ -82,6 +86,8 @@ pub fn line_text(locale: &str, line: &Line) -> String {
                 What::Bridge(_) => key!("removal_result.bridge_removed"),
                 What::Entry(_) => key!("removal_result.entry_removed"),
                 What::StartAtLogin => key!("removal_result.login_removed"),
+                What::Models | What::Downloads => key!("removal_result.models_removed"),
+                What::Updates => key!("removal_result.updates_removed"),
             };
             let notes = notes.iter().flat_map(|note| note_text(locale, note));
             [about(locale, key, what)]
@@ -94,6 +100,9 @@ pub fn line_text(locale: &str, line: &Line) -> String {
                 What::Bridge(_) => key!("removal_result.bridge_nothing"),
                 What::Entry(_) => key!("removal_result.entry_nothing"),
                 What::StartAtLogin => key!("removal_result.login_nothing"),
+                What::Models | What::Updates | What::Downloads => {
+                    key!("removal_result.downloads_nothing")
+                }
             };
             vec![about(locale, key, what)]
         }
@@ -110,6 +119,7 @@ fn about(locale: &str, key: &str, what: What) -> String {
             i18n::text_in(locale, key, &[("agent", &id.agent().name)])
         }
         What::StartAtLogin => i18n::text_in(locale, key, &[("path", &login_file())]),
+        What::Models | What::Updates | What::Downloads => i18n::text_in(locale, key, &[]),
     }
 }
 
@@ -122,14 +132,15 @@ fn login_file() -> String {
 }
 
 fn kept_text(locale: &str, what: What, why: &Kept) -> String {
-    let key = match (what, why) {
-        (What::Bridge(_), _) => key!("removal_result.bridge_kept"),
-        (What::Entry(_), _) => key!("removal_result.entry_kept"),
-        (What::StartAtLogin, Kept::Login(KeptFor::OtherProgram(program))) => {
+    let key = match why {
+        Kept::OtherCopy if matches!(what, What::Bridge(_)) => key!("removal_result.bridge_kept"),
+        Kept::OtherCopy => key!("removal_result.entry_kept"),
+        Kept::Login(KeptFor::OtherProgram(program)) => {
             return with_path(locale, key!("removal_result.login_other_program"), program);
         }
-        (What::StartAtLogin, Kept::Login(KeptFor::NotUnderstood) | Kept::OtherCopy) => {
-            key!("removal_result.login_not_understood")
+        Kept::Login(KeptFor::NotUnderstood) => key!("removal_result.login_not_understood"),
+        Kept::Link(folder) => {
+            return with_path(locale, key!("removal_result.downloads_link"), folder);
         }
     };
     about(locale, key, what)
@@ -168,6 +179,7 @@ fn failed_text(locale: &str, what: What, cause: &Cause, files: &[PathBuf]) -> Ve
         What::Bridge(_) => key!("removal_result.bridge_failed"),
         What::Entry(_) => key!("removal_result.entry_failed"),
         What::StartAtLogin => key!("removal_result.login_failed"),
+        What::Models | What::Updates | What::Downloads => key!("removal_result.downloads_failed"),
     };
     let mut sentences = vec![about(locale, failed, what)];
     if let (What::Bridge(id) | What::Entry(id), Cause::Agent(error)) = (what, cause) {
@@ -216,6 +228,10 @@ fn by_hand_text(locale: &str, what: What, files: &[PathBuf]) -> String {
             key!("removal_result.entry_by_hand"),
         ),
         What::StartAtLogin => return about(locale, key!("removal_result.login_by_hand"), what),
+        What::Models | What::Updates | What::Downloads => (
+            key!("removal_result.downloads_by_hand_in"),
+            key!("removal_result.downloads_by_hand"),
+        ),
     };
     if files.is_empty() {
         return about(locale, unknown, what);
@@ -276,7 +292,7 @@ fn run_text(locale: &str, what: What, error: &RunError) -> Vec<String> {
             let said = stderr.split_whitespace().collect::<Vec<_>>().join(" ");
             let speaker = match what {
                 What::Bridge(id) | What::Entry(id) => id.agent().name,
-                What::StartAtLogin => &program,
+                What::StartAtLogin | What::Models | What::Updates | What::Downloads => &program,
             };
             let quote = (!said.is_empty()).then(|| quote_in(locale, speaker, &said));
             [failed].into_iter().chain(quote).collect()

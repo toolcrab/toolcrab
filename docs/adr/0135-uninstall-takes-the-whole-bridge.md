@@ -68,3 +68,4 @@ compared and rewrote whole groups.
 - `crates/toolcrab/src/agents/jsonc.rs`: `remove_item`.
 - `crates/toolcrab/src/agents/connect.rs`: `disconnect_each`.
 - `crates/toolcrab/src/uninstall.rs`: `remove`.
+- `packaging/windows/toolcrab.iss`: `CleanUp`.

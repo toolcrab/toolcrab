@@ -202,7 +202,8 @@ fn a_long_failure_is_whole_and_scrolls_inside_the_smallest_window(cx: &mut TestA
     let settings = Rc::new(Settings::default());
     let smallest = cx.update(|cx| {
         let all = LANGUAGES.iter().flat_map(|language| {
-            [Removal::InTrash, Removal::Gone].map(|removal| Texts::new(language.code, removal))
+            [Removal::InTrash, Removal::Gone]
+                .map(|removal| Texts::new(language.code, removal, None))
         });
         all.min_by_key(|texts| super::super::window_size(texts, cx).height)
             .unwrap()
@@ -265,7 +266,7 @@ fn each_languages_headline_leaves_room_for_the_list(cx: &mut TestAppContext) {
         for language in LANGUAGES {
             for removal in [Removal::InTrash, Removal::Gone] {
                 let code = language.code;
-                let window = super::super::window_size(&Texts::new(code, removal), cx);
+                let window = super::super::window_size(&Texts::new(code, removal, None), cx);
                 let width = f32::from(window.width) - 2.0 * PADDING;
                 let below = 3.0 * PADDING + super::super::BUTTON_HEIGHT;
                 let room = |text: String| {
@@ -279,8 +280,10 @@ fn each_languages_headline_leaves_room_for_the_list(cx: &mut TestAppContext) {
                 ] {
                     assert!(room(text) >= 3.0 * BODY_LINE, "{code}");
                 }
-                let alone = room(End::NothingTried.text(code));
-                assert!(alone >= 0.0, "{code}: {alone}");
+                for end in [End::NothingTried, End::NotConfirmed] {
+                    let alone = room(end.text(code));
+                    assert!(alone >= 0.0, "{code}: {end:?}: {alone}");
+                }
             }
         }
     });

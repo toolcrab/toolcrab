@@ -7,6 +7,8 @@ use toolcrab_platform::owner_only::TEMP_SUFFIX;
 use toolcrab_platform::{EntryRemoval, PermissionsReset};
 
 use super::copies::{self, Permissions};
+use super::data::Folder;
+use super::facts;
 use super::leftovers::{self, Fate, Leftover};
 use super::plan::{Item, Keep, Note, OsEntry, Plan, Step, Work};
 use super::program::{self, End, Program};
@@ -32,7 +34,8 @@ pub enum Outcome {
         why: Option<String>,
         /// What the user has to do, as sentences.
         by_hand: String,
-        /// The error itself, for an agent and an entry in the OS; `None` for the other items.
+        /// The error itself, for an agent, an entry in the OS and the downloads; `None` for the other
+        /// items.
         cause: Option<Cause>,
     },
 }
@@ -42,7 +45,7 @@ pub enum Outcome {
 pub enum Cause {
     /// An agent still has its status line and hooks ([`Error::Bridge`]) or its MCP entry.
     Agent(Error),
-    /// The OS did not let an entry be read or removed.
+    /// The OS did not let an entry be read or removed, or the downloads be told or deleted.
     Os(Fault),
 }
 
@@ -61,6 +64,8 @@ impl Outcome {
                 | Keep::Entry(_)
                 | Keep::Shared(_)
                 | Keep::MaybeOnlyCopy
+                | Keep::Link
+                | Keep::PersonsContent
                 | Keep::Package
                 | Keep::Unmanaged => false,
             },
@@ -86,23 +91,30 @@ pub trait Actions {
     fn permissions(&mut self) -> Vec<(Item, Outcome)>;
     /// [`Work::Leftovers`].
     fn leftovers(&mut self) -> Vec<(Item, Outcome)>;
+    /// [`Work::Downloads`]. Never deletes a folder behind a link. No item is met where Toolcrab has no
+    /// folder at all.
+    fn downloads(&mut self) -> Vec<(Item, Outcome)>;
+    /// [`Work::OwnFiles`]. Runs also while the app runs.
+    fn own_files(&mut self) -> Vec<(Item, Outcome)>;
     /// [`Work::Program`]. No item is met for a copy that the Windows installer put there. After an
     /// `earlier_failure` in this run the program stays, as [`Keep::StepFailed`].
     fn program(&mut self, earlier_failure: bool) -> Vec<(Item, Outcome)>;
 }
 
 /// Runs the steps of `plan` in order, also after one that failed, and gives `told` the outcomes of
-/// each step before the next one starts. After an app that could not be quit no step runs: its items
-/// are [`Keep::AppRuns`]. After an outcome that [needs another run](Outcome::needs_another_run) the
-/// program is not removed.
+/// each step before the next one starts. After an app that could not be quit no step runs but
+/// [`Work::OwnFiles`], which changes nothing: the items of the others are [`Keep::AppRuns`]. After an
+/// outcome that [needs another run](Outcome::needs_another_run) the program is not removed.
 ///
 /// Decision record: `docs/adr/0137-uninstall-one-plan-one-executor.md`.
 /// Decision record: `docs/adr/0138-uninstall-quits-the-app-first.md`.
+/// Decision record: `docs/adr/0142-uninstall-deletes-downloads-keeps-content.md`.
 pub fn run(plan: &Plan, actions: &mut dyn Actions, told: &mut dyn FnMut(Item, Outcome)) {
     let mut app_runs = false;
     let mut failure = false;
     for step in &plan.steps {
         let met = match step.work {
+            Work::OwnFiles => actions.own_files(),
             _ if app_runs => {
                 let kept = |item| (item, Outcome::Kept(Keep::AppRuns));
                 items_of(plan, step).into_iter().map(kept).collect()
@@ -114,6 +126,7 @@ pub fn run(plan: &Plan, actions: &mut dyn Actions, told: &mut dyn FnMut(Item, Ou
             Work::OsEntry(entry) => actions.os_entry(entry),
             Work::Permissions => actions.permissions(),
             Work::Leftovers => actions.leftovers(),
+            Work::Downloads => actions.downloads(),
             Work::Program => actions.program(failure),
         };
         for (item, outcome) in met {
@@ -125,7 +138,7 @@ pub fn run(plan: &Plan, actions: &mut dyn Actions, told: &mut dyn FnMut(Item, Ou
 }
 
 /// The items of `step` in `plan`, also those that the plan keeps of the entries in the OS, the
-/// permissions, the leftovers and the program.
+/// permissions, the leftovers, the downloads, Toolcrab's own files and the program.
 fn items_of(plan: &Plan, step: &Step) -> Vec<Item> {
     let expected = step.items.iter().map(|(item, _)| item.clone());
     let with_kept = |of_step: fn(&Item) -> bool| {
@@ -136,6 +149,8 @@ fn items_of(plan: &Plan, step: &Step) -> Vec<Item> {
         Work::OsEntry(entry) => vec![Item::OsEntry(entry)],
         Work::Permissions => vec![Item::Permissions],
         Work::Leftovers => with_kept(|item| matches!(item, Item::Leftover(_))),
+        Work::Downloads => with_kept(|item| matches!(item, Item::Downloads(_))),
+        Work::OwnFiles => with_kept(|item| matches!(item, Item::OwnFiles(_))),
         Work::Program => with_kept(|item| matches!(item, Item::Program(_))),
         Work::Agent(_) | Work::Backups | Work::Quit | Work::Volumes => expected.collect(),
     }
@@ -247,6 +262,36 @@ impl Actions for Real<'_> {
             .collect()
     }
 
+    fn downloads(&mut self) -> Vec<(Item, Outcome)> {
+        let Some(data) = facts::own_data(self.outside) else {
+            let outcome = Outcome::Failed {
+                why: Some("their folders cannot be told.".into()),
+                by_hand: "Run this again.".into(),
+                cause: Some(Cause::Os(Fault::other("their folders cannot be told"))),
+            };
+            return vec![(Item::Downloads(None), outcome)];
+        };
+        if data.downloads.is_empty() && !data.own.is_empty() {
+            return vec![(Item::Downloads(None), Outcome::NothingThere)];
+        }
+        let folders = data.downloads.into_iter();
+        folders
+            .map(|folder| {
+                let outcome = self.download(&folder);
+                (Item::Downloads(Some(folder)), outcome)
+            })
+            .collect()
+    }
+
+    fn own_files(&mut self) -> Vec<(Item, Outcome)> {
+        let own = facts::own_data(self.outside).unwrap_or_default().own;
+        let stays = |folder: Folder| {
+            let outcome = Outcome::Kept(Keep::PersonsContent);
+            (Item::OwnFiles(folder.path), outcome)
+        };
+        own.into_iter().map(stays).collect()
+    }
+
     fn program(&mut self, earlier_failure: bool) -> Vec<(Item, Outcome)> {
         program::program(self.os, self.system, self.outside, self.cli)
             .map(|program| {
@@ -346,6 +391,35 @@ impl Real<'_> {
                         .into(),
                 cause: None,
             },
+        }
+    }
+
+    /// Deletes `folder`, one of the downloads that [`Outside::own_data`] just gave, unless it is behind
+    /// a link or has no absolute path, and looks whether it is gone.
+    ///
+    /// Decision record: `docs/adr/0142-uninstall-deletes-downloads-keeps-content.md`.
+    fn download(&self, folder: &Folder) -> Outcome {
+        if folder.is_link {
+            return Outcome::Kept(Keep::Link);
+        }
+        let is_left = || {
+            facts::own_data(self.outside)
+                .is_none_or(|data| data.downloads.iter().any(|left| left.path == folder.path))
+        };
+        let deleted = if folder.path.is_absolute() {
+            self.outside.delete(&folder.path).map_err(Into::into)
+        } else {
+            Err(anyhow::anyhow!("this is not an absolute path"))
+        };
+        let error = match deleted {
+            Ok(()) if is_left() => anyhow::anyhow!("it is still there"),
+            Ok(()) => return Outcome::Removed(Vec::new()),
+            Err(error) => error,
+        };
+        Outcome::Failed {
+            why: Some(sentence(&error.to_string())),
+            by_hand: "Run this again, or delete this folder yourself.".into(),
+            cause: Some(Cause::Os(Fault::of(&error))),
         }
     }
 

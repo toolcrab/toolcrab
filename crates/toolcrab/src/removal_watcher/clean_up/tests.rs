@@ -10,7 +10,7 @@ use toolcrab_platform::removal_watch::trigger::WatcherPlaces;
 use toolcrab_platform::removal_watch::{
     Answer, Facts, GONE_AFTER, Lookup, Presence, Step, Volume, Watching,
 };
-use toolcrab_platform::{EntryProgram, EntryRemoval, Pid, ProcessSample};
+use toolcrab_platform::{AppDirs, EntryProgram, EntryRemoval, Pid, ProcessSample};
 
 use super::*;
 use crate::agents::config_file::{FileError, backup_path, desktop_entry};
@@ -308,7 +308,7 @@ fn what_the_window_promises_goes_and_every_other_file_stays() {
     let expected = lines(|what| match what {
         What::Bridge(_) => Became::Removed(vec![Note::LineBack]),
         What::Entry(AgentId::Hermes) => Became::NothingThere,
-        What::Entry(_) | What::StartAtLogin => Became::Removed(Vec::new()),
+        _ => Became::Removed(Vec::new()),
     });
     assert_eq!(told, expected);
 
@@ -420,6 +420,7 @@ fn a_failure_keeps_its_cause_and_stops_nothing_after_it() {
                 ),
                 "{became:?}"
             ),
+            What::Models | What::Updates | What::Downloads => panic!("no folders here"),
         }
     }
 }
@@ -438,8 +439,8 @@ fn what_an_existing_toolcrab_added_stays_and_is_no_failure() {
     assert_eq!(end, Ok(()));
     let expected = lines(|what| match what {
         What::Entry(AgentId::Hermes) => Became::NothingThere,
-        What::Bridge(_) | What::Entry(_) => Became::Kept(Kept::OtherCopy),
         What::StartAtLogin => Became::Kept(Kept::Login(runs_other())),
+        _ => Became::Kept(Kept::OtherCopy),
     });
     assert_eq!(told, expected);
     assert_eq!(home.files(), before);
@@ -452,7 +453,7 @@ fn a_start_at_login_that_is_not_understood_is_left_and_told() {
     assert_eq!(end, Err("not removed: Login entry".to_string()));
     let expected = lines(|what| match what {
         What::StartAtLogin => Became::Kept(Kept::Login(KeptFor::NotUnderstood)),
-        What::Bridge(_) | What::Entry(_) => Became::NothingThere,
+        _ => Became::NothingThere,
     });
     assert_eq!(told, expected);
 }
@@ -757,6 +758,119 @@ fn two_clean_config_files_are_both_named_and_the_other_things_have_their_own() {
     assert!(files_of(&real, What::StartAtLogin).is_empty());
 }
 
+/// Fills Toolcrab's folder of `home` as a Mac has it, with models and updates, and gives a computer
+/// that deletes there.
+fn with_downloads(home: &Home) -> Computer {
+    let data = home.at("data");
+    for (name, text) in [
+        ("config.toml", "settings"),
+        ("clipboard/history", "history"),
+        ("dictation/one.wav", "recording"),
+        (status_bridge::SAVED_FILE, "{}"),
+        ("removal/0.5.0/toolcrab", "program"),
+        ("models/voice/one.bin", "1234567890"),
+        ("updates/new.zip", "123"),
+    ] {
+        home.write(&data.join(name), text);
+    }
+    Computer {
+        on_disk: Some(AppDirs {
+            config: data.clone(),
+            data: data.clone(),
+            state: data.clone(),
+            cache: data,
+            runtime: None,
+        }),
+        ..Computer::new(Some(None), || EntryRemoval::NothingThere)
+    }
+}
+
+/// What became of the downloads.
+fn of_downloads(lines: Vec<Line>) -> Vec<(What, Became)> {
+    let lines = lines.into_iter().map(|line| (line.what, line.became));
+    lines
+        .filter(|(what, _)| matches!(what, What::Models | What::Updates | What::Downloads))
+        .collect()
+}
+
+#[test]
+fn remove_deletes_the_downloaded_models_and_updates_and_none_of_the_persons_files() {
+    let home = Home::new("clean-up-downloads");
+    let outside = with_downloads(&home);
+    let [models, updates] = ["models", "updates"].map(|name| home.at("data").join(name));
+    let mut wanted = home.files();
+    wanted.retain(|path, _| !path.starts_with(&models) && !path.starts_with(&updates));
+    assert_eq!(wanted.len(), 5);
+
+    let (end, told) = home.clean_up(&outside);
+    assert_eq!(end, Ok(()));
+    let removed = || Became::Removed(Vec::new());
+    assert_eq!(
+        of_downloads(told),
+        [(What::Models, removed()), (What::Updates, removed())]
+    );
+    assert!(!models.exists() && !updates.exists());
+    assert_eq!(home.files(), wanted);
+
+    let (end, told) = home.clean_up(&outside);
+    assert_eq!(end, Ok(()), "a second run");
+    assert_eq!(
+        of_downloads(told),
+        [(What::Downloads, Became::NothingThere)]
+    );
+}
+
+#[test]
+fn a_linked_models_folder_is_kept_and_named_and_is_no_failure() {
+    let home = Home::new("clean-up-linked-models");
+    let outside = with_downloads(&home);
+    let (models, elsewhere) = (home.at("data/models"), home.at("elsewhere"));
+    std::fs::rename(&models, &elsewhere).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, &models).unwrap();
+    let (end, told) = home.clean_up(&outside);
+    assert_eq!(end, Ok(()));
+    assert_eq!(
+        of_downloads(told),
+        [
+            (What::Models, Became::Kept(Kept::Link(models.clone()))),
+            (What::Updates, Became::Removed(Vec::new())),
+        ]
+    );
+    assert!(models.is_symlink(), "the link itself stays");
+    assert!(elsewhere.join("voice/one.bin").exists());
+}
+
+#[test]
+fn downloads_that_are_not_deleted_are_a_failure_with_the_folder_to_delete() {
+    let home = Home::new("clean-up-downloads-stay");
+    let refused = Computer {
+        files_stay: true,
+        ..with_downloads(&home)
+    };
+    let (end, told) = home.clean_up(&refused);
+    let end = end.unwrap_err();
+    for name in ["models", "updates"] {
+        assert!(end.contains(&format!("Downloaded {name} ")), "{end}");
+    }
+    let told = of_downloads(told);
+    let failed = |name: &str| Became::Failed {
+        cause: Cause::Os(fault::Fault::other("in use")),
+        files: vec![home.at("data").join(name)],
+    };
+    assert_eq!(
+        told,
+        [
+            (What::Models, failed("models")),
+            (What::Updates, failed("updates")),
+        ]
+    );
+}
+
+#[test]
+fn a_test_build_does_not_look_at_the_real_downloads() {
+    assert_eq!(downloads(), None);
+}
+
 #[test]
 fn only_what_the_clean_up_does_has_a_line() {
     let none = |item: Item, outcome: Outcome| {
@@ -772,6 +886,7 @@ fn only_what_the_clean_up_does_has_a_line() {
         Item::Volumes,
         Item::Permissions,
         Item::Leftover("/l".into()),
+        Item::OwnFiles("/d".into()),
         Item::Program("/p".into()),
     ] {
         none(item, Outcome::Removed(Vec::new()));

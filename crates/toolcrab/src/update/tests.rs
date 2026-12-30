@@ -663,3 +663,88 @@ fn the_test_server_replaces_github_only_in_an_update_test_build() {
 fn the_running_version_is_the_package_version() {
     assert_eq!(running().to_string(), env!("CARGO_PKG_VERSION"));
 }
+
+/// The facts of a release build of `os` whose program is `exe`.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn released(os: Os, exe: &str) -> ProgramFacts {
+    ProgramFacts {
+        os,
+        debug_build: false,
+        cargo_run: false,
+        exe: exe.into(),
+        appimage: None,
+        uninstaller_beside_exe: false,
+        bundle: None,
+    }
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn installed_mac_app(bundle: Option<BundleFacts>) -> ProgramFacts {
+    let exe = "/Applications/Toolcrab.app/Contents/MacOS/toolcrab";
+    ProgramFacts {
+        bundle,
+        ..released(Os::MacOs, exe)
+    }
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn only_an_installed_copy_that_is_no_test_build_may_be_watched() {
+    let deb = released(Os::Linux, "/usr/bin/toolcrab");
+    let appimage = ProgramFacts {
+        appimage: Some("/home/me/T.AppImage".into()),
+        ..released(Os::Linux, "/tmp/.mount_T/usr/bin/toolcrab")
+    };
+    let mac = installed_mac_app(Some(BundleFacts {
+        folder_writable: true,
+        signed_by_us: true,
+        ..BundleFacts::default()
+    }));
+    for installed in [&deb, &appimage, &mac] {
+        assert!(watched(installed, false), "{installed:?}");
+        assert!(!watched(installed, true), "update-test: {installed:?}");
+        let debug = ProgramFacts {
+            debug_build: true,
+            ..installed.clone()
+        };
+        assert!(!watched(&debug, false), "{debug:?}");
+        let cargo_run = ProgramFacts {
+            cargo_run: true,
+            ..installed.clone()
+        };
+        assert!(!watched(&cargo_run, false), "{cargo_run:?}");
+    }
+    let in_target = ProgramFacts {
+        exe: "/src/target/release/Toolcrab.app/Contents/MacOS/toolcrab".into(),
+        ..mac
+    };
+    let windows = ProgramFacts {
+        uninstaller_beside_exe: true,
+        ..released(Os::Windows, "C:\\Toolcrab\\toolcrab.exe")
+    };
+    for other in [
+        in_target,
+        released(Os::Linux, "/src/target/release/toolcrab"),
+        released(Os::Linux, "/home/me/bin/toolcrab"),
+        released(Os::MacOs, "/usr/local/bin/toolcrab"),
+        windows,
+    ] {
+        assert!(!watched(&other, false), "{other:?}");
+    }
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn a_mac_app_may_be_watched_by_its_signature_and_not_by_its_folder() {
+    for (signed_by_us, folder_writable) in
+        [(true, true), (true, false), (false, true), (false, false)]
+    {
+        let app = installed_mac_app(Some(BundleFacts {
+            folder_writable,
+            signed_by_us,
+            ..BundleFacts::default()
+        }));
+        assert_eq!(watched(&app, false), signed_by_us, "{app:?}");
+    }
+    assert!(!watched(&installed_mac_app(None), false));
+}

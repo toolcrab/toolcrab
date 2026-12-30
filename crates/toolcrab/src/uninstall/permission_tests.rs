@@ -303,6 +303,8 @@ fn the_permissions_go_after_the_login_entry_then_the_leftovers_and_the_program_l
             Work::OsEntry(OsEntry::Login),
             Work::Permissions,
             Work::Leftovers,
+            Work::Downloads,
+            Work::OwnFiles,
             Work::Program
         ]
     );

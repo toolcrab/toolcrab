@@ -15,6 +15,7 @@ use toolcrab_platform::{
 use toolcrab_update::bundle;
 use toolcrab_update::install::Install;
 
+use super::data::{self, OwnData};
 use super::facts::{Running, Seen};
 use super::plan::OsEntry;
 use super::run::{Outcome, sentence};
@@ -87,6 +88,8 @@ pub trait Outside {
     fn delete(&self, path: &Path) -> io::Result<()>;
     /// How this copy was installed.
     fn install(&self) -> Install;
+    /// The folders with Toolcrab's own files; an error when their paths cannot be told.
+    fn own_data(&self) -> anyhow::Result<OwnData>;
 }
 
 /// This computer, with the app that listens on `endpoint`.
@@ -209,6 +212,14 @@ impl Outside for Here {
 
     fn install(&self) -> Install {
         crate::update::this_install()
+    }
+
+    /// A test build has no folders, so that no test reaches the real ones.
+    fn own_data(&self) -> anyhow::Result<OwnData> {
+        if cfg!(test) {
+            return Ok(OwnData::default());
+        }
+        data::own_data(&toolcrab_platform::app_dirs()?)
     }
 }
 

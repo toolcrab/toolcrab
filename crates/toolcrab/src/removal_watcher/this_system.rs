@@ -12,7 +12,9 @@ use toolcrab_platform::removal_watch::reader;
 pub(super) use toolcrab_platform::removal_watch::trigger::Launchd as SystemJob;
 #[cfg(target_os = "linux")]
 pub(super) use toolcrab_platform::removal_watch::trigger::Systemd as SystemJob;
-use toolcrab_platform::removal_watch::trigger::{WatcherPlaces, remove_from_inside};
+use toolcrab_platform::removal_watch::trigger::{
+    WatcherPlaces, delete_from_inside, remove_from_inside,
+};
 use toolcrab_platform::removal_watch::{Answer, Facts, Lookup, Permit, Removal, Unanswered};
 use toolcrab_update::bundle;
 
@@ -89,20 +91,20 @@ pub(super) struct ThisSystem {
     pub(super) windows: window::Windows,
 }
 
-/// Runs `clean_up` with its lines and its result shown in the window of `question`, and returns
-/// what it gave once the window is closed.
+/// Runs `clean_up` with its lines shown in the window of `question`, and returns what it gave. The
+/// window does not show the end yet.
 pub(super) fn clean_up_in_window(
     question: window::OpenQuestion,
     clean_up: impl FnOnce(&mut dyn FnMut(Line)) -> Result<()>,
-) -> Result<()> {
+) -> (window::Progress, Result<()>) {
     let progress = question.start_clean_up();
     let result = clean_up(&mut |line| progress.add(line));
-    progress.finish(result.is_err());
-    result
+    (progress, result)
 }
 
 impl Outside for ThisSystem {
     type OpenQuestion = window::OpenQuestion;
+    type Progress = window::Progress;
 
     fn now(&mut self) -> Instant {
         Instant::now()
@@ -128,8 +130,24 @@ impl Outside for ThisSystem {
         question.wait(how_long)
     }
 
-    fn clean_up(&mut self, question: window::OpenQuestion, permit: &Permit) -> Result<()> {
+    fn show_nothing_removed(&mut self, question: window::OpenQuestion) {
+        question.show_nothing_removed();
+    }
+
+    fn clean_up(
+        &mut self,
+        question: window::OpenQuestion,
+        permit: &Permit,
+    ) -> (window::Progress, Result<()>) {
         clean_up_in_window(question, |told| super::clean_up::clean_up(permit, told))
+    }
+
+    fn show_result(&mut self, progress: window::Progress, failed: bool) {
+        progress.finish(failed);
+    }
+
+    fn delete_watcher(&mut self) -> Result<()> {
+        delete_from_inside(&self.places)
     }
 
     fn remove_watcher(&mut self) -> Result<()> {

@@ -52,7 +52,8 @@ must not get one.
   any other one keeps only the program.
 - **An entry goes only when it starts this program or one that is gone.** Copies of Toolcrab share these
   entries. One that starts another program is kept and named, and that is a success. One whose program
-  cannot be told is kept with exit code 1, because it may be this copy's.
+  cannot be told is kept with exit code 1, because it may be this copy's. The owner accepted this limit on
+  2026-12-29.
   - On Linux an icon without its entry goes too, and the preview says so. The icon's name is the app id, so
     it is Toolcrab's.
   - The watcher follows the same rule with the program it watches. When it cannot be removed, the report names its
@@ -140,6 +141,7 @@ must not get one.
 
 - A release app trusts only its own program file. Another copy of Toolcrab that holds the socket refuses
   the quit, and may ask its user about an unnamed agent. The report says that it is another copy.
+  The owner accepted this limit on 2026-12-29.
 - An app from before `app.quit` answers "unknown command". The user has to quit it.
 - An app that is closed during the uninstall keeps the changed volume, because the system remembers it for
   the app's next start. The report names it. The list stays in Toolcrab's state folder, so a second run

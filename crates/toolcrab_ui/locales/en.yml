@@ -1201,15 +1201,20 @@ move_app:
   copy_failed: "Toolcrab could not be copied to %{folder}. This copy keeps running."
   stranded: "The copy could not be put in %{folder}, nor the app that was there back. That app is still in %{folder}, under the hidden name %{name}. This copy keeps running. Retry in Settings → About, or rename the hidden app to Toolcrab.app in Finder (Cmd+Shift+. shows hidden files)."
   start_failed: "Toolcrab was copied to %{folder} but could not start there. Open it from there."
-# The window that asks after Toolcrab was deleted without its Uninstall button.
+# The window that asks after Toolcrab was deleted by hand.
 removal_question:
   title: "Remove what Toolcrab left behind?"
   in_trash: "Toolcrab is in the Trash."
   gone: "Toolcrab was removed from this computer."
   left: "Some of its setup may still be here: the MCP server entries in your AI agents, the status line and hooks in Claude Code, and the start at login."
   choices: "“%{remove}” removes all of these. “%{keep}” changes nothing, and this question does not come back."
+  # Only when there are downloaded files; `size` is like 6.5 GB.
+  downloads: "“%{remove}” also deletes the models and updates that Toolcrab downloaded. Your settings, history and recordings stay."
+  downloads_sized: "“%{remove}” also deletes the models and updates that Toolcrab downloaded (%{size}). Your settings, history and recordings stay."
   remove: "Remove them"
   keep: "Keep everything"
+  # Shown after a click on `remove`, instead of the clean-up.
+  not_confirmed: "Nothing was changed, because Toolcrab could not confirm that it was removed from this computer. If it was, this question will come back."
 
 # The same window during and after the clean-up. Nothing here may say "try again": it does not come back.
 removal_result:
@@ -1240,6 +1245,13 @@ removal_result:
   bridge_by_hand_in: "Delete Toolcrab's status line and hooks from %{path} by hand."
   entry_by_hand_in: "Delete the server toolcrab from %{path} by hand."
   login_by_hand: "Delete the file %{path} by hand."
+  models_removed: "The downloaded models are deleted."
+  updates_removed: "The downloaded updates are deleted."
+  downloads_nothing: "There were no downloaded models or updates."
+  downloads_link: "The downloaded files in %{path} stay, because that folder is behind a link to another place. You can delete them there by hand."
+  downloads_failed: "Could not delete the downloaded files."
+  downloads_by_hand_in: "Delete the folder %{path} by hand."
+  downloads_by_hand: "Delete the folders models and updates from Toolcrab's own folders by hand."
   not_run: "%{program} did not run."
   too_slow: "%{program} did not finish in time."
   too_old: "This %{program} is too old for Toolcrab."

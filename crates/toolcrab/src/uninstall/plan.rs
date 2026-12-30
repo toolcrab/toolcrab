@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use toolcrab_platform::KeptFor;
 
 use super::copies::Permissions;
+use super::data::{Folder, OwnData};
 use super::facts::{EntrySeen, Facts, Left, Seen};
 use super::leftovers::Fate;
 use super::program::End;
@@ -35,6 +36,11 @@ pub enum Item {
     Permissions,
     /// What an update or a move of the app left at this path.
     Leftover(PathBuf),
+    /// A folder of [`OwnData::downloads`](super::data::OwnData::downloads); `None` stands for all of
+    /// them, when none is there or none can be told.
+    Downloads(Option<Folder>),
+    /// The folder at this path with Toolcrab's own files.
+    OwnFiles(PathBuf),
     /// This copy of Toolcrab itself, at this path.
     Program(PathBuf),
 }
@@ -78,6 +84,17 @@ impl fmt::Display for Item {
             Item::OsEntry(OsEntry::Menu) => f.write_str("Apps menu entry and icon"),
             Item::Permissions => f.write_str("macOS permissions"),
             Item::Leftover(path) => write!(f, "Update leftover {}", path.display()),
+            Item::Downloads(None) => f.write_str("Downloaded files"),
+            Item::Downloads(Some(folder)) => {
+                let updates = folder.holds_updates();
+                let what = if updates { "updates" } else { "models" };
+                write!(f, "Downloaded {what} {}", folder.path.display())?;
+                match folder.bytes {
+                    Some(bytes) => write!(f, " ({})", toolcrab_ui::i18n::bytes(bytes)),
+                    None => Ok(()),
+                }
+            }
+            Item::OwnFiles(path) => write!(f, "Toolcrab's own files {}", path.display()),
             Item::Program(path) => write!(f, "Program {}", path.display()),
         }
     }
@@ -108,6 +125,14 @@ pub enum Keep {
     Shared(PathBuf),
     /// A hidden app that may be the only copy of an installed one.
     MaybeOnlyCopy,
+    /// A folder with downloaded files that is behind a link.
+    ///
+    /// Decision record: `docs/adr/0142-uninstall-deletes-downloads-keeps-content.md`.
+    Link,
+    /// A folder with the person's settings and content.
+    ///
+    /// Decision record: `docs/adr/0142-uninstall-deletes-downloads-keeps-content.md`.
+    PersonsContent,
     /// The program, which the package manager removes.
     Package,
     /// The program, which is a development build or was put there by hand.
@@ -181,6 +206,10 @@ pub enum Work {
     Permissions,
     /// Removes what updates left beside the app.
     Leftovers,
+    /// Deletes the folders with the files that Toolcrab downloaded.
+    Downloads,
+    /// Tells which folders with Toolcrab's own files stay. Changes nothing.
+    OwnFiles,
     /// Removes this copy of Toolcrab itself, or tells who does.
     Program,
 }
@@ -199,10 +228,12 @@ pub enum Expect {
 /// The plan for `facts`: every agent in the given order, then the backups, then for
 /// [`Scope::Everything`] the quit, the volumes of other apps where they can be left changed, the
 /// entries in the OS, the permissions where the OS keeps them by app, what updates left beside
-/// the app, and last the program itself. Each step is there also when nothing was found for it, because the work looks again.
+/// the app, the downloaded files, the folders with Toolcrab's own files, and last the program itself.
+/// Each step is there also when nothing was found for it, because the work looks again.
 ///
 /// Decision record: `docs/adr/0137-uninstall-one-plan-one-executor.md`.
 /// Decision record: `docs/adr/0138-uninstall-quits-the-app-first.md`.
+/// Decision record: `docs/adr/0142-uninstall-deletes-downloads-keeps-content.md`.
 pub fn plan(facts: &Facts, scope: Scope) -> Plan {
     let Plan {
         mut steps,
@@ -277,6 +308,18 @@ pub fn plan(facts: &Facts, scope: Scope) -> Plan {
                 items,
             });
         }
+        if let Some(data) = &facts.own_data {
+            steps.push(downloads_step(data, &mut kept));
+            let own = data.own.iter();
+            kept.extend(own.map(|folder| {
+                let item = Item::OwnFiles(folder.path.clone());
+                (item, Keep::PersonsContent)
+            }));
+            steps.push(Step {
+                work: Work::OwnFiles,
+                items: Vec::new(),
+            });
+        }
         if let Some(program) = &facts.program {
             let item = Item::Program(program.path.clone());
             let mut items = Vec::new();
@@ -299,9 +342,11 @@ pub fn plan(facts: &Facts, scope: Scope) -> Plan {
 }
 
 /// The plan for `facts` when the program is already gone: every agent in the given order, then the
-/// entry that starts Toolcrab at login. Nothing else that `facts` tell of is in it.
+/// entry that starts Toolcrab at login, then the downloaded files. Nothing else that `facts` tell of
+/// is in it.
 ///
 /// Decision record: `docs/adr/0139-removal-watcher-asks-never-acts-alone.md`.
+/// Decision record: `docs/adr/0142-uninstall-deletes-downloads-keeps-content.md`.
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 pub fn plan_after_removal(facts: &Facts) -> Plan {
     let mut plan = agents_plan(facts);
@@ -309,7 +354,30 @@ pub fn plan_after_removal(facts: &Facts) -> Plan {
     for (entry, seen) in entries.filter(|(entry, _)| *entry == OsEntry::Login) {
         plan.steps.push(entry_step(*entry, seen, &mut plan.kept));
     }
+    if let Some(data) = &facts.own_data {
+        plan.steps.push(downloads_step(data, &mut plan.kept));
+    }
     plan
+}
+
+/// The step for the downloads of `data`; those behind a link go to `kept`.
+fn downloads_step(data: &OwnData, kept: &mut Vec<(Item, Keep)>) -> Step {
+    let mut items = Vec::new();
+    for folder in &data.downloads {
+        let item = Item::Downloads(Some(folder.clone()));
+        if folder.is_link {
+            kept.push((item, Keep::Link));
+        } else {
+            items.push((item, Expect::Remove));
+        }
+    }
+    if data.downloads.is_empty() && !data.own.is_empty() {
+        items.push((Item::Downloads(None), Expect::NothingThere));
+    }
+    Step {
+        work: Work::Downloads,
+        items,
+    }
 }
 
 /// The part of a plan that takes Toolcrab out of the agents.

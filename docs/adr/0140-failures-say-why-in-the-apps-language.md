@@ -23,6 +23,7 @@ Decided by the owner on 2026-12-29.
 - **Whole:** a failure sentence on screen is never cut: it wraps; the shared block draws it.
 - **In the log:** the raw detail, once. A place that shows a failure also logs it. A feature that has logged why
   its command failed marks the error (`Logged`), and the app's own buttons log only an error without the mark.
+  A save of a dictation that keeps failing for the same reason is logged once until a save works.
 - **One shared type:** `Fault` in `toolcrab_core` holds a `Cause` for the person and a `reason` for the log.
   The causes are those that a person can act on in different ways: no permission, disk full, file gone,
   busy, timed out, and other.
@@ -65,6 +66,8 @@ to be shown.
 - The area obeys only if it was itself drawn in the frame before. A sentence can stand until the person removes its
   cause. When a page opens, or a list draws a row again that was out of view, such a sentence is drawn for the first
   time together with its area. It is not news, and the page must not move.
+- An area that shows several pages in turn has an id for each page. So a page just opened counts as new and starts at
+  its top.
 - A line directly in a row of a gpui `List` has no such area, so each row is wrapped and follows the same rule: the
   list scrolls only if that row was drawn in the frame before. A new row keeps the request to itself. A row of
   `Rows` is known by its key and not by its place, because a row removed above would else make a standing sentence
@@ -101,7 +104,9 @@ to be shown.
 - A place that rechecks its state must not wipe a failed change before the person can read why. The "Start at login"
   row keeps it until the entry is as the setting asks, the setting changes, or a newer change fails. A failed read
   is a passing state: the next good read ends it. It does not replace a failed change on the row, because the person
-  asked for the change; the log still gets it.
+  asked for the change; the log still gets it. A change of the setting, or an app start, whose read failed is carried
+  out once at the next good read, because the later rechecks never remove an unwanted entry; only once, because two
+  copies of Toolcrab would else rewrite each other's entry at every recheck.
 
 ## Code
 
@@ -125,7 +130,11 @@ to be shown.
 - `crates/toolcrab/src/login_item.rs`: `failed_in`, `outlasts`.
 - `crates/toolcrab/src/features.rs`: `ask`, `set_feature_enabled`, `stays_off_in`.
 - `crates/toolcrab/src/agents/config_file.rs`: `FileError`.
-- `crates/toolcrab/src/settings_window/agent_rows.rs`: `unreadable_in`, `unwritable_in`.
+- `crates/toolcrab/src/settings_window/agent_rows.rs`: `unreadable_in`, `unwritable_in`, `entry_left_in`,
+  `may_be_left_in`, `run_text`, `with_excerpt`, `quote_in`.
+- `crates/toolcrab/src/agents/connect.rs`: `Problem`.
+- `crates/toolcrab/src/removal_watcher/result_text.rs`: `line_text`.
+- `crates/toolcrab_audio/src/ui/mod.rs`: `render_equalizer`.
 - `crates/toolcrab_audio/src/ui/logic.rs`: `tap_error_key`.
 - `crates/toolcrab_audio/src/service/mod.rs`: `Refused`.
 - `crates/toolcrab_dictation/src/ui/sending.rs`: `send`.
@@ -135,4 +144,4 @@ to be shown.
 - `crates/toolcrab_awake/src/service.rs`: `Problem`.
 - `crates/toolcrab_awake/src/ui_contract.rs`: `failure_sentence_in`.
 - `crates/toolcrab_dictation_service/src/system.rs`: `SystemAwake`.
-- `crates/toolcrab_dictation_service/src/lib.rs`: `Error::logged`.
+- `crates/toolcrab_dictation_service/src/lib.rs`: `Error::logged`, `Controller::save`.

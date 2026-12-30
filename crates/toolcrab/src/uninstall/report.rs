@@ -47,7 +47,12 @@ pub fn line(item: &Item, outcome: &Outcome) -> (Need, String) {
                 }
                 (_, None) => format!("not removed. {by_hand}"),
                 (
-                    Item::Temp(_) | Item::Backup(_) | Item::Leftover(_) | Item::Program(_),
+                    Item::Temp(_)
+                    | Item::Backup(_)
+                    | Item::Leftover(_)
+                    | Item::Downloads(_)
+                    | Item::OwnFiles(_)
+                    | Item::Program(_),
                     Some(why),
                 ) => format!("not removed: {why} {by_hand}"),
                 (
@@ -73,6 +78,8 @@ fn nothing_there(item: &Item) -> &'static str {
         | Item::Backup(_)
         | Item::OsEntry(_)
         | Item::Leftover(_)
+        | Item::Downloads(_)
+        | Item::OwnFiles(_)
         | Item::Program(_) => "nothing there",
     }
 }
@@ -93,16 +100,19 @@ fn permissions_reset(tense: Tense) -> &'static str {
 
 fn removed(item: &Item, notes: &[Note], tense: Tense) -> (Need, String) {
     let mut need = Need::Nothing;
-    let (removed, back, none, trashed) = match tense {
-        Tense::Done => ("removed", "is back", "has none now", "it is"),
+    let (be, back, none, trashed) = match tense {
+        Tense::Done => ("", "is back", "has none now", "it is"),
         Tense::WouldBe => (
-            "would be removed",
+            "would be ",
             "would be back",
             "would have none",
             "it would be",
         ),
     };
-    let mut text = removed.to_string();
+    let mut text = match item {
+        Item::Downloads(_) => format!("{be}deleted"),
+        _ => format!("{be}removed"),
+    };
     for note in notes {
         match note {
             Note::LineBack => text.push_str(&format!(", your earlier status line {back}")),
@@ -146,6 +156,8 @@ fn kept(item: &Item, keep: &Keep) -> (Need, String) {
                 | Item::App
                 | Item::OsEntry(_)
                 | Item::Leftover(_)
+                | Item::Downloads(_)
+                | Item::OwnFiles(_)
                 | Item::Program(_) => "kept, it runs another copy of Toolcrab",
                 Item::Temp(_) | Item::Backup(_) => {
                     "kept, the file it was made of still has another copy of Toolcrab in it"
@@ -206,6 +218,16 @@ fn kept(item: &Item, keep: &Keep) -> (Need, String) {
             Need::Failure,
             "kept, because it may be the only copy of an installed Toolcrab. Delete it by hand if you \
              do not need it. File managers hide it, because its name starts with a dot."
+                .into(),
+        ),
+        Keep::Link => (
+            Need::Look,
+            "kept, because it is a link to another place. Delete what it leads to yourself.".into(),
+        ),
+        Keep::PersonsContent => (
+            Need::Nothing,
+            "kept, because your settings, history or recordings can be in it. Delete this folder \
+             yourself if you do not need them."
                 .into(),
         ),
         Keep::Package => (
@@ -288,6 +310,8 @@ pub fn write_plan(plan: &Plan, out: &mut dyn Write) {
                 | Item::Temp(_)
                 | Item::OsEntry(_)
                 | Item::Leftover(_)
+                | Item::Downloads(_)
+                | Item::OwnFiles(_)
                 | Item::Program(_),
             ) => &removed(item, &plan.notes_of(item), Tense::WouldBe).1,
             (Expect::Remove, Item::Backup(_)) => {

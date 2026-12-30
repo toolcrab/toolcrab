@@ -24,6 +24,8 @@ pub use this_system::{handles, watch};
 pub trait Outside {
     /// The open question. Dropping it closes it.
     type OpenQuestion;
+    /// The clean-up on the screen.
+    type Progress;
 
     fn now(&mut self) -> Instant;
 
@@ -43,11 +45,27 @@ pub trait Outside {
         how_long: Duration,
     ) -> Option<Result<Answer, Unanswered>>;
 
-    /// Removes what Toolcrab left, and returns once the person was shown the result, also a
-    /// failure. `question` is the one that was answered, still open. The watcher itself stays.
-    fn clean_up(&mut self, question: Self::OpenQuestion, permit: &Permit) -> Result<()>;
+    /// Says that the answer Remove removed nothing, and returns once the person has closed that.
+    /// `question` is the one that was answered, still open.
+    fn show_nothing_removed(&mut self, question: Self::OpenQuestion);
 
-    /// Removes the watcher from the system. The process may end inside this call.
+    /// Removes what Toolcrab left. `question` is the one that was answered, still open. The
+    /// watcher itself stays.
+    fn clean_up(
+        &mut self,
+        question: Self::OpenQuestion,
+        permit: &Permit,
+    ) -> (Self::Progress, Result<()>);
+
+    /// Shows the result of the clean-up, `failed` when it gave an error, and returns once the
+    /// person has closed it.
+    fn show_result(&mut self, progress: Self::Progress, failed: bool);
+
+    /// Deletes the watcher's files, so that no login starts it again. The process runs on.
+    fn delete_watcher(&mut self) -> Result<()>;
+
+    /// Removes the watcher from the system, with those of its files that are still there. The
+    /// process may end inside this call.
     fn remove_watcher(&mut self) -> Result<()>;
 
     fn log(&mut self, level: Level, line: &str);
@@ -94,8 +112,10 @@ fn look(outside: &mut impl Outside, next: impl FnOnce(&Facts, Instant) -> Step) 
     next(&outside.read_facts(), now)
 }
 
-/// Shows the question until it ends, and cleans up when the answer permits it. The question is
-/// closed when this returns.
+/// Shows the question until it ends, and cleans up when the answer permits it. An answer Remove
+/// always ends with a result that the person closes. The question is closed when this returns.
+///
+/// Decision record: `docs/adr/0139-removal-watcher-asks-never-acts-alone.md`.
 fn ask<O: Outside>(outside: &mut O, removal: Removal, mut question: Question) -> Step {
     outside.log(
         Level::Info,
@@ -111,7 +131,12 @@ fn ask<O: Outside>(outside: &mut O, removal: Removal, mut question: Question) ->
             None => question.look(&outside.read_facts()),
             Some(Ok(answer)) => {
                 outside.log(Level::Info, &format!("removal watcher: answer {answer:?}"));
-                question.answered(answer, &outside.read_facts())
+                let step = question.answered(answer, &outside.read_facts());
+                if answer == Answer::Remove && !matches!(step, Step::CleanUp(_)) {
+                    outside.show_nothing_removed(open);
+                    return step;
+                }
+                step
             }
             Some(Err(why)) => question.unanswered(why),
         };
@@ -121,13 +146,19 @@ fn ask<O: Outside>(outside: &mut O, removal: Removal, mut question: Question) ->
                 question = still_open;
             }
             Step::CleanUp(permit) => {
-                match outside.clean_up(open, &permit) {
+                let (progress, result) = outside.clean_up(open, &permit);
+                match &result {
                     Ok(()) => outside.log(Level::Info, "removal watcher: cleaned up"),
                     Err(error) => {
                         let line = format!("removal watcher: the clean-up failed: {error:#}");
                         outside.log(Level::Error, &line);
                     }
                 }
+                if let Err(error) = outside.delete_watcher() {
+                    let line = format!("removal watcher: cannot delete its files: {error:#}");
+                    outside.log(Level::Error, &line);
+                }
+                outside.show_result(progress, result.is_err());
                 return permit.cleaned_up();
             }
             step => return step,

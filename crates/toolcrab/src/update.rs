@@ -349,6 +349,28 @@ pub(crate) fn this_install() -> Install {
     install::kind(&facts(TEST_BUILD))
 }
 
+/// Whether this copy may have a removal watcher ([`watched`]). Blocking: the first call of a run may
+/// start `codesign`.
+///
+/// Decision record: `docs/adr/0139-removal-watcher-asks-never-acts-alone.md`.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub fn may_be_watched() -> bool {
+    watched(&facts(TEST_BUILD), TEST_BUILD)
+}
+
+/// Whether the copy with these `facts` may have a removal watcher: an installed one, on macOS only
+/// with our signature, also where the user cannot write. `test_build`: it has the `update-test`
+/// feature, and gets none.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn watched(facts: &ProgramFacts, test_build: bool) -> bool {
+    !test_build
+        && match install::kind(facts) {
+            Install::MacApp(_) => facts.bundle.is_some_and(|bundle| bundle.signed_by_us),
+            Install::AppImage(_) | Install::Deb => true,
+            Install::WindowsInstaller | Install::Unmanaged => false,
+        }
+}
+
 /// An installed macOS app that is not at its place but beside it, hidden, because a replacement
 /// failed.
 #[derive(Debug, Clone, PartialEq, Eq)]

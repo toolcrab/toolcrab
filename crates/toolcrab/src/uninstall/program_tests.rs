@@ -388,6 +388,14 @@ impl Actions for Earlier<'_> {
         self.met(Work::Leftovers)
     }
 
+    fn downloads(&mut self) -> Vec<(Item, Outcome)> {
+        self.met(Work::Downloads)
+    }
+
+    fn own_files(&mut self) -> Vec<(Item, Outcome)> {
+        self.met(Work::OwnFiles)
+    }
+
     fn program(&mut self, earlier_failure: bool) -> Vec<(Item, Outcome)> {
         self.real.program(earlier_failure)
     }
@@ -397,9 +405,10 @@ impl Actions for Earlier<'_> {
 fn every_step() -> Plan {
     let mut plan = full_plan();
     let last = plan.steps.len() - 1;
-    for entry in [OsEntry::Watcher, OsEntry::Login, OsEntry::Menu] {
+    let entries = [OsEntry::Watcher, OsEntry::Login, OsEntry::Menu].map(Work::OsEntry);
+    for work in entries.into_iter().chain([Work::Downloads, Work::OwnFiles]) {
         let step = Step {
-            work: Work::OsEntry(entry),
+            work,
             items: Vec::new(),
         };
         plan.steps.insert(last, step);
@@ -529,6 +538,16 @@ fn what_an_earlier_step_keeps_by_design_does_not_keep_the_program() {
             (Work::Leftovers, Item::Leftover("/l".into())),
             Keep::MaybeOnlyCopy,
             EXIT_COMMAND_ERROR,
+        ),
+        kept(
+            (Work::Downloads, Item::Downloads(None)),
+            Keep::Link,
+            EXIT_OK,
+        ),
+        kept(
+            (Work::OwnFiles, Item::OwnFiles("/d".into())),
+            Keep::PersonsContent,
+            EXIT_OK,
         ),
         (
             (

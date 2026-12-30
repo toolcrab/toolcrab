@@ -18,6 +18,20 @@ pub(super) fn ask(removal: Removal, cx: &mut TestAppContext) -> (OpenQuestion, V
     (question, only_window(cx))
 }
 
+/// 6.5 GB of downloads.
+const DOWNLOADS: Option<Downloads> = Some(Downloads {
+    bytes: Some(13 << 29),
+});
+
+/// A request for a computer with these downloads.
+fn request(removal: Removal, opened: Sender<OpenQuestion>) -> Request {
+    Request {
+        removal,
+        downloads: DOWNLOADS,
+        opened,
+    }
+}
+
 fn asked(
     removal: Removal,
     cx: &mut TestAppContext,
@@ -28,9 +42,7 @@ fn asked(
         serve(served, Rc::new(Settings::default()), cx);
     });
     let (opened, question) = channel();
-    requests
-        .unbounded_send(Request { removal, opened })
-        .unwrap();
+    requests.unbounded_send(request(removal, opened)).unwrap();
     cx.run_until_parked();
     (requests, question)
 }
@@ -73,13 +85,14 @@ pub(super) fn press(key: &'static str, window: &mut VisualTestContext) {
 }
 
 #[gpui::test]
-fn the_window_draws_the_title_three_sentences_and_both_buttons(cx: &mut TestAppContext) {
+fn the_window_draws_the_title_every_sentence_and_both_buttons(cx: &mut TestAppContext) {
     let (_question, mut window) = ask(Removal::Gone, cx);
     for part in [
         "removal-question-title",
         "removal-question-sentence-0",
         "removal-question-sentence-1",
         "removal-question-sentence-2",
+        "removal-question-sentence-3",
         KEEP,
         REMOVE,
     ] {
@@ -89,15 +102,35 @@ fn the_window_draws_the_title_three_sentences_and_both_buttons(cx: &mut TestAppC
 
 #[test]
 fn the_first_sentence_says_where_the_program_is() {
-    let first = |removal| Texts::new("en", removal).sentences[0].clone();
+    let first = |removal| Texts::new("en", removal, None).sentences[0].clone();
     assert_eq!(first(Removal::InTrash), "Toolcrab is in the Trash.");
     assert_eq!(
         first(Removal::Gone),
         "Toolcrab was removed from this computer."
     );
-    let [trash, gone] = [Removal::InTrash, Removal::Gone].map(|removal| Texts::new("en", removal));
+    let [trash, gone] =
+        [Removal::InTrash, Removal::Gone].map(|removal| Texts::new("en", removal, DOWNLOADS));
     assert_eq!(trash.title, gone.title);
     assert_eq!(trash.sentences[1..], gone.sentences[1..]);
+}
+
+#[test]
+fn only_with_downloads_the_question_says_that_they_go_and_what_stays() {
+    let sentences = |downloads| Texts::new("en", Removal::Gone, downloads).sentences;
+    let without = sentences(None);
+    assert_eq!(without.len(), 3);
+    for (downloads, size) in [
+        (DOWNLOADS, " (6.5 GB)"),
+        (Some(Downloads { bytes: None }), ""),
+    ] {
+        let with = sentences(downloads);
+        assert_eq!(with[..3], without);
+        let fourth = format!(
+            "“Remove them” also deletes the models and updates that Toolcrab downloaded{size}. Your \
+             settings, history and recordings stay."
+        );
+        assert_eq!(with[3..], [SharedString::from(fourth)]);
+    }
 }
 
 #[gpui::test]
@@ -110,7 +143,7 @@ fn the_window_opens_with_the_texts_of_its_removal(cx: &mut TestAppContext) {
             let view = view.downcast::<QuestionView>().unwrap();
             view.read(cx).texts.clone()
         });
-        assert_eq!(shown, Texts::new("en", removal));
+        assert_eq!(shown, Texts::new("en", removal, DOWNLOADS));
         drop(question);
         cx.run_until_parked();
     }
@@ -224,9 +257,7 @@ fn a_window_that_nobody_waits_for_any_more_closes(cx: &mut TestAppContext) {
     let (opened, nobody) = channel();
     drop(nobody);
     let removal = Removal::Gone;
-    requests
-        .unbounded_send(Request { removal, opened })
-        .unwrap();
+    requests.unbounded_send(request(removal, opened)).unwrap();
     cx.run_until_parked();
     assert!(cx.windows().is_empty());
 }
@@ -238,9 +269,7 @@ fn a_second_question_can_follow_the_first(cx: &mut TestAppContext) {
     cx.run_until_parked();
     let (opened, second) = channel();
     let removal = Removal::InTrash;
-    requests
-        .unbounded_send(Request { removal, opened })
-        .unwrap();
+    requests.unbounded_send(request(removal, opened)).unwrap();
     cx.run_until_parked();
     let second = second.try_recv().expect("open");
     click(KEEP, 1, &mut only_window(cx));
@@ -325,7 +354,7 @@ fn the_theme_follows_the_settings_and_else_the_system(cx: &mut TestAppContext) {
 
 #[test]
 fn a_screen_reader_hears_the_whole_question() {
-    let texts = Texts::new("en", Removal::InTrash);
+    let texts = Texts::new("en", Removal::InTrash, DOWNLOADS);
     let node_of = |element: Stateful<Div>| {
         let mut node = accesskit::Node::new(element.a11y_role().expect("a role"));
         element.write_a11y_info(&mut node);
@@ -355,10 +384,17 @@ fn the_texts_are_written_in_each_language_and_name_both_buttons() {
         parts.extend(texts.sentences.iter().cloned());
         parts
     };
-    for removal in [Removal::InTrash, Removal::Gone] {
-        let english = parts(&Texts::new("en", removal));
+    for (removal, downloads) in [
+        (Removal::InTrash, DOWNLOADS),
+        (Removal::Gone, Some(Downloads { bytes: None })),
+    ] {
+        let english = parts(&Texts::new("en", removal, downloads));
         for language in LANGUAGES {
-            let texts = Texts::new(language.code, removal);
+            let texts = Texts::new(language.code, removal, downloads);
+            assert_eq!(texts.sentences.len(), 4);
+            assert!(texts.sentences[3].contains(texts.remove.as_ref()));
+            let sized = texts.sentences[3].contains("6.5 GB");
+            assert_eq!(sized, downloads == DOWNLOADS, "{}", language.code);
             for (text, english) in parts(&texts).iter().zip(&english) {
                 let shown = format!("{}: {text}", language.code);
                 assert!(!text.is_empty(), "{shown}");
@@ -369,7 +405,7 @@ fn the_texts_are_written_in_each_language_and_name_both_buttons() {
             for button in [&texts.remove, &texts.keep] {
                 assert!(
                     texts.sentences[2].contains(button.as_ref()),
-                    "{}: the last sentence says what {button} does",
+                    "{}: the third sentence says what {button} does",
                     language.code
                 );
             }
@@ -384,7 +420,7 @@ fn each_language_is_drawn_whole(cx: &mut TestAppContext) {
     for language in LANGUAGES {
         for removal in [Removal::InTrash, Removal::Gone] {
             let code = language.code;
-            let texts = Texts::new(code, removal);
+            let texts = Texts::new(code, removal, DOWNLOADS);
             let question = cx
                 .update(|cx| open_window(texts, &settings, cx))
                 .expect("open");
@@ -396,6 +432,7 @@ fn each_language_is_drawn_whole(cx: &mut TestAppContext) {
                 "removal-question-sentence-0",
                 "removal-question-sentence-1",
                 "removal-question-sentence-2",
+                "removal-question-sentence-3",
             ] {
                 let bounds = window.debug_bounds(part).expect(part);
                 assert!(bounds.top() >= end, "{code}: {part} covers no other");

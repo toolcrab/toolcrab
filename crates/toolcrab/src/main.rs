@@ -155,6 +155,7 @@ fn main() {
             start_reopen(cx);
             login_item::apply_at_start(cx);
             login_item::watch(cx);
+            keep_removal_watcher();
             update::start(cx);
             app_log::log_session(cx);
             if start == cli::Start::Background {
@@ -180,6 +181,26 @@ fn give_back_app_volumes() {
         });
     if let Err(error) = spawned {
         log::error!("cannot give back the changed app volumes: {error}");
+    }
+}
+
+/// Brings the removal watcher in line with this copy of Toolcrab, on a thread of its own. A failure
+/// is only logged. Nothing on Windows, which has no watcher.
+///
+/// Decision record: `docs/adr/0139-removal-watcher-asks-never-acts-alone.md`.
+fn keep_removal_watcher() {
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    {
+        let spawned = std::thread::Builder::new()
+            .name("toolcrab-removal-watcher".into())
+            .spawn(|| {
+                if let Err(error) = removal_watcher::upkeep::renew() {
+                    log::error!("removal watcher: not brought up to date: {error:#}");
+                }
+            });
+        if let Err(error) = spawned {
+            log::error!("removal watcher: not brought up to date: {error}");
+        }
     }
 }
 

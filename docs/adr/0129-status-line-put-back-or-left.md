@@ -36,12 +36,11 @@ again. A line that is not put back then is lost to the user, even when the file 
   deleted, which means "nothing kept". The error does not say that deleting it helps.
 - A refusal does not stop the disconnect of the agent itself, so Claude Code can be disconnected with
   the bridge still in its settings. The error is told then.
-- On Windows the uninstaller goes on after such a refusal and shows it, or only logs it when it is
-  silent. The bridge's commands then stay in Claude Code's settings after the program is gone.
+- The Windows uninstaller runs `toolcrab uninstall --yes`, so it does not meet this
+  refusal: it takes the bridge out also then ([0135](0135-uninstall-takes-the-whole-bridge.md)).
 
 ## Code
 
 - `crates/toolcrab/src/agents/status_bridge.rs`: `remove`, `remove_with`, `saved_previous`,
   `saved_text`.
 - `crates/toolcrab/src/agents/connect.rs`: `disconnect_with_bridge`, `disconnect_all`.
-- `packaging/windows/toolcrab.iss`: `DisconnectAgents`.

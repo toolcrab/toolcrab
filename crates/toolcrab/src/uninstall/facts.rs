@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use toolcrab_platform::{KeptFor, kept_for};
 
 use super::copies::Permissions;
+use super::data::OwnData;
 use super::leftovers::Leftover;
 use super::plan::{Item, Note, OsEntry};
 use super::program::Program;
@@ -30,7 +31,7 @@ pub struct Facts {
     /// Whether volumes of other apps are left changed; `None` on an OS that keeps none, and when the
     /// uninstall does not quit the app.
     pub volumes: Option<Seen>,
-    /// Every entry this build can have on this OS; only looked at when the uninstall quits the app.
+    /// Every entry this build can have on this OS; empty when they were not looked at.
     pub entries: Vec<(OsEntry, EntrySeen)>,
     /// Whose the permissions in macOS are; `None` where there are none to reset, and when the
     /// uninstall does not quit the app.
@@ -38,6 +39,9 @@ pub struct Facts {
     /// What updates left beside the app; `None` for a copy that has no such files, and when the
     /// uninstall does not quit the app.
     pub leftovers: Option<Vec<Leftover>>,
+    /// The folders with Toolcrab's own files; `None` when their paths cannot be told, and when they
+    /// were not looked at. It may also be `None` when they hold no download to delete.
+    pub own_data: Option<OwnData>,
     /// This copy of Toolcrab itself; `None` for one that the Windows installer put there, and when
     /// the uninstall does not quit the app.
     pub program: Option<Program>,
@@ -116,7 +120,8 @@ pub enum Left {
 /// Reads the config files of `detections` and looks for backups and temp files, for the copy of Toolcrab whose
 /// program is `cli`. `saved` is the file that keeps the user's own status line. Runs no agent and
 /// changes nothing. Leaves [`Facts::running`], [`Facts::volumes`], [`Facts::entries`],
-/// [`Facts::permissions`], [`Facts::leftovers`] and [`Facts::program`] at their defaults. Blocking.
+/// [`Facts::permissions`], [`Facts::leftovers`], [`Facts::own_data`] and [`Facts::program`] at their
+/// defaults. Blocking.
 pub fn look(
     os: Os,
     system: &dyn System,
@@ -180,8 +185,20 @@ pub fn look(
         entries: Vec::new(),
         permissions: None,
         leftovers: None,
+        own_data: None,
         program: None,
     }
+}
+
+/// The folders with Toolcrab's own files; `None`, with a line in the log, when their paths cannot be
+/// told. Changes nothing. Blocking.
+///
+/// Decision record: `docs/adr/0142-uninstall-deletes-downloads-keeps-content.md`.
+pub fn own_data(outside: &dyn Outside) -> Option<OwnData> {
+    outside
+        .own_data()
+        .inspect_err(|error| log::warn!("Toolcrab's own folders cannot be told: {error:#}"))
+        .ok()
 }
 
 /// Reads the entries that `os` can have, the watcher only where this build has one. Changes

@@ -86,9 +86,9 @@ Name: "uk"; MessagesFile: "compiler:Languages\Ukrainian.isl"
 
 [CustomMessages]
 AddToPath=Add toolcrab-cli to PATH (for terminals)
-DisconnectAgentsFailed=Toolcrab could not be taken out of every AI agent:
-DisconnectAgentsUnknown=The check did not finish.
-DisconnectAgentsByHand=Such an agent may still try to start the removed Toolcrab. Remove the MCP server named toolcrab there by hand; in Claude Code also Toolcrab's status line and hooks in its settings.json.
+CleanUpFailed=Toolcrab could not clean up everything:
+CleanUpUnknown=The clean-up did not finish. These may be left: the MCP server named toolcrab in your AI agents, Toolcrab's status line and hooks in Claude Code's settings.json, and the downloaded models in %LOCALAPPDATA%\toolcrab\models.
+CleanUpByHand=The uninstall goes on: it ends a Toolcrab that still runs and removes the program. So nothing can be run again; do by hand what is left.
 
 [Tasks]
 Name: "addtopath"; Description: "{cm:AddToPath}"
@@ -168,7 +168,7 @@ end;
 
 { Ends every toolcrab.exe that runs from this install (the app, and the `toolcrab.exe mcp`
   servers agents start) and its toolcrab-cli.exe: a running one keeps its file and the folder,
-  and the app writes its login entry back. Toolcrab has no quit command to ask first. Matching
+  and the app writes its login entry back. CleanUp asked the app to quit before. Matching
   the path spares a Toolcrab of another folder or user; the taskkill fallback, for when
   PowerShell fails or one is left, ends every toolcrab.exe of this user. }
 procedure StopToolcrab;
@@ -194,13 +194,13 @@ begin
   end;
 end;
 
-{ Takes this copy of Toolcrab out of this user's agents and puts Claude Code's own status line
-  back (`toolcrab disconnect-agents`) before the files go. Only the uninstaller runs it: an update
-  installs over the old version and keeps the agents connected. It is ended after 60 s. A failure
-  never stops the uninstall: the lines the command wrote to stderr (one per failed agent, saved
-  again as UTF-8 with a BOM for LoadStringsFromFile) are shown in one message, or only logged
-  when the uninstall is silent. }
-procedure DisconnectAgents;
+{ Runs `toolcrab uninstall --yes` before the files go: it takes this copy out of this user's
+  agents, quits the app, removes its login entry and deletes the downloaded models and updates; the
+  settings, history and recordings stay. Only the uninstaller runs it: an update installs over the
+  old version. It is ended after 180 s, because the app alone may take 65 s to quit. A failure never
+  stops the uninstall: the lines the command wrote to stderr (saved again as UTF-8 with a BOM for
+  LoadStringsFromFile) are shown in one message, or only logged when the uninstall is silent. }
+procedure CleanUp;
 var
   App, Errors, Script, Details, Notice: String;
   Lines: TArrayOfString;
@@ -209,11 +209,11 @@ begin
   App := ExpandConstant('{app}\toolcrab.exe');
   if not FileExists(App) then
     Exit;
-  Errors := ExpandConstant('{tmp}\disconnect-agents.txt');
+  Errors := ExpandConstant('{tmp}\clean-up.txt');
   Script := '$ErrorActionPreference = ''Stop''; $f = ' + PowerShellQuoted(Errors) + '; '
-    + '$p = Start-Process -FilePath ' + PowerShellQuoted(App) + ' -ArgumentList ''disconnect-agents'' '
+    + '$p = Start-Process -FilePath ' + PowerShellQuoted(App) + ' -ArgumentList ''uninstall --yes'' '
     + '-WindowStyle Hidden -PassThru -RedirectStandardError $f; $null = $p.Handle; '
-    + 'if (-not $p.WaitForExit(60000)) { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue; exit 1 }; '
+    + 'if (-not $p.WaitForExit(180000)) { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue; exit 1 }; '
     + 'if ($p.ExitCode -eq 0) { exit 0 }; '
     + '(Get-Content -LiteralPath $f -Encoding UTF8) | Set-Content -LiteralPath $f -Encoding UTF8; exit 1';
   if Exec(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'),
@@ -226,9 +226,9 @@ begin
       if Trim(Lines[I]) <> '' then
         Details := Details + Lines[I] + #13#10;
   if Details = '' then
-    Details := CustomMessage('DisconnectAgentsUnknown') + #13#10;
-  Notice := CustomMessage('DisconnectAgentsFailed') + #13#10#13#10 + Details + #13#10
-    + CustomMessage('DisconnectAgentsByHand');
+    Details := CustomMessage('CleanUpUnknown') + #13#10;
+  Notice := CustomMessage('CleanUpFailed') + #13#10#13#10 + Details + #13#10
+    + CustomMessage('CleanUpByHand');
   Log(Notice);
   if not UninstallSilent then
     SuppressibleMsgBox(Notice, mbError, MB_OK, IDOK);
@@ -244,7 +244,7 @@ begin
   if CurUninstallStep = usUninstall then
   begin
     { First, so no Claude Code session starts toolcrab.exe again after StopToolcrab. }
-    DisconnectAgents;
+    CleanUp;
     StopToolcrab;
   end;
   if (CurUninstallStep = usPostUninstall)

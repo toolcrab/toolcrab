@@ -14,6 +14,9 @@ enum Did {
     WaitForAnswer(Duration),
     Close,
     CleanUp,
+    DeleteWatcher,
+    ShowResult { failed: bool },
+    ShowNothingRemoved,
     RemoveWatcher,
     LogError(String),
 }
@@ -39,6 +42,7 @@ struct Fake {
     end: Option<(u64, Result<Answer, Unanswered>)>,
     window: bool,
     clean_up_fails: bool,
+    delete_fails: bool,
     remove_fails: bool,
     did: Record,
 }
@@ -53,6 +57,7 @@ impl Fake {
             end: None,
             window: true,
             clean_up_fails: false,
+            delete_fails: false,
             remove_fails: false,
             did: Record::default(),
         }
@@ -90,6 +95,7 @@ impl Fake {
 
 impl Outside for Fake {
     type OpenQuestion = FakeQuestion;
+    type Progress = FakeQuestion;
 
     fn now(&mut self) -> Instant {
         self.start + self.passed
@@ -134,11 +140,28 @@ impl Outside for Fake {
         }
     }
 
-    fn clean_up(&mut self, question: FakeQuestion, _permit: &Permit) -> Result<()> {
+    fn show_nothing_removed(&mut self, _question: FakeQuestion) {
+        self.push(Did::ShowNothingRemoved);
+    }
+
+    fn clean_up(&mut self, question: FakeQuestion, _permit: &Permit) -> (FakeQuestion, Result<()>) {
         self.push(Did::CleanUp);
-        drop(question);
-        if self.clean_up_fails {
-            bail!("a config is read-only");
+        let result = if self.clean_up_fails {
+            Err(anyhow::anyhow!("a config is read-only"))
+        } else {
+            Ok(())
+        };
+        (question, result)
+    }
+
+    fn show_result(&mut self, _progress: FakeQuestion, failed: bool) {
+        self.push(Did::ShowResult { failed });
+    }
+
+    fn delete_watcher(&mut self) -> Result<()> {
+        self.push(Did::DeleteWatcher);
+        if self.delete_fails {
+            bail!("a job file is locked");
         }
         Ok(())
     }
@@ -280,7 +303,7 @@ fn an_open_question_stays_open_while_a_fact_cannot_be_read() {
 }
 
 #[test]
-fn remove_cleans_up_first_and_removes_the_watcher_last() {
+fn remove_cleans_up_deletes_the_watchers_files_shows_the_result_and_ends_the_job_last() {
     let mut fake = Fake::new(|_, _| gone()).question_ends(33, Ok(Answer::Remove));
     assert_eq!(
         fake.run(),
@@ -288,6 +311,8 @@ fn remove_cleans_up_first_and_removes_the_watcher_last() {
             Did::Open(Removal::Gone),
             Did::WaitForAnswer(LOOK_WHILE_ASKING),
             Did::CleanUp,
+            Did::DeleteWatcher,
+            Did::ShowResult { failed: false },
             Did::Close,
             Did::RemoveWatcher,
         ]
@@ -295,7 +320,27 @@ fn remove_cleans_up_first_and_removes_the_watcher_last() {
 }
 
 #[test]
-fn remove_does_nothing_when_the_facts_after_the_click_show_no_removal() {
+fn files_of_the_watcher_that_stay_are_logged_and_do_not_hide_the_result() {
+    let mut fake = Fake::new(|_, _| gone()).question_ends(33, Ok(Answer::Remove));
+    fake.delete_fails = true;
+    fake.remove_fails = true;
+    let error = |line: &str| Did::LogError(format!("removal watcher: cannot {line}"));
+    assert_eq!(
+        fake.run()[2..],
+        [
+            Did::CleanUp,
+            Did::DeleteWatcher,
+            error("delete its files: a job file is locked"),
+            Did::ShowResult { failed: false },
+            Did::Close,
+            Did::RemoveWatcher,
+            error("remove itself: a job file stays"),
+        ]
+    );
+}
+
+#[test]
+fn remove_does_nothing_and_says_so_when_the_facts_after_the_click_show_no_removal() {
     let unreadable = |now, _| Facts {
         stranded: if now < 33 {
             Lookup::Nothing
@@ -311,6 +356,7 @@ fn remove_does_nothing_when_the_facts_after_the_click_show_no_removal() {
             [
                 Did::Open(Removal::Gone),
                 Did::WaitForAnswer(LOOK_WHILE_ASKING),
+                Did::ShowNothingRemoved,
                 Did::Close,
             ]
         );
@@ -326,8 +372,10 @@ fn a_failed_clean_up_is_reported_and_the_watcher_still_goes_last() {
         did[2..],
         [
             Did::CleanUp,
-            Did::Close,
             Did::LogError("removal watcher: the clean-up failed: a config is read-only".into()),
+            Did::DeleteWatcher,
+            Did::ShowResult { failed: true },
+            Did::Close,
             Did::RemoveWatcher,
         ]
     );

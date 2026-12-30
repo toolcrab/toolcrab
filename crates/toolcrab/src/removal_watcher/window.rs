@@ -30,6 +30,8 @@ use toolcrab_platform::removal_watch::{Answer, Removal, Unanswered};
 use toolcrab_ui::clicks::OnFirstClick;
 use toolcrab_ui::{i18n, key};
 
+use super::clean_up;
+use crate::uninstall::Downloads;
 use crate::{config_migrations, language, main_window, theme};
 
 mod progress;
@@ -49,6 +51,8 @@ const BUTTON_HEIGHT: f32 = 36.0;
 /// Asks for a question to be shown. `opened` is dropped unused when it cannot be.
 struct Request {
     removal: Removal,
+    /// What the answer Remove would delete of the downloads.
+    downloads: Option<Downloads>,
     opened: Sender<OpenQuestion>,
 }
 
@@ -58,11 +62,16 @@ type Requests = Peekable<mpsc::UnboundedReceiver<Request>>;
 pub struct Windows(mpsc::UnboundedSender<Request>);
 
 impl Windows {
-    /// Shows the question, and returns when its window is open.
+    /// Looks for the downloads and shows the question, and returns when its window is open.
     pub fn open(&self, removal: Removal) -> Result<OpenQuestion, Unanswered> {
         let (opened, question) = channel();
+        let request = Request {
+            removal,
+            downloads: clean_up::downloads(),
+            opened,
+        };
         self.0
-            .unbounded_send(Request { removal, opened })
+            .unbounded_send(request)
             .map_err(|_| Unanswered::NoWindow)?;
         question.recv().map_err(|_| Unanswered::NoWindow)
     }
@@ -94,6 +103,13 @@ impl OpenQuestion {
     /// Shows in the same window that the clean-up runs.
     pub fn start_clean_up(self) -> Progress {
         Progress::start(self.news, self.closed)
+    }
+
+    /// Says in the same window that nothing was removed, and returns once the person has closed it;
+    /// at once when there is no window any more.
+    pub fn show_nothing_removed(self) {
+        let _ = self.news.unbounded_send(News::NothingRemoved);
+        let _ = self.closed.recv();
     }
 }
 
@@ -178,11 +194,11 @@ fn serve(
         ThemeMode::Dark => Some(WindowAppearance::Dark),
     });
     cx.spawn(async move |cx| {
-        while let Some(Request { removal, opened }) = requests.next().await {
+        while let Some(request) = requests.next().await {
             cx.update(|cx| {
-                let texts = Texts::new(&i18n::locale(), removal);
+                let texts = Texts::new(&i18n::locale(), request.removal, request.downloads);
                 match open_window(texts, &settings, cx) {
-                    Ok(question) => drop(opened.send(question)),
+                    Ok(question) => drop(request.opened.send(question)),
                     Err(error) => {
                         log::error!("removal watcher: cannot show the question: {error:#}");
                     }
@@ -267,13 +283,15 @@ fn show_theme(settings: &Settings, system: WindowAppearance, cx: &mut App) {
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Texts {
     title: SharedString,
-    sentences: [SharedString; 3],
+    /// Three, and a fourth about the downloads that would be deleted when there are any.
+    sentences: Vec<SharedString>,
     remove: SharedString,
     keep: SharedString,
 }
 
 impl Texts {
-    fn new(locale: &str, removal: Removal) -> Self {
+    /// Decision record: `docs/adr/0142-uninstall-deletes-downloads-keeps-content.md`.
+    fn new(locale: &str, removal: Removal, downloads: Option<Downloads>) -> Self {
         let text = |key: &str| i18n::text_in(locale, key, &[]);
         let remove = text(key!("removal_question.remove"));
         let keep = text(key!("removal_question.keep"));
@@ -286,13 +304,23 @@ impl Texts {
             key!("removal_question.choices"),
             &[("remove", &remove), ("keep", &keep)],
         );
+        let downloads = downloads.map(|downloads| match downloads.bytes {
+            Some(bytes) => i18n::text_in(
+                locale,
+                key!("removal_question.downloads_sized"),
+                &[("remove", &remove), ("size", &i18n::bytes(bytes))],
+            ),
+            None => i18n::text_in(
+                locale,
+                key!("removal_question.downloads"),
+                &[("remove", &remove)],
+            ),
+        });
+        let left = text(key!("removal_question.left"));
+        let sentences = [text(what), left, choices].into_iter().chain(downloads);
         Self {
             title: text(key!("removal_question.title")).into(),
-            sentences: [
-                text(what).into(),
-                text(key!("removal_question.left")).into(),
-                choices.into(),
-            ],
+            sentences: sentences.map(SharedString::from).collect(),
             remove: remove.into(),
             keep: keep.into(),
         }
@@ -320,7 +348,7 @@ fn window_size(texts: &Texts, cx: &App) -> Size<Pixels> {
 enum Stage {
     /// The question; `None` once a button was clicked.
     Question(Option<Sender<Answer>>),
-    /// The clean-up and then its result.
+    /// The clean-up and then its result, or only the result that nothing was removed.
     CleanUp(Shown),
 }
 
@@ -378,6 +406,10 @@ impl QuestionView {
         match (news, &mut self.stage) {
             (News::Started, stage) => {
                 *stage = Stage::CleanUp(Shown::default());
+                window.focus(&self.focus, cx);
+            }
+            (News::NothingRemoved, stage) => {
+                *stage = Stage::CleanUp(Shown::nothing_removed());
                 window.focus(&self.focus, cx);
             }
             (News::Line(line), Stage::CleanUp(shown)) => shown.add(line),

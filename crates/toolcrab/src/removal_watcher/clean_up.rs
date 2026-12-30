@@ -11,7 +11,7 @@ use toolcrab_platform::removal_watch::Permit;
 use crate::agents::connect::{Error, Problem, RunError};
 use crate::agents::{AgentId, Os, RealSystem, detect, status_bridge};
 use crate::settings_window::agents_page::cli_path;
-use crate::uninstall::{self, Cause, Item, Keep, Note, OsEntry, Outcome, Real};
+use crate::uninstall::{self, Cause, Downloads, Item, Keep, Note, OsEntry, Outcome, Outside, Real};
 
 /// What became of one thing that Toolcrab left.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -27,6 +27,12 @@ pub enum What {
     /// The agent's MCP server entry.
     Entry(AgentId),
     StartAtLogin,
+    /// The folder with the downloaded models.
+    Models,
+    /// The folder with the downloaded updates.
+    Updates,
+    /// Both of these, when none is there or none can be told.
+    Downloads,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -39,7 +45,8 @@ pub enum Became {
     Failed {
         cause: Cause,
         /// The config files of the agent to look in: of several, only those that hold it or cannot
-        /// be read. Empty for the start at login and without a home folder.
+        /// be read. For downloads the folder itself. Empty for the start at login, without a home
+        /// folder and for [`What::Downloads`].
         files: Vec<PathBuf>,
     },
 }
@@ -51,15 +58,21 @@ pub enum Kept {
     OtherCopy,
     /// The start at login is not the removed program's for sure.
     Login(KeptFor),
+    /// This folder with downloads is behind a link.
+    Link(PathBuf),
 }
 
 impl Line {
-    /// `None` for what the clean-up never does. `files` gives the files of [`Became::Failed`].
+    /// `None` for what the clean-up never does. `files` gives the files of [`Became::Failed`] but for
+    /// downloads.
     fn of(item: &Item, outcome: Outcome, files: impl FnOnce(What) -> Vec<PathBuf>) -> Option<Self> {
         let what = match item {
             Item::Bridge(id) => What::Bridge(*id),
             Item::Entry(id) => What::Entry(*id),
             Item::OsEntry(OsEntry::Login) => What::StartAtLogin,
+            Item::Downloads(None) => What::Downloads,
+            Item::Downloads(Some(folder)) if folder.holds_updates() => What::Updates,
+            Item::Downloads(Some(_)) => What::Models,
             Item::OsEntry(OsEntry::Watcher | OsEntry::Menu)
             | Item::Temp(_)
             | Item::Backup(_)
@@ -68,17 +81,23 @@ impl Line {
             | Item::Volumes
             | Item::Permissions
             | Item::Leftover(_)
+            | Item::OwnFiles(_)
             | Item::Program(_) => return None,
+        };
+        let folder = match item {
+            Item::Downloads(Some(folder)) => Some(folder.path.clone()),
+            _ => None,
         };
         let became = match outcome {
             Outcome::Removed(notes) => Became::Removed(notes),
             Outcome::NothingThere => Became::NothingThere,
             Outcome::Kept(Keep::OtherCopy) => Became::Kept(Kept::OtherCopy),
             Outcome::Kept(Keep::Entry(why)) => Became::Kept(Kept::Login(why)),
+            Outcome::Kept(Keep::Link) => Became::Kept(Kept::Link(folder?)),
             Outcome::Kept(_) => return None,
             Outcome::Failed { cause, .. } => Became::Failed {
                 cause: cause?,
-                files: files(what),
+                files: folder.map_or_else(|| files(what), |folder| vec![folder]),
             },
         };
         Some(Line { what, became })
@@ -135,18 +154,32 @@ fn without_agents_words(error: &Error) -> String {
 fn files_of(real: &Real, what: What) -> Vec<PathBuf> {
     match what {
         What::Bridge(_) => Vec::from_iter(status_bridge::settings_file(real.os, real.system)),
-        What::StartAtLogin => Vec::new(),
+        What::StartAtLogin | What::Models | What::Updates | What::Downloads => Vec::new(),
         What::Entry(id) => real.configs(id),
     }
 }
 
-/// Takes the removed Toolcrab out of the agents of this computer, then removes its start at login.
-/// Gives `told` a line for each thing as soon as its step ends. A failure stops no later step; the
-/// error at the end names what is left. An error without any line means that nothing was tried. Logs
-/// the cause of each failure, without the words of an agent's own program. The watcher and its kept
-/// copy stay. Blocking, also for the agents' own programs.
+/// The downloads that [`clean_up`] would delete now; `None` also when they cannot be told, and in a
+/// test build. Changes nothing. Blocking.
+///
+/// Decision record: `docs/adr/0142-uninstall-deletes-downloads-keeps-content.md`.
+pub fn downloads() -> Option<Downloads> {
+    let endpoint = crate::ipc::endpoint().ok()?;
+    let data = uninstall::Here { endpoint }.own_data();
+    data.inspect_err(|error| log::warn!("removal watcher: no look at the downloads: {error:#}"))
+        .ok()?
+        .to_delete()
+}
+
+/// Takes the removed Toolcrab out of the agents of this computer, then removes its start at login and
+/// the files it downloaded. Gives `told` a line for each thing as soon as its step ends. A failure
+/// stops no later step; the error at the end names what is left. An error without any line means that
+/// nothing was tried. Logs the cause of each failure, without the words of an agent's own program. The
+/// settings, the history, the recordings, the watcher and its kept copy stay. Blocking, also for the
+/// agents' own programs.
 ///
 /// Decision record: `docs/adr/0139-removal-watcher-asks-never-acts-alone.md`.
+/// Decision record: `docs/adr/0142-uninstall-deletes-downloads-keeps-content.md`.
 pub fn clean_up(permit: &Permit, told: &mut dyn FnMut(Line)) -> Result<()> {
     let os = Os::CURRENT;
     let dirs = toolcrab_platform::app_dirs().context("nothing was tried")?;

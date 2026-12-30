@@ -261,6 +261,14 @@ impl Actions for Fake {
         self.act(Work::Leftovers, Item::Leftover("/l".into()))
     }
 
+    fn downloads(&mut self) -> Vec<(Item, Outcome)> {
+        self.act(Work::Downloads, Item::Downloads(None))
+    }
+
+    fn own_files(&mut self) -> Vec<(Item, Outcome)> {
+        self.act(Work::OwnFiles, Item::OwnFiles("/d".into()))
+    }
+
     fn program(&mut self, earlier_failure: bool) -> Vec<(Item, Outcome)> {
         self.earlier_failure = Some(earlier_failure);
         self.act(Work::Program, Item::Program("/p".into()))

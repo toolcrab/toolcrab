@@ -245,8 +245,7 @@ const DISCONNECT_AGENTS: &str = "disconnect-agents";
 
 /// Takes this copy of Toolcrab out of every agent on this computer
 /// ([`crate::agents::connect::disconnect_all`]: another copy's entries stay) and puts Claude Code's
-/// own status line back; the Windows uninstaller runs it. One line per agent
-/// ([`disconnect_report`]); exit 1 when one failed.
+/// own status line back. One line per agent ([`disconnect_report`]); exit 1 when one failed.
 fn disconnect_agents() -> i32 {
     with_agents(|os, detections, cli, saved| {
         let results = connect::disconnect_all(os, &RealSystem, detections, cli, saved);
@@ -254,17 +253,22 @@ fn disconnect_agents() -> i32 {
     })
 }
 
-/// Runs `toolcrab uninstall`: [`uninstall::dry_run`], or [`uninstall::remove`] after a question when
-/// `yes` is not given.
+/// Runs `toolcrab uninstall`: [`uninstall::dry_run`] or [`uninstall::remove`], once
+/// [`uninstall::may_start`] agrees.
 fn uninstall_here(flags: uninstall::Flags) -> i32 {
     let (scope, terminal) = (flags.scope, io::stdin().is_terminal());
-    if !flags.dry_run {
-        let (answer, prompt) = (&mut io::stdin().lock(), &mut io::stderr());
-        let consent = uninstall::consent(scope, flags.yes, terminal, answer, prompt);
-        if let Err(Stopped { exit, why }) = consent {
-            eprintln!("toolcrab: {why}");
-            return exit;
-        }
+    let (os, uid) = (Os::CURRENT, toolcrab_platform::current_uid());
+    let allowed = uninstall::may_start(
+        flags,
+        os,
+        uid,
+        terminal,
+        &mut io::stdin().lock(),
+        &mut io::stderr(),
+    );
+    if let Err(Stopped { exit, why }) = allowed {
+        eprintln!("toolcrab: {why}");
+        return exit;
     }
     let endpoint = match crate::ipc::endpoint() {
         Ok(endpoint) => endpoint,
@@ -306,8 +310,7 @@ fn with_agents(run: impl FnOnce(Os, &[Detection], &Path, &Path) -> i32) -> i32 {
 }
 
 /// Writes one line per agent of `results`: `<agent>: disconnected` or `not installed` to `out`,
-/// `<agent>: <why>` to `err` for a failure, which the Windows uninstaller shows.
-/// [`EXIT_COMMAND_ERROR`] when one failed, else [`EXIT_OK`].
+/// `<agent>: <why>` to `err` for a failure. [`EXIT_COMMAND_ERROR`] when one failed, else [`EXIT_OK`].
 fn disconnect_report(
     results: &[(
         crate::agents::AgentId,
@@ -759,11 +762,16 @@ Usage:
                                             (--print: show the report and the link)
   toolcrab disconnect-agents                take Toolcrab out of every agent, without the app
   toolcrab uninstall [--integrations-only] [--dry-run] [--yes]
-                                            the same for the time you remove Toolcrab: Claude
-                                            Code's status line goes also when your own cannot
-                                            be put back, and the app quits
-                                            (--integrations-only: the app runs on; --dry-run:
-                                            only show what would be done; --yes: do not ask)
+                                            take Toolcrab off this computer: out of every
+                                            agent (Claude Code's status line goes also when
+                                            your own cannot be put back), quit it, remove its
+                                            entries in the system, its downloaded models and
+                                            updates and, if it is a Mac app or an AppImage,
+                                            the program; your settings, history and
+                                            recordings stay
+                                            (--integrations-only: only out of the agents, the
+                                            app runs on; --dry-run: only show what would be
+                                            done; --yes: do not ask)
   toolcrab --version                        the version (also -V), without the app
   toolcrab <feature> --help                 commands of one feature
   toolcrab <feature> <command> --help       parameters of one command
@@ -1899,6 +1907,13 @@ mod tests {
             USAGE.contains("toolcrab uninstall [--integrations-only] [--dry-run] [--yes]"),
             "in the usage"
         );
+        let usage = USAGE.split_whitespace().collect::<Vec<_>>().join(" ");
+        for told in [
+            "its downloaded models and updates",
+            "your settings, history and recordings stay",
+        ] {
+            assert!(usage.contains(told), "the usage says: {told}");
+        }
         assert_eq!(app_start(&args(&["uninstall"])), None);
         for wrong in [
             &["uninstall", "--bogus"][..],

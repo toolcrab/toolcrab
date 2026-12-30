@@ -3,6 +3,7 @@
 //! bundle or the AppImage itself. It runs without the app, and is a word of the command line only: no agent can call it.
 
 mod copies;
+mod data;
 mod facts;
 mod leftovers;
 mod plan;
@@ -19,11 +20,15 @@ use toolcrab_platform::removal_watch::Permit;
 use crate::agents::Os;
 use crate::cli::{EXIT_COMMAND_ERROR, EXIT_OK, EXIT_USAGE};
 
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub use data::Downloads;
 use plan::Plan;
 pub use plan::Scope;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 pub use plan::{Item, Keep, Note, OsEntry};
 pub use quit::Here;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub use quit::Outside;
 use report::Report;
 use run::Actions;
 pub use run::Real;
@@ -81,6 +86,31 @@ pub struct Stopped {
     pub why: &'static str,
 }
 
+/// Whether a call with `flags` by the user `uid` of `os` may start. A run as root on macOS or Linux is
+/// [`EXIT_USAGE`] and asks nothing; else a call that is no dry run needs the [`consent`].
+///
+/// Decision record: `docs/adr/0137-uninstall-one-plan-one-executor.md`.
+pub fn may_start(
+    flags: Flags,
+    os: Os,
+    uid: u32,
+    terminal: bool,
+    answer: &mut dyn BufRead,
+    prompt: &mut dyn Write,
+) -> Result<(), Stopped> {
+    if uid == 0 && matches!(os, Os::Mac | Os::Linux) {
+        return Err(Stopped {
+            exit: EXIT_USAGE,
+            why: "run `toolcrab uninstall` without `sudo`, as the person who uses Toolcrab; \
+                  nothing was changed",
+        });
+    }
+    if flags.dry_run {
+        return Ok(());
+    }
+    consent(flags.scope, flags.yes, terminal, answer, prompt)
+}
+
 /// Asks on `prompt` and reads one line of `answer`, unless `yes` is given. Only `y` and `yes` agree;
 /// any other answer is [`EXIT_COMMAND_ERROR`], and no `terminal` to ask in is [`EXIT_USAGE`].
 pub fn consent(
@@ -116,15 +146,18 @@ fn question(scope: Scope, os: Os) -> &'static str {
         (Scope::Integrations, _) => "Take Toolcrab out of every agent on this computer?",
         (Scope::Everything, Os::Mac) => {
             "Take Toolcrab out of every agent on this computer, quit it, remove its entries from the \
-             system, reset its macOS permissions and move the app to the Trash?"
+             system, reset its macOS permissions, delete its downloaded models and updates and move \
+             the app to the Trash? Your settings, history and recordings stay."
         }
         (Scope::Everything, Os::Linux) => {
             "Take Toolcrab out of every agent on this computer, quit it, remove its entries from the \
-             system and, if it is an AppImage, delete it?"
+             system, delete its downloaded models and updates and, if it is an AppImage, delete the \
+             AppImage? Your settings, history and recordings stay."
         }
         (Scope::Everything, Os::Windows) => {
-            "Take Toolcrab out of every agent on this computer, quit it and remove its entries from \
-             the system?"
+            "Take Toolcrab out of every agent on this computer, quit it, remove its entries from \
+             the system and delete its downloaded models and updates? Your settings, history and \
+             recordings stay."
         }
     }
 }
@@ -134,9 +167,10 @@ fn question(scope: Scope, os: Os) -> &'static str {
 /// now, and for [`Scope::Everything`] quits the app, ends the other processes of this program, gives
 /// other apps the volumes back that it left changed, removes its removal watcher on macOS and Linux,
 /// its login entry and on Linux its apps-menu entry, and on macOS resets its permissions unless another copy of the app has them too,
-/// then removes what updates left beside the app, but no app that may be the only copy, and last the
-/// app bundle or the AppImage itself, which stays when an earlier step failed; an app that stays keeps
-/// all of these.
+/// then removes what updates left beside the app, but no app that may be the only copy, deletes the
+/// downloaded models and updates, but nothing behind a link, and last the app bundle or the AppImage
+/// itself, which stays when an earlier step failed; an app that stays keeps all of these. The folders
+/// with the settings, the history and the recordings stay, and are named also when the app stays.
 /// Writes one line per item to `out` as its step ends, and after the last step to `err` once more each
 /// line that asks the user to do something. [`EXIT_COMMAND_ERROR`] when a step failed or something of this copy's is left against
 /// its will, else [`EXIT_OK`], also after a status line that could not be put back. Blocking.
@@ -144,6 +178,7 @@ fn question(scope: Scope, os: Os) -> &'static str {
 /// Decision record: `docs/adr/0135-uninstall-takes-the-whole-bridge.md`.
 /// Decision record: `docs/adr/0136-uninstall-leaves-no-entry-or-backup-unsaid.md`.
 /// Decision record: `docs/adr/0138-uninstall-quits-the-app-first.md`.
+/// Decision record: `docs/adr/0142-uninstall-deletes-downloads-keeps-content.md`.
 pub fn remove(scope: Scope, real: &mut Real, out: &mut dyn Write, err: &mut dyn Write) -> i32 {
     reported(&planned(scope, real), real, out, err)
 }
@@ -168,12 +203,13 @@ pub fn dry_run(scope: Scope, real: &Real, out: &mut dyn Write) -> i32 {
     EXIT_OK
 }
 
-/// Removes what a Toolcrab that is already gone left in the agents of `real` and its entry that starts
-/// it at login, and nothing else. `real` is the copy that asks: what an existing other program
-/// added stays. Gives `told` each outcome as its step ends, and returns the items that are left
-/// against the user's will. Blocking.
+/// Removes what a Toolcrab that is already gone left in the agents of `real`, its entry that starts
+/// it at login and the files it downloaded, and nothing else. `real` is the copy that asks: what an
+/// existing other program added stays. Gives `told` each outcome as its step ends, and returns the
+/// items that are left against the user's will. Blocking.
 ///
 /// Decision record: `docs/adr/0139-removal-watcher-asks-never-acts-alone.md`.
+/// Decision record: `docs/adr/0142-uninstall-deletes-downloads-keeps-content.md`.
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 pub fn after_removal(
     _permit: &Permit,
@@ -182,6 +218,7 @@ pub fn after_removal(
 ) -> Vec<Item> {
     let mut facts = facts::look(real.os, real.system, real.detections, real.cli, real.saved);
     facts.entries = facts::os_entries(real.os, real.outside);
+    facts.own_data = facts::own_data(real.outside);
     let mut left = Vec::new();
     run::run(
         &plan::plan_after_removal(&facts),
@@ -197,6 +234,31 @@ pub fn after_removal(
     left
 }
 
+/// Whether [`after_removal`] would find something of the copy of `real` if its program were gone now;
+/// what cannot be told counts as something, the removal watcher, what another copy added, an empty
+/// folder for downloads and own folders whose paths cannot be told do not.
+/// Takes no notice of the detections of `real` and runs no agent. Changes nothing. Blocking, also for
+/// what [`crate::agents::System::shell_env`] waits for.
+///
+/// Decision record: `docs/adr/0139-removal-watcher-asks-never-acts-alone.md`.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub fn anything_to_clean(real: &Real) -> bool {
+    let undetected = |agent: &crate::agents::Agent| crate::agents::detect::Detection {
+        id: agent.id,
+        installed: false,
+        program: None,
+        config: None,
+        chatgpt_app: false,
+    };
+    let detections = crate::agents::AGENTS.each_ref().map(undetected);
+    let mut facts = facts::look(real.os, real.system, &detections, real.cli, real.saved);
+    facts.entries = facts::os_entries(real.os, real.outside);
+    facts.own_data = facts::own_data(real.outside).filter(|data| data.to_delete().is_some());
+    let steps = plan::plan_after_removal(&facts).steps;
+    let mut items = steps.iter().flat_map(|step| &step.items);
+    items.any(|(_, expect)| *expect != plan::Expect::NothingThere)
+}
+
 fn planned(scope: Scope, real: &Real) -> Plan {
     let mut facts = facts::look(real.os, real.system, real.detections, real.cli, real.saved);
     if scope == Scope::Everything {
@@ -205,6 +267,7 @@ fn planned(scope: Scope, real: &Real) -> Plan {
         facts.entries = facts::os_entries(real.os, real.outside);
         facts.permissions = copies::permissions(real.os, real.system, real.outside, real.cli);
         facts.leftovers = leftovers::leftovers(real.os, real.system, real.outside, real.cli);
+        facts.own_data = facts::own_data(real.outside);
         facts.program = program::program(real.os, real.system, real.outside, real.cli);
     }
     plan::plan(&facts, scope)
@@ -213,7 +276,13 @@ fn planned(scope: Scope, real: &Real) -> Plan {
 #[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
 mod after_removal_tests;
 #[cfg(test)]
+mod data_tests;
+#[cfg(test)]
+mod download_tests;
+#[cfg(test)]
 pub(crate) mod entry_tests;
+#[cfg(test)]
+mod kept_folder_tests;
 #[cfg(test)]
 mod leftover_tests;
 #[cfg(test)]

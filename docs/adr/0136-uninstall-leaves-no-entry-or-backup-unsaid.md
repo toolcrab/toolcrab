@@ -77,7 +77,8 @@ go. This is the same for Claude Code's scopes, OpenCode's files and Claude Deskt
 - Disconnect keeps its backup. It guards the edit just made, and the program is still there to use it.
 
 **The report**: every item has one line on stdout. Each line that asks the user for something is written
-to stderr too, because the Windows uninstaller shows only stderr. The exit code is 1 when a step failed
+to stderr too, because the Windows uninstaller shows only stderr, and only when the exit code is not 0.
+The exit code is 1 when a step failed
 or something is left against the will of this copy. When this copy's entry was removed and another
 copy's stays in the same agent, the line says both, and the exit code stays 0. A backup kept for the
 lost status line is not a failure, as in 0135.
@@ -97,7 +98,8 @@ lost status line is not a failure, as in 0135.
 ## Consequences
 
 - Without the CLI, an entry in Hermes' config needs the user, and the exit code is 1 until it is gone. Any
-  other mention of `toolcrab` in that file does the same. For Codex this is so only when the entry names no
+  other mention of `toolcrab` in that file does the same. The owner accepted this
+  limit on 2026-12-29. For Codex this is so only when the entry names no
   program or the file cannot be read or changed.
 - The app has one more direct dependency, `toml_edit`, at a version that was already in `Cargo.lock`.
 - `disconnect-agents` can now end with exit code 1 where it said "not installed".

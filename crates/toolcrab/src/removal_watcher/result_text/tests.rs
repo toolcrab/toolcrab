@@ -163,7 +163,64 @@ fn lines() -> Vec<Line> {
     all.extend(fault::Cause::ALL.map(login_failed));
     all.push(failed_in(BRIDGE, Error::Bridge(FileError::NoPath), &[]));
     all.push(failed_in(ENTRY, Error::NotRemoved, &[]));
+    all.push(line(What::Models, Became::Removed(Vec::new())));
+    all.push(line(What::Updates, Became::Removed(Vec::new())));
+    all.push(line(What::Downloads, Became::NothingThere));
+    all.push(linked_models());
+    all.extend(fault::Cause::ALL.map(|cause| downloads_failed(What::Models, cause, &[ITEM_FILE])));
+    all.push(downloads_failed(What::Downloads, fault::Cause::Other, &[]));
     all
+}
+
+fn linked_models() -> Line {
+    line(
+        What::Models,
+        Became::Kept(Kept::Link("/home/me/models".into())),
+    )
+}
+
+fn downloads_failed(what: What, cause: fault::Cause, folders: &[&str]) -> Line {
+    let became = Became::Failed {
+        cause: Cause::Os(fault(cause)),
+        files: folders.iter().map(PathBuf::from).collect(),
+    };
+    line(what, became)
+}
+
+#[test]
+fn each_line_of_the_downloads_has_its_exact_english_text() {
+    let no_permission = fault::Cause::NoPermission;
+    for (line, text) in [
+        (
+            line(What::Models, Became::Removed(Vec::new())),
+            "The downloaded models are deleted.",
+        ),
+        (
+            line(What::Updates, Became::Removed(Vec::new())),
+            "The downloaded updates are deleted.",
+        ),
+        (
+            line(What::Downloads, Became::NothingThere),
+            "There were no downloaded models or updates.",
+        ),
+        (
+            linked_models(),
+            "The downloaded files in /home/me/models stay, because that folder is behind a link to \
+             another place. You can delete them there by hand.",
+        ),
+        (
+            downloads_failed(What::Updates, no_permission, &["/home/me/updates"]),
+            "Could not delete the downloaded files. Toolcrab is not allowed to do this. Delete the \
+             folder /home/me/updates by hand.",
+        ),
+        (
+            downloads_failed(What::Downloads, no_permission, &[]),
+            "Could not delete the downloaded files. Toolcrab is not allowed to do this. Delete the \
+             folders models and updates from Toolcrab's own folders by hand.",
+        ),
+    ] {
+        assert_eq!(line_text("en", &line), text);
+    }
 }
 
 fn line_lost(why: FileError) -> Note {
@@ -319,6 +376,7 @@ fn each_line_that_asks_for_a_removal_by_hand_names_the_file_in_each_language() {
                     }
                     ITEM_FILE
                 }
+                Became::Kept(Kept::Link(_)) => "/home/me/models",
                 _ => &login,
             };
             let text = line_text(code, line);
@@ -708,6 +766,7 @@ fn the_end_follows_from_the_lines_and_the_error() {
             false,
             End::SomeLeft,
         ),
+        (vec![removed(), linked_models()], false, End::SomeLeft),
         (vec![removed()], true, End::SomeLeft),
     ] {
         assert_eq!(End::of(&lines, failed), end, "{lines:?}, failed: {failed}");
@@ -718,7 +777,7 @@ fn the_end_follows_from_the_lines_and_the_error() {
 fn a_line_is_left_only_when_the_person_has_to_do_something() {
     for line in lines() {
         let left = matches!(line.became, Became::Failed { .. })
-            || line == login_kept(KeptFor::NotUnderstood);
+            || [login_kept(KeptFor::NotUnderstood), linked_models()].contains(&line);
         assert_eq!(is_left(&line), left, "{line:?}");
     }
 }

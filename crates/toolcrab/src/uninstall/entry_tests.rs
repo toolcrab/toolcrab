@@ -8,11 +8,12 @@ use std::time::{Duration, Instant};
 use serde_json::Value;
 use toolcrab_ipc::{NotRunning, Request, Response};
 use toolcrab_platform::{
-    EntryProgram, EntryRemoval, KeptFor, PermissionsReset, Pid, ProcessSample, StopMode,
+    AppDirs, EntryProgram, EntryRemoval, KeptFor, PermissionsReset, Pid, ProcessSample, StopMode,
     VolumesBack,
 };
 use toolcrab_update::install::Install;
 
+use super::data::{OwnData, own_data};
 use super::facts::{EntrySeen, Facts, os_entries};
 use super::plan::{Expect, Item, Keep, OsEntry, Work, plan};
 use super::plan_tests::run_as_told;
@@ -72,6 +73,12 @@ pub(crate) struct Computer {
     pub taken: RefCell<Vec<(&'static str, PathBuf)>>,
     /// How this copy was installed. The Windows installer's has no line of its own.
     pub install: Install,
+    /// The folders with Toolcrab's own files (`None`: their paths cannot be told).
+    pub own_data: Option<OwnData>,
+    /// Folders on the disk, which `own_data` and a delete use instead.
+    pub on_disk: Option<AppDirs>,
+    /// A delete says that it worked and leaves all there.
+    pub delete_lies: bool,
 }
 
 impl Computer {
@@ -95,6 +102,9 @@ impl Computer {
             trash_ends: false,
             taken: RefCell::default(),
             install: Install::WindowsInstaller,
+            own_data: Some(OwnData::default()),
+            on_disk: None,
+            delete_lies: false,
         }
     }
 }
@@ -221,11 +231,29 @@ impl Outside for Computer {
         if self.files_stay {
             return Err(io::Error::other("in use"));
         }
+        if self.on_disk.is_some() {
+            let endpoint = toolcrab_ipc::Endpoint::UnixPath("/no.sock".into());
+            return Here { endpoint }.delete(path);
+        }
         Ok(())
     }
 
     fn install(&self) -> Install {
         self.install.clone()
+    }
+
+    fn own_data(&self) -> anyhow::Result<OwnData> {
+        if let Some(dirs) = &self.on_disk {
+            return own_data(dirs);
+        }
+        let told = self.own_data.clone();
+        let mut told = told.ok_or_else(|| anyhow::anyhow!("data is not an absolute path"))?;
+        if !self.files_stay && !self.delete_lies {
+            let taken = self.taken.borrow();
+            let is_gone = |path: &PathBuf| taken.contains(&("delete", path.clone()));
+            told.downloads.retain(|folder| !is_gone(&folder.path));
+        }
+        Ok(told)
     }
 }
 
@@ -337,6 +365,7 @@ fn the_watcher_goes_right_after_the_quit_and_the_volumes() {
     let image = "/home/me/Toolcrab.AppImage";
     let (backups, quit, volumes) = (Work::Backups, Work::Quit, Work::Volumes);
     let (leftovers, program) = (Work::Leftovers, Work::Program);
+    let (downloads, own_files) = (Work::Downloads, Work::OwnFiles);
     let [watcher, login, menu] = [Watcher, Login, Menu].map(Work::OsEntry);
     let system = unix_home().path(image);
     let on_linux = || Computer {
@@ -355,15 +384,22 @@ fn the_watcher_goes_right_after_the_quit_and_the_volumes() {
             Os::Linux,
             &with,
             vec![
-                backups, quit, volumes, watcher, login, menu, leftovers, program,
+                backups, quit, volumes, watcher, login, menu, leftovers, downloads, own_files,
+                program,
             ],
         ),
         (
             Os::Linux,
             &without,
-            vec![backups, quit, volumes, login, menu, leftovers, program],
+            vec![
+                backups, quit, volumes, login, menu, leftovers, downloads, own_files, program,
+            ],
         ),
-        (Os::Windows, &windows, vec![backups, quit, volumes, login]),
+        (
+            Os::Windows,
+            &windows,
+            vec![backups, quit, volumes, login, downloads, own_files],
+        ),
     ] {
         let steps = |scope| {
             let mut real = real(os, &system, computer);

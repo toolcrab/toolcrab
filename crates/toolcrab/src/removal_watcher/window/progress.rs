@@ -22,7 +22,11 @@ use crate::removal_watcher::result_text::{self, End};
 pub(super) enum News {
     Started,
     Line(Line),
-    Ended { failed: bool },
+    Ended {
+        failed: bool,
+    },
+    /// No clean-up comes, although the answer was Remove.
+    NothingRemoved,
 }
 
 /// The window while the clean-up runs. It cannot be closed by the person until [`Progress::finish`].
@@ -67,6 +71,13 @@ pub(super) struct Shown {
 }
 
 impl Shown {
+    pub(super) fn nothing_removed() -> Self {
+        Self {
+            end: Some(End::NotConfirmed),
+            ..Self::default()
+        }
+    }
+
     /// Adds `line`, and scrolls to it.
     pub(super) fn add(&mut self, line: Line) {
         self.lines.push(line);

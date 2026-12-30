@@ -24,11 +24,14 @@ struct Fake {
     system: ThisSystem,
     now: Instant,
     clean_up: CleanUp,
+    /// What a look at the program finds, before an answer and after it.
+    program: [Presence; 2],
     did: Sender<String>,
 }
 
 impl Outside for Fake {
     type OpenQuestion = OpenQuestion;
+    type Progress = Progress;
 
     fn now(&mut self) -> Instant {
         self.now
@@ -40,7 +43,7 @@ impl Outside for Fake {
 
     fn read_facts(&mut self) -> Facts {
         Facts {
-            program: Presence::Missing,
+            program: self.program[0],
             same_file: Lookup::Nothing,
             app_at_known_place: Lookup::Nothing,
             stranded: Lookup::Nothing,
@@ -57,11 +60,27 @@ impl Outside for Fake {
         question: &mut OpenQuestion,
         how_long: Duration,
     ) -> Option<Result<Answer, Unanswered>> {
-        self.system.wait_for_answer(question, how_long)
+        let end = self.system.wait_for_answer(question, how_long);
+        if end.is_some() {
+            self.program[0] = self.program[1];
+        }
+        end
     }
 
-    fn clean_up(&mut self, question: OpenQuestion, _permit: &Permit) -> Result<()> {
+    fn show_nothing_removed(&mut self, question: OpenQuestion) {
+        self.system.show_nothing_removed(question);
+    }
+
+    fn clean_up(&mut self, question: OpenQuestion, _permit: &Permit) -> (Progress, Result<()>) {
         clean_up_in_window(question, &mut self.clean_up)
+    }
+
+    fn show_result(&mut self, progress: Progress, failed: bool) {
+        self.system.show_result(progress, failed);
+    }
+
+    fn delete_watcher(&mut self) -> Result<()> {
+        self.system.delete_watcher()
     }
 
     fn remove_watcher(&mut self) -> Result<()> {
@@ -95,12 +114,30 @@ fn windows(cx: &mut TestAppContext) -> Windows {
 
 /// Runs the watcher on a thread; what it does comes through the receiver, which ends with it.
 fn watch(windows: Windows, clean_up: CleanUp) -> (JoinHandle<()>, Receiver<String>) {
+    watch_until(windows, clean_up, Presence::Missing)
+}
+
+/// The same with what a look at the program finds after the answer.
+fn watch_until(
+    windows: Windows,
+    clean_up: CleanUp,
+    after_the_answer: Presence,
+) -> (JoinHandle<()>, Receiver<String>) {
+    watch_system(system(windows), clean_up, after_the_answer)
+}
+
+fn watch_system(
+    system: ThisSystem,
+    clean_up: CleanUp,
+    after_the_answer: Presence,
+) -> (JoinHandle<()>, Receiver<String>) {
     let (did, done) = channel();
     let watcher = std::thread::spawn(move || {
         run(&mut Fake {
-            system: system(windows),
+            system,
             now: Instant::now(),
             clean_up,
+            program: [Presence::Missing, after_the_answer],
             did,
         });
     });
@@ -180,13 +217,79 @@ fn remove_shows_the_lines_then_the_result_and_waits_for_close(cx: &mut TestAppCo
         go_on.send(()).unwrap();
         until(cx, "the result", |_| window.debug_bounds(CLOSE).is_some());
         assert_eq!(headline(&mut window), end.text("en"), "{sent:?} {fails}");
+        assert_eq!(next(&done), logged);
         let early = done.recv_timeout(Duration::from_millis(50));
         assert!(early.is_err(), "it waits for the person: {early:?}");
 
         click(CLOSE, 1, &mut window);
         let rest: Vec<String> = done.iter().collect();
         let last = ["removal watcher: removing itself", "the watcher is removed"];
-        assert_eq!(rest, [logged, last[0], last[1]]);
+        assert_eq!(rest, last);
+        watcher.join().unwrap();
+        cx.run_until_parked();
+        assert!(cx.windows().is_empty());
+    }
+}
+
+#[gpui::test]
+fn no_login_starts_the_watcher_again_once_the_result_is_shown(cx: &mut TestAppContext) {
+    for locked in [false, true] {
+        let folder = toolcrab_core::testing::TempDir::new("removal-watcher-result");
+        let job = folder.path().join("job");
+        let kept = folder.path().join("removal");
+        std::fs::create_dir(&kept).unwrap();
+        if locked {
+            std::fs::create_dir(&job).unwrap();
+        } else {
+            std::fs::write(&job, "a job").unwrap();
+        }
+        let system = ThisSystem {
+            places: WatcherPlaces {
+                job_files: vec![job.clone()],
+                kept_folder: kept.clone(),
+            },
+            windows: windows(cx),
+        };
+        let (watcher, done) = watch_system(system, Box::new(|_| Ok(())), Presence::Missing);
+        let mut window = asked(cx);
+        click(REMOVE, 1, &mut window);
+        until(cx, "the result", |_| window.debug_bounds(CLOSE).is_some());
+        assert_eq!(headline(&mut window), End::Done.text("en"));
+        assert_eq!([job.exists(), kept.exists()], [locked; 2]);
+
+        click(CLOSE, 1, &mut window);
+        let logged: Vec<String> = done.iter().collect();
+        let failure = "removal watcher: cannot delete its files: ";
+        assert_eq!(logged.iter().any(|line| line.starts_with(failure)), locked);
+        watcher.join().unwrap();
+        cx.run_until_parked();
+    }
+}
+
+#[gpui::test]
+fn a_remove_that_removes_nothing_says_so_and_waits_for_close(cx: &mut TestAppContext) {
+    for (program, why) in [
+        (Presence::Unreadable, "Unknown"),
+        (Presence::Present, "Back"),
+    ] {
+        let (watcher, done) = watch_until(windows(cx), no_clean_up(), program);
+        let mut window = asked(cx);
+        assert_eq!(next(&done), ASKING);
+        click(REMOVE, 1, &mut window);
+        assert_eq!(next(&done), "removal watcher: answer Remove");
+
+        until(cx, "the reason", |cx| {
+            assert!(!cx.windows().is_empty(), "{why}: it vanished");
+            window.debug_bounds(CLOSE).is_some()
+        });
+        assert_eq!(headline(&mut window), End::NotConfirmed.text("en"));
+        let early = done.recv_timeout(Duration::from_millis(50));
+        assert!(early.is_err(), "it waits for the person: {early:?}");
+
+        click(CLOSE, 1, &mut window);
+        let rest: Vec<String> = done.iter().collect();
+        let end = format!("removal watcher: nothing was changed: NotRemoved({why})");
+        assert_eq!(rest, [end]);
         watcher.join().unwrap();
         cx.run_until_parked();
         assert!(cx.windows().is_empty());

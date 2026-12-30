@@ -38,8 +38,9 @@ hooks in shared groups, entries of another copy), and a second copy of them woul
   - Codex: an entry in `/etc/codex/config.toml` or `/etc/codex/managed_config.toml`, or one with no program.
   - Hermes: every config that names Toolcrab outside a comment, because its format is not parsed.
   - A config file or one of these other files that cannot be read.
-- **Where that CLI is missing, the removal reads the file, and the preview tells the same.** For Codex and
-  Hermes that is an item that only the user can remove (`Expect::ByHand`).
+- **Where that CLI is missing, the removal reads the file, and the preview tells the same.** For
+  Hermes, and for a Codex entry that names no program, that is an item that only the user can remove
+  (`Expect::ByHand`).
 - **A step gives the outcomes of the items it met.** Removing an entry makes a backup, so the backups that
   the last step meets are not all known when the plan is made.
 - **A failure is an outcome.** It stops no step after it, with the two exceptions of
@@ -51,6 +52,9 @@ hooks in shared groups, entries of another copy), and a second copy of them woul
   items left after a failed quit come the same way. The lines that ask the user to do something are repeated
   on stderr after the last step, as one list. When the process ends before that, they are only on stdout.
 - `--dry-run` prints the plan. It runs no agent's CLI, so it is quick and cannot change an agent.
+- **On macOS and Linux every form of `toolcrab uninstall`, the preview too, refuses to run as root.** No step
+  needs root, and under `sudo` the home folder, the processes and the launchd domain can be root's: the run would
+  miss everything of the person and still report success. The refusal comes before the question, with exit code 2.
 
 ## Options considered
 
@@ -76,4 +80,4 @@ hooks in shared groups, entries of another copy), and a second copy of them woul
 - `crates/toolcrab/src/agents/connect.rs`: `cli_may_differ`.
 - `crates/toolcrab/src/uninstall/run.rs`: `run`, `Actions`, `Real`.
 - `crates/toolcrab/src/uninstall/report.rs`: `line`, `Report`, `write_plan`.
-- `crates/toolcrab/src/uninstall.rs`: `remove`, `reported`, `dry_run`.
+- `crates/toolcrab/src/uninstall.rs`: `may_start`, `remove`, `reported`, `dry_run`.

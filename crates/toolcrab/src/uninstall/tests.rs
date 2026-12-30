@@ -135,21 +135,90 @@ fn only_yes_as_a_flag_or_an_answer_agrees() {
 }
 
 #[test]
-fn the_question_names_the_quit_only_when_the_app_is_quit() {
+fn the_question_names_the_quit_the_deleted_downloads_and_what_stays_only_for_the_whole_uninstall() {
     let agents = "Take Toolcrab out of every agent on this computer";
-    let windows = "quit it and remove its entries from the system";
-    let linux = "quit it, remove its entries from the system and, if it is an AppImage, delete it";
-    let mac = "quit it, remove its entries from the system, reset its macOS permissions and move \
-               the app to the Trash";
+    let windows = "quit it, remove its entries from the system and delete its downloaded models \
+                   and updates";
+    let linux = "quit it, remove its entries from the system, delete its downloaded models and \
+                 updates and, if it is an AppImage, delete the AppImage";
+    let mac = "quit it, remove its entries from the system, reset its macOS permissions, delete \
+               its downloaded models and updates and move the app to the Trash";
+    let stays = "Your settings, history and recordings stay.";
     for (os, all) in [(Os::Linux, linux), (Os::Windows, windows), (Os::Mac, mac)] {
         assert_eq!(question(Scope::Integrations, os), format!("{agents}?"));
-        assert_eq!(question(Scope::Everything, os), format!("{agents}, {all}?"));
+        let whole = question(Scope::Everything, os);
+        assert!(
+            whole.contains("delete its downloaded models and updates"),
+            "the question says that the downloads are deleted: {whole}"
+        );
+        assert_eq!(whole, format!("{agents}, {all}? {stays}"));
     }
     for scope in [Scope::Integrations, Scope::Everything] {
         let mut prompt = Vec::new();
         consent(scope, false, true, &mut "y".as_bytes(), &mut prompt).unwrap();
         let asked = format!("{} [y/N] ", question(scope, Os::CURRENT));
         assert_eq!(String::from_utf8(prompt).unwrap(), asked);
+    }
+}
+
+/// The flags of every form of the call.
+fn every_form() -> Vec<Flags> {
+    let mut forms = Vec::new();
+    for only in [&[][..], &["--integrations-only"]] {
+        for yes in [&[][..], &["--yes"]] {
+            for dry in [&[][..], &["--dry-run"]] {
+                let words = [&["uninstall"], only, yes, dry].concat();
+                forms.push(call(&args(&words)).unwrap().unwrap());
+            }
+        }
+    }
+    forms
+}
+
+/// What a call answers, what it asked, and what it left unread of the answer `y`.
+fn start(flags: Flags, os: Os, uid: u32, terminal: bool) -> (Result<(), Stopped>, String, usize) {
+    let (mut answer, mut prompt) = (&b"y\n"[..], Vec::new());
+    let allowed = may_start(flags, os, uid, terminal, &mut answer, &mut prompt);
+    (allowed, String::from_utf8(prompt).unwrap(), answer.len())
+}
+
+#[test]
+fn root_is_refused_in_every_form_before_anything_is_asked() {
+    let refused = Err(Stopped {
+        exit: EXIT_USAGE,
+        why: "run `toolcrab uninstall` without `sudo`, as the person who uses Toolcrab; nothing \
+              was changed",
+    });
+    for os in [Os::Mac, Os::Linux] {
+        for flags in every_form() {
+            for terminal in [true, false] {
+                let met = start(flags, os, 0, terminal);
+                assert_eq!(met, (refused, String::new(), 2), "{os:?} {flags:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn who_is_not_root_and_windows_start_as_the_flags_say() {
+    let asks = |flags: Flags| !flags.yes && !flags.dry_run;
+    for (os, uid) in [
+        (Os::Mac, 501),
+        (Os::Linux, 1000),
+        (Os::Linux, 1),
+        (Os::Linux, u32::MAX),
+        (Os::Windows, 0),
+        (Os::Windows, 1),
+    ] {
+        for flags in every_form() {
+            let (allowed, asked, left) = start(flags, os, uid, true);
+            assert_eq!(allowed, Ok(()), "{os:?} {uid} {flags:?}");
+            assert_eq!(!asked.is_empty(), asks(flags), "{flags:?}");
+            assert_eq!(left == 0, asks(flags), "{flags:?}");
+            let (allowed, asked, _) = start(flags, os, uid, false);
+            assert_eq!(allowed.is_err(), asks(flags), "{flags:?}");
+            assert_eq!(asked, "", "{flags:?}");
+        }
     }
 }
 

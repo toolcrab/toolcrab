@@ -3,8 +3,8 @@
 //! description of a popover section, reorder by drag ([`sortable`]), the user's plain copy of a
 //! text ([`copy`]), which clicks of a double click a button takes ([`clicks`]), pasting what a choice copied ([`paste`]), a feature's floating panel window
 //! ([`panel`]), who asked for what a window shows ([`opener`]), the state row of a downloaded model
-//! ([`model_block`]), and the UI texts in the user's language ([`i18n`], with the [`t!`](crate::t)
-//! and [`tn!`](crate::tn) macros).
+//! ([`model_block`]), the sentence that says why something failed ([`failure_line`]), and the UI
+//! texts in the user's language ([`i18n`], with the [`t!`](crate::t) and [`tn!`](crate::tn) macros).
 //!
 //! Decision record: `docs/adr/0057-gpui-and-toolkit-workarounds.md`.
 
