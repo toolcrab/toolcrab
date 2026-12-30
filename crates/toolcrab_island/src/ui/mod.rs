@@ -2973,7 +2973,7 @@ mod tests {
         Probed { island, drawn }
     }
 
-    /// An island on a screen where it closes to a strip.
+    /// An island on a screen where it closes to a strip, without the system's pointer watch.
     fn island(
         build: BuildSections,
         open_settings: OpenSettings,
@@ -2999,7 +2999,10 @@ mod tests {
         let window = cx.add_window(|window, cx| {
             let view = cx.new(|cx| {
                 let hidden: CaptureHidden = Rc::new(|_, _| false);
-                IslandView::new(screen, build, open_settings, false, hidden, window, cx)
+                let mut view =
+                    IslandView::new(screen, build, open_settings, false, hidden, window, cx);
+                view._pointer = None;
+                view
             });
             made = Some(view.downgrade());
             Root::new(view, window, cx)
