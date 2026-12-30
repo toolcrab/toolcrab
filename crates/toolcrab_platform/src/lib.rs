@@ -2071,8 +2071,10 @@ pub trait SelectionSource: Send + Sync {
     /// unless the gesture worked a control there (a scrollbar, a button, a row). `Ok(None)` when
     /// nothing is selected or the text is in a password field (Windows: also where an element does
     /// not tell whether it is one), which is never read nor copied; an error without the permission
-    /// it needs (macOS: [`accessibility`]). Asks the app, which may hang: blocks up to about half a
-    /// second, never on the main thread.
+    /// it needs (macOS: [`accessibility`]). On macOS `Ok(None)` also after a drag, with no text
+    /// cursor at its press, that left the selection as it was: the app told the same one at the
+    /// drag's first event and after the drag. Asks the app, which may hang: blocks up to about half
+    /// a second, never on the main thread.
     fn read(&self, end: SelectionEnd) -> Result<Option<Selected>>;
 
     /// Whether the plain click `end` (both points known) left the whole value of the text field it

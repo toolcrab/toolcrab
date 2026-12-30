@@ -27,18 +27,20 @@ use objc2_app_kit::{
 };
 use objc2_foundation::{NSNotification, NSPoint, NSString, ns_string};
 
-use super::ax::{self, Owned};
+use super::ax::{self, NoAnswer, Owned};
 use super::{Observer, primary_height};
 use crate::geometry::solid;
-use crate::select_read::{self, ClickVerdict, Field, MAX_PARENTS, READ_BUDGET};
+use crate::select_read::{
+    self, ClickVerdict, Compared, Field, MAX_PARENTS, READ_BUDGET, TextFrom, selection_shows,
+};
 use crate::selection_text::{
     Kept, Reach, end_of, solid_len, split_repair, start_of, unrepaired, within_leaf,
 };
 use crate::{
-    AppId, BlockKind, ClickRead, CopyFocus, CopyOffer, Editability, GestureInput, GestureKind,
-    ModifierKey, Pid, ScreenRect, Selected, SelectionEnd, SelectionGesture, SelectionHold,
-    SelectionRead, SelectionSource, SelectionWatch, TextBlock, WindowFrame, pump_gestures,
-    too_short,
+    AppId, BlockKind, ClickRead, CopyFocus, CopyOffer, DRAG_MIN, Editability, GestureInput,
+    GestureKind, ModifierKey, Pid, ScreenRect, Selected, SelectionEnd, SelectionGesture,
+    SelectionHold, SelectionRead, SelectionSource, SelectionWatch, TextBlock, WindowFrame,
+    pump_gestures, too_short,
 };
 
 /// How many empty paragraphs in a row a block walk goes on through.
@@ -356,6 +358,7 @@ impl SelectionSource for MacSelection {
             .context("cannot start the selection gesture thread")?;
         let events: Events = Rc::new(RefCell::new(Some(sender)));
         let handler_events = events.clone();
+        let trees = self.0.clone();
         let handler = RcBlock::new(move |event: NonNull<NSEvent>| {
             // SAFETY: AppKit passes a valid event for the duration of the handler.
             let event = unsafe { event.as_ref() };
@@ -374,6 +377,7 @@ impl SelectionSource for MacSelection {
                         },
                         release: None,
                     });
+                    *lock(&BASELINE) = Some(Baseline::at_press(at, Instant::now()));
                     GestureInput::Down { at, shift }
                 }
                 NSEventType::LeftMouseDragged => {
@@ -382,9 +386,13 @@ impl SelectionSource for MacSelection {
                     {
                         cell.press = read_cursor();
                     }
+                    follow_drag(&trees, at);
                     GestureInput::Drag { at }
                 }
                 NSEventType::LeftMouseUp => {
+                    if let Some(baseline) = &mut *lock(&BASELINE) {
+                        baseline.released = Some(Instant::now());
+                    }
                     if log::log_enabled!(log::Level::Debug) {
                         let release = read_cursor();
                         if let Some(cell) = &mut *lock(&GESTURE_CURSOR) {
@@ -490,11 +498,25 @@ impl SelectionSource for MacSelection {
 
 impl MacSelection {
     /// [`SelectionSource::read`] asking `asked`: the system-wide element, or one app's element.
-    /// Nothing, without asking, after a press with a hand cursor ([`selected_after`]). Logs the
-    /// gesture's cursor and what the read gave at debug.
+    /// Nothing, without asking, after a press with a hand cursor ([`selected_after`]), and nothing
+    /// after a drag that left the selection as it was ([`read_shows`]). Logs the gesture's cursor,
+    /// what the read gave and how the app changed since the gesture's first drag
+    /// ([`baseline_line`]) at debug.
     fn read_in(&self, asked: &Owned, end: SelectionEnd) -> Result<Option<Selected>> {
         let (press, release) = cursor_of(lock(&GESTURE_CURSOR).as_ref(), end.from);
-        let read = selected_after(press.kind, || self.read_unlogged(asked, end, press.kind));
+        let mut from = TextFrom::Another;
+        let read = selected_after(press.kind, || {
+            self.read_unlogged(asked, end, press.kind, &mut from)
+        });
+        let baseline = lock(&BASELINE).clone();
+        let baseline = baseline.as_ref();
+        let after = OnceCell::new();
+        let ask_after = || {
+            after.get_or_init(|| {
+                selection_seen(other_app_in_front(), Instant::now() + BASELINE_BUDGET)
+            })
+        };
+        let shows = read_shows(&read, from, baseline, end, press.kind, ask_after);
         if log::log_enabled!(log::Level::Debug) {
             let gave = match &read {
                 Ok(Some(Selected::Text(read))) => {
@@ -506,6 +528,15 @@ impl MacSelection {
             let app =
                 frontmost().map_or_else(|| "no app in front".to_string(), |(pid, _)| app_name(pid));
             log::debug!("{}", cursor_line(press, release, &gave, &app));
+            let after = ask_after();
+            let copy = other_app_in_front()
+                .filter(|_| after.is_ok())
+                .and_then(|pid| known_copy_enabled(&self.0, pid));
+            log::debug!("{}", baseline_line(baseline, end, after, copy));
+        }
+        if !shows {
+            log::debug!("selection read: not offered, the same selection as before the drag");
+            return Ok(None);
         }
         read
     }
@@ -514,12 +545,14 @@ impl MacSelection {
     /// app's Copy ([`MacSelection::copy_offer`]). A text [`held_back`] (a drag's too-short text
     /// while the focus lies away from the pointer: a page that draws its own text, Google Docs)
     /// counts as nothing; the first one held comes back only when no Copy is offered. `cursor` (at
-    /// the press) decides on the Copy only, never on a text.
+    /// the press) decides on the Copy only, never on a text. Sets `from` to [`TextFrom::Focus`]
+    /// only for a text of the focused element of the app in front that was not held back.
     fn read_unlogged(
         &self,
         asked: &Owned,
         end: SelectionEnd,
         cursor: CursorKind,
+        from: &mut TextFrom,
     ) -> Result<Option<Selected>> {
         let deadline = Instant::now() + READ_BUDGET;
         let mut focused = ax::element_attribute(asked, ns_string!("AXFocusedUIElement"));
@@ -571,7 +604,12 @@ impl MacSelection {
                 {
                     held = Some(read);
                 }
-                Found::Text(read, _) => return Ok(Some(Selected::Text(read))),
+                Found::Text(read, _) => {
+                    if ax::pid(focused) == other_app_in_front() {
+                        *from = TextFrom::Focus;
+                    }
+                    return Ok(Some(Selected::Text(read)));
+                }
                 Found::Nothing => {}
             }
         }
@@ -2329,6 +2367,310 @@ fn cursor_line(press: CursorReading, release: CursorReading, gave: &str, app: &s
     )
 }
 
+/// How long an app may take to tell its selection ([`selection_seen`]), all questions together.
+const BASELINE_BUDGET: Duration = Duration::from_millis(100);
+
+/// An Accessibility value of another app; two are equal when [`ax::same`] says so.
+#[derive(Clone)]
+struct Value(Owned);
+
+// SAFETY: an Accessibility element, marker range or range value is an immutable CF object, used
+// from any thread.
+unsafe impl Send for Value {}
+
+impl PartialEq for Value {
+    fn eq(&self, other: &Self) -> bool {
+        ax::same(&self.0, &other.0)
+    }
+}
+
+/// What the focused element has selected, never the text itself. A character range means
+/// nothing without its element.
+#[derive(Clone, PartialEq)]
+enum Signature<T> {
+    Markers(T),
+    Characters { element: T, range: T },
+}
+
+/// `Ok(None)`: no focused element, or it tells no selection.
+type Seen<T> = Result<Option<Signature<T>>, NoAnswer>;
+
+/// The first drag event of a gesture; its `cursor` is read only while debug logging is on.
+#[derive(Clone, Copy)]
+struct FirstDrag {
+    at: Instant,
+    cursor: CursorKind,
+}
+
+/// What an app told during a gesture, when, and where the pointer was by then.
+#[derive(Clone)]
+struct Answer<V> {
+    value: V,
+    at: Instant,
+    pointer: (f64, f64),
+}
+
+/// A gesture and what the app in front answered when asked at its first drag. `from` is the press
+/// point, as in [`GestureCursor`]; `pressed` tells the gesture from every other one; `pointer` is
+/// the press point, then that of the last drag event; `copy` is asked only while debug logging is
+/// on.
+#[derive(Clone)]
+struct Baseline<T = Value> {
+    from: (f64, f64),
+    pressed: Instant,
+    drag: Option<FirstDrag>,
+    pointer: (f64, f64),
+    released: Option<Instant>,
+    selection: Option<Answer<Seen<T>>>,
+    copy: Option<Answer<bool>>,
+}
+
+/// The last gesture's. The mouse monitor starts it at each press and adds the drag events and the
+/// release; the thread of [`ask_baseline`] adds the app's answers.
+static BASELINE: Mutex<Option<Baseline>> = Mutex::new(None);
+
+impl<T> Baseline<T> {
+    fn at_press(from: (f64, f64), pressed: Instant) -> Self {
+        Self {
+            from,
+            pressed,
+            drag: None,
+            pointer: from,
+            released: None,
+            selection: None,
+            copy: None,
+        }
+    }
+
+    /// `value`, told at `at` for the gesture pressed at `pressed`; `None` when this is another
+    /// gesture.
+    fn answer<V>(&self, pressed: Instant, value: V, at: Instant) -> Option<Answer<V>> {
+        (self.pressed == pressed).then_some(Answer {
+            value,
+            at,
+            pointer: self.pointer,
+        })
+    }
+
+    /// The value of `answer` when it came no later than the release.
+    fn in_time<'a, V>(&self, answer: &'a Option<Answer<V>>) -> Option<&'a V> {
+        let answer = answer.as_ref()?;
+        (answer.at <= self.released?).then_some(&answer.value)
+    }
+}
+
+/// Takes a drag event at `at` of the gesture in [`BASELINE`]; its first one starts the thread that
+/// asks the app in front ([`ask_baseline`]). Main thread; waits for no app. A thread that cannot
+/// start leaves the gesture without an answer, which the log line tells.
+fn follow_drag(trees: &SharedTrees, at: (f64, f64)) {
+    let mut cell = lock(&BASELINE);
+    let Some(baseline) = &mut *cell else {
+        return;
+    };
+    baseline.pointer = at;
+    if baseline.drag.is_some() {
+        return;
+    }
+    let drag = FirstDrag {
+        at: Instant::now(),
+        cursor: if log::log_enabled!(log::Level::Debug) {
+            read_cursor().kind
+        } else {
+            CursorKind::NotRead
+        },
+    };
+    baseline.drag = Some(drag);
+    let pressed = baseline.pressed;
+    let trees = trees.clone();
+    let _ = std::thread::Builder::new()
+        .name("selection baseline".into())
+        .spawn(move || {
+            autoreleasepool(|_| ask_baseline(&trees, pressed, drag.at + BASELINE_BUDGET));
+        });
+}
+
+/// Asks the app in front for its selection and then, while `deadline` lasts and debug logging is
+/// on, for its Copy, into [`BASELINE`] while that is still the gesture pressed at `pressed`.
+fn ask_baseline(trees: &Mutex<Trees>, pressed: Instant, deadline: Instant) {
+    let front = other_app_in_front();
+    let seen = selection_seen(front, deadline);
+    let told = Instant::now();
+    if let Some(baseline) = &mut *lock(&BASELINE)
+        && let Some(answer) = baseline.answer(pressed, seen, told)
+    {
+        baseline.selection = Some(answer);
+    }
+    if told >= deadline || !log::log_enabled!(log::Level::Debug) {
+        return;
+    }
+    let copy = front.and_then(|pid| known_copy_enabled(trees, pid));
+    let told = Instant::now();
+    if let Some(copy) = copy
+        && let Some(baseline) = &mut *lock(&BASELINE)
+        && let Some(answer) = baseline.answer(pressed, copy, told)
+    {
+        baseline.copy = Some(answer);
+    }
+}
+
+fn other_app_in_front() -> Option<i32> {
+    let (pid, _) = frontmost()?;
+    (pid != std::process::id() as i32).then_some(pid)
+}
+
+/// What the focused element of app `pid` has selected, asked until `deadline`.
+fn selection_seen(pid: Option<i32>, deadline: Instant) -> Seen<Value> {
+    let ask = |element: &Owned, name| {
+        let left = deadline.saturating_duration_since(Instant::now());
+        ax::attribute_within(element, name, left)
+    };
+    let Some(app) = pid.and_then(ax::application) else {
+        return Ok(None);
+    };
+    let focused = ask(&app, ns_string!("AXFocusedUIElement"))?;
+    let Some(element) = focused.and_then(Owned::element) else {
+        return Ok(None);
+    };
+    if let Some(range) = ask(&element, ns_string!("AXSelectedTextMarkerRange"))? {
+        return Ok(Some(Signature::Markers(Value(range))));
+    }
+    let range = ask(&element, ns_string!("AXSelectedTextRange"))?;
+    Ok(range.map(|range| Signature::Characters {
+        element: Value(element),
+        range: Value(range),
+    }))
+}
+
+/// Whether the Copy menu item of `pid` is enabled; `None` when no read has found the item yet
+/// ([`MacSelection::copy_enabled`]) or it does not answer.
+fn known_copy_enabled(trees: &Mutex<Trees>, pid: i32) -> Option<bool> {
+    let item = lock(trees).copy_items.get(&pid)?.0.clone();
+    ax::attribute(&item, ns_string!("AXEnabled")).map(|enabled| ax::is_true(&enabled))
+}
+
+/// How the selection at the first drag of the gesture pressed at `from` compares with `after`,
+/// told at its read, and the log's word for it. Asks `after` only when the one before was told in
+/// time.
+fn selection_compared<'a, T: PartialEq + 'a>(
+    baseline: Option<&Baseline<T>>,
+    from: Option<(f64, f64)>,
+    after: impl FnOnce() -> &'a Seen<T>,
+) -> (Compared, &'static str) {
+    let (Some(baseline), Some(from)) = (baseline, from) else {
+        return (Compared::Unknown, "not asked");
+    };
+    if baseline.from != from {
+        return (Compared::Unknown, "late");
+    }
+    if baseline.drag.is_none() {
+        return (Compared::Unknown, "not asked");
+    }
+    let Some(Ok(before)) = baseline.in_time(&baseline.selection) else {
+        return (Compared::Unknown, "late");
+    };
+    match (before, after()) {
+        (_, Err(NoAnswer)) => (Compared::Unknown, "not told after"),
+        (None, Ok(None)) => (Compared::Unknown, "none before and after"),
+        (None, _) => (Compared::Changed, "none before"),
+        (_, Ok(None)) => (Compared::Unknown, "none after"),
+        (Some(before), Ok(Some(after))) if before == after => (Compared::Same, "same"),
+        _ => (Compared::Changed, "changed"),
+    }
+}
+
+fn selection_word<T: PartialEq>(
+    baseline: Option<&Baseline<T>>,
+    from: Option<(f64, f64)>,
+    after: &Seen<T>,
+) -> &'static str {
+    selection_compared(baseline, from, || after).1
+}
+
+/// [`selection_shows`] for what `read` gave after the gesture that ended at `end`, pressed with the
+/// cursor `press`: a text of the element `text_from`, or the app's Copy. A read that gave nothing
+/// passes. `after` asks the selection at the read.
+fn read_shows<'a, T: PartialEq + 'a>(
+    read: &Result<Option<Selected>>,
+    text_from: TextFrom,
+    baseline: Option<&Baseline<T>>,
+    end: SelectionEnd,
+    press: CursorKind,
+    after: impl FnOnce() -> &'a Seen<T>,
+) -> bool {
+    let from = match read {
+        Ok(Some(Selected::Text(_))) => text_from,
+        Ok(Some(Selected::CanCopy(_))) => TextFrom::Focus,
+        Ok(None) | Err(_) => return true,
+    };
+    let told = baseline
+        .and_then(|baseline| baseline.selection.as_ref())
+        .map(|answer| answer.pointer);
+    selection_shows(
+        end.kind,
+        matches!(press, CursorKind::IBeam | CursorKind::VerticalIBeam),
+        from,
+        moved_far(told, end.at) == Some(true),
+        || selection_compared(baseline, end.from, after).0,
+    )
+}
+
+fn copy_word(enabled: Option<bool>) -> &'static str {
+    match enabled {
+        Some(true) => "on",
+        Some(false) => "off",
+        None => "unknown",
+    }
+}
+
+/// Whether the pointer got at least [`DRAG_MIN`] from `told`, where it was at the answer, to the
+/// release at `at`; `None` when either is not known.
+fn moved_far(told: Option<(f64, f64)>, at: Option<(f64, f64)>) -> Option<bool> {
+    let (told, at) = (told?, at?);
+    Some((told.0 - at.0).hypot(told.1 - at.1) >= DRAG_MIN)
+}
+
+fn travel_word(told: Option<(f64, f64)>, at: Option<(f64, f64)>) -> &'static str {
+    match moved_far(told, at) {
+        Some(true) => "moved far",
+        Some(false) => "moved little",
+        None => "not known",
+    }
+}
+
+/// The debug line that compares the app at the first drag with the app at the read (`after` and
+/// `copy_after`): plain words and numbers only.
+fn baseline_line<T: PartialEq>(
+    baseline: Option<&Baseline<T>>,
+    end: SelectionEnd,
+    after: &Seen<T>,
+    copy_after: Option<bool>,
+) -> String {
+    let word = selection_word(baseline, end.from, after);
+    let own = baseline.filter(|baseline| Some(baseline.from) == end.from);
+    let answer = own
+        .and_then(|own| own.selection.as_ref())
+        .filter(|answer| answer.value.is_ok());
+    let drag = own.and_then(|own| Some((own, own.drag?)));
+    let times = drag.map_or_else(String::new, |(own, drag)| {
+        let asked = drag.at.duration_since(own.pressed).as_millis();
+        let took = answer.map_or_else(
+            || "no answer yet".to_string(),
+            |answer| format!("answer took {} ms", (answer.at - drag.at).as_millis()),
+        );
+        format!(" (asked {asked} ms after the press, {took})")
+    });
+    let copy_before = own.and_then(|own| own.in_time(&own.copy)).copied();
+    format!(
+        "selection read: the selection before the drag and now: {word}{times}; Copy {} before and \
+         {} after; cursor at the first drag {}; pointer after the answer {}",
+        copy_word(copy_before),
+        copy_word(copy_after),
+        drag.map_or(CursorKind::NotRead, |(_, drag)| drag.cursor)
+            .words(),
+        travel_word(answer.map(|answer| answer.pointer), end.at),
+    )
+}
+
 /// AppKit's global point (origin bottom-left of the primary screen, y up) as global top-left
 /// points ([`SelectionEnd::at`]); `primary_height` is the primary screen's height in points.
 fn top_left(point: NSPoint, primary_height: f64) -> (f64, f64) {
@@ -3922,6 +4264,338 @@ mod tests {
             ),
             "selection read: cursor at press i-beam, hot 12 11, size 23 22; at release not read; \
              gave a text of 14 chars in com.google.Chrome"
+        );
+    }
+
+    const PRESS: (f64, f64) = (100.0, 200.5);
+
+    fn after_ms(start: Instant, ms: u64) -> Instant {
+        start + Duration::from_millis(ms)
+    }
+
+    fn end_at(at: (f64, f64)) -> SelectionEnd {
+        SelectionEnd {
+            at: Some(at),
+            from: Some(PRESS),
+            kind: GestureKind::Drag,
+            ..SelectionEnd::default()
+        }
+    }
+
+    /// Pressed at `start`, first dragged 14 ms later and released 200 ms later, with no answer yet.
+    fn dragged(start: Instant) -> Baseline<u8> {
+        Baseline {
+            drag: Some(FirstDrag {
+                at: after_ms(start, 14),
+                cursor: CursorKind::Arrow,
+            }),
+            released: Some(after_ms(start, 200)),
+            ..Baseline::at_press(PRESS, start)
+        }
+    }
+
+    /// The dragged gesture with `seen` told `ms` after the press.
+    fn answered(start: Instant, seen: Seen<u8>, ms: u64) -> Baseline<u8> {
+        let gesture = dragged(start);
+        Baseline {
+            selection: gesture.answer(start, seen, after_ms(start, ms)),
+            ..gesture
+        }
+    }
+
+    fn word(baseline: &Baseline<u8>, after: Seen<u8>) -> &'static str {
+        selection_word(Some(baseline), Some(PRESS), &after)
+    }
+
+    #[test]
+    fn a_selection_told_before_the_release_is_compared_with_the_one_at_the_read() {
+        let characters = |element, range| Ok(Some(Signature::Characters { element, range }));
+        let markers = |range| Ok(Some(Signature::Markers(range)));
+        for (before, after, want) in [
+            (markers(1), markers(1), "same"),
+            (markers(1), markers(2), "changed"),
+            (characters(1, 5), characters(1, 5), "same"),
+            (characters(1, 5), characters(1, 6), "changed"),
+            (characters(1, 5), characters(2, 5), "changed"),
+            (markers(5), characters(5, 5), "changed"),
+            (Ok(None), markers(1), "none before"),
+            (markers(1), Ok(None), "none after"),
+            (Ok(None), Ok(None), "none before and after"),
+            (markers(1), Err(NoAnswer), "not told after"),
+            (Err(NoAnswer), markers(1), "late"),
+        ] {
+            assert_eq!(word(&answered(now(), before, 20), after), want);
+        }
+    }
+
+    #[test]
+    fn an_answer_after_the_release_is_late() {
+        let same = || Ok(Some(Signature::Markers(1)));
+        let start = now();
+        assert_eq!(word(&answered(start, same(), 200), same()), "same");
+        assert_eq!(word(&answered(start, same(), 201), same()), "late");
+        assert_eq!(word(&dragged(start), same()), "late", "no answer yet");
+        let unreleased = Baseline {
+            released: None,
+            ..answered(start, same(), 20)
+        };
+        assert_eq!(word(&unreleased, same()), "late", "no release seen");
+    }
+
+    #[test]
+    fn an_answer_of_another_press_is_late() {
+        let same = || Ok(Some(Signature::Markers(1)));
+        let start = now();
+        let newer = dragged(after_ms(start, 500));
+        assert!(
+            newer.answer(start, true, after_ms(start, 510)).is_none(),
+            "an older press's answer must not enter the newer gesture"
+        );
+        assert_eq!(word(&newer, same()), "late");
+        let elsewhere = Some((PRESS.0 + 1.0, PRESS.1));
+        let baseline = answered(start, same(), 20);
+        assert_eq!(selection_word(Some(&baseline), elsewhere, &same()), "late");
+    }
+
+    #[test]
+    fn a_gesture_without_a_drag_or_a_press_point_was_not_asked() {
+        let after = Ok(Some(Signature::Markers(1)));
+        let start = now();
+        let click = Baseline::at_press(PRESS, start);
+        let baseline = answered(start, Ok(Some(Signature::Markers(1))), 20);
+        assert_eq!(
+            selection_word(Some(&click), Some(PRESS), &after),
+            "not asked"
+        );
+        assert_eq!(selection_word(Some(&baseline), None, &after), "not asked");
+        assert_eq!(selection_word(None, Some(PRESS), &after), "not asked");
+        assert_eq!(
+            baseline_line(Some(&click), end_at(PRESS), &after, None),
+            "selection read: the selection before the drag and now: not asked; Copy unknown before \
+             and unknown after; cursor at the first drag not read; pointer after the answer not \
+             known"
+        );
+    }
+
+    fn compared(baseline: Option<&Baseline<u8>>, after: Seen<u8>) -> Compared {
+        selection_compared(baseline, Some(PRESS), || &after).0
+    }
+
+    #[test]
+    fn only_two_equal_told_selections_count_as_the_same() {
+        let characters = |element, range| Ok(Some(Signature::Characters { element, range }));
+        let markers = |range| Ok(Some(Signature::Markers(range)));
+        for (before, after, want) in [
+            (markers(1), markers(1), Compared::Same),
+            (characters(1, 5), characters(1, 5), Compared::Same),
+            (markers(1), markers(2), Compared::Changed),
+            (characters(1, 5), characters(2, 5), Compared::Changed),
+            (Ok(None), markers(1), Compared::Changed),
+            (markers(1), Ok(None), Compared::Unknown),
+            (Ok(None), Ok(None), Compared::Unknown),
+            (markers(1), Err(NoAnswer), Compared::Unknown),
+        ] {
+            assert_eq!(compared(Some(&answered(now(), before, 20)), after), want);
+        }
+    }
+
+    #[test]
+    fn without_an_answer_in_time_the_comparison_is_unknown_and_asks_nothing_more() {
+        let same = || Ok(Some(Signature::Markers(1)));
+        let start = now();
+        let in_time = answered(start, same(), 20);
+        let elsewhere = Some((PRESS.0 + 1.0, PRESS.1));
+        for (case, baseline, from) in [
+            ("no gesture", None, Some(PRESS)),
+            ("no press point", Some(&in_time), None),
+            ("another press", Some(&in_time), elsewhere),
+            (
+                "no drag",
+                Some(&Baseline::at_press(PRESS, start)),
+                Some(PRESS),
+            ),
+            ("no answer yet", Some(&dragged(start)), Some(PRESS)),
+            (
+                "after the release",
+                Some(&answered(start, same(), 201)),
+                Some(PRESS),
+            ),
+            (
+                "the app did not answer",
+                Some(&answered(start, Err(NoAnswer), 114)),
+                Some(PRESS),
+            ),
+        ] {
+            let (got, _) = selection_compared(baseline, from, || panic!("asked after: {case}"));
+            assert_eq!(got, Compared::Unknown, "{case}");
+        }
+    }
+
+    const FAR: (f64, f64) = (PRESS.0 + 40.0, PRESS.1);
+
+    fn shows(before: Seen<u8>, press: CursorKind, at: (f64, f64), after: Seen<u8>) -> bool {
+        let baseline = answered(now(), before, 20);
+        let read = Ok(Some(selected_text()));
+        let end = end_at(at);
+        read_shows(&read, TextFrom::Focus, Some(&baseline), end, press, || {
+            &after
+        })
+    }
+
+    fn copy_shows(before: Seen<u8>, press: CursorKind, at: (f64, f64), after: Seen<u8>) -> bool {
+        let baseline = answered(now(), before, 20);
+        let read = Ok(Some(apps_copy()));
+        let end = end_at(at);
+        read_shows(
+            &read,
+            TextFrom::Another,
+            Some(&baseline),
+            end,
+            press,
+            || &after,
+        )
+    }
+
+    #[test]
+    fn the_apps_copy_after_a_drag_that_left_the_selection_as_it_was_does_not_show() {
+        let markers = || Ok(Some(Signature::Markers(1)));
+        let characters = || {
+            Ok(Some(Signature::Characters {
+                element: 1,
+                range: 5,
+            }))
+        };
+        for press in [CursorKind::Arrow, CursorKind::Other, CursorKind::NotRead] {
+            assert!(!copy_shows(markers(), press, FAR, markers()), "{press:?}");
+            let shows = copy_shows(characters(), press, FAR, characters());
+            assert!(!shows, "{press:?}, characters");
+        }
+    }
+
+    #[test]
+    fn the_apps_copy_shows_after_a_text_cursor_a_short_way_or_a_new_selection() {
+        let old = || Ok(Some(Signature::Markers(1)));
+        for press in [CursorKind::IBeam, CursorKind::VerticalIBeam] {
+            assert!(copy_shows(old(), press, FAR, old()), "{press:?}");
+        }
+        let near = (PRESS.0 + 3.0, PRESS.1);
+        assert!(copy_shows(old(), CursorKind::Arrow, near, old()));
+        let new = Ok(Some(Signature::Markers(2)));
+        assert!(copy_shows(old(), CursorKind::Arrow, FAR, new));
+    }
+
+    #[test]
+    fn the_apps_copy_shows_when_the_app_tells_no_selection_as_telegram_does() {
+        let told = || Ok(Some(Signature::Markers(1)));
+        for (before, after) in [(Ok(None), Ok(None)), (told(), Ok(None))] {
+            assert!(copy_shows(before, CursorKind::Arrow, FAR, after));
+        }
+        assert!(copy_shows(told(), CursorKind::Arrow, FAR, Err(NoAnswer)));
+    }
+
+    #[test]
+    fn the_apps_copy_still_shows_when_the_drag_only_dropped_the_old_selection() {
+        let characters = |range| Ok(Some(Signature::Characters { element: 1, range }));
+        let (old, empty) = (characters(5), characters(0));
+        assert!(copy_shows(old, CursorKind::Arrow, FAR, empty));
+    }
+
+    #[test]
+    fn a_read_that_gave_nothing_asks_nothing_more() {
+        let baseline = answered(now(), Ok(Some(Signature::Markers(1))), 20);
+        for read in [Ok(None), Err(anyhow::anyhow!("no permission"))] {
+            assert!(read_shows(
+                &read,
+                TextFrom::Focus,
+                Some(&baseline),
+                end_at(FAR),
+                CursorKind::Arrow,
+                || panic!("asked after"),
+            ));
+        }
+    }
+
+    #[test]
+    fn a_text_selected_before_a_tab_drag_does_not_show() {
+        let old = || Ok(Some(Signature::Markers(1)));
+        for press in [CursorKind::Arrow, CursorKind::Other, CursorKind::NotRead] {
+            assert!(!shows(old(), press, FAR, old()), "{press:?}");
+        }
+        for press in [CursorKind::IBeam, CursorKind::VerticalIBeam] {
+            assert!(shows(old(), press, FAR, old()), "{press:?}");
+        }
+        let near = (PRESS.0 + 3.0, PRESS.1);
+        assert!(shows(old(), CursorKind::Arrow, near, old()), "moved little");
+        let new = Ok(Some(Signature::Markers(2)));
+        assert!(shows(old(), CursorKind::Arrow, FAR, new), "a new selection");
+    }
+
+    #[test]
+    fn a_read_text_shows_when_the_app_tells_no_range_before_and_after_as_preview_does() {
+        assert!(shows(Ok(None), CursorKind::Arrow, FAR, Ok(None)));
+    }
+
+    #[test]
+    fn a_read_without_a_gesture_shows_what_it_gave_and_asks_nothing_more() {
+        let baseline = answered(now(), Ok(Some(Signature::Markers(1))), 20);
+        for read in [selected_text(), apps_copy()] {
+            assert!(read_shows(
+                &Ok(Some(read)),
+                TextFrom::Focus,
+                Some(&baseline),
+                SelectionEnd::default(),
+                CursorKind::NotRead,
+                || panic!("asked after"),
+            ));
+        }
+    }
+
+    #[test]
+    fn the_pointer_moved_far_from_four_points_on() {
+        let told = Some((10.0, 20.0));
+        assert_eq!(travel_word(told, Some((14.0, 20.0))), "moved far");
+        assert_eq!(travel_word(told, Some((13.99, 20.0))), "moved little");
+        assert_eq!(travel_word(told, told), "moved little");
+        assert_eq!(travel_word(None, told), "not known");
+        assert_eq!(travel_word(told, None), "not known");
+    }
+
+    #[test]
+    fn the_copy_item_is_on_off_or_unknown() {
+        assert_eq!(copy_word(Some(true)), "on");
+        assert_eq!(copy_word(Some(false)), "off");
+        assert_eq!(copy_word(None), "unknown");
+    }
+
+    #[test]
+    fn the_baseline_line_tells_words_and_times_only() {
+        let start = now();
+        let after = Ok(Some(Signature::Markers(1)));
+        let end = end_at((PRESS.0 + 40.0, PRESS.1));
+        let copied_at = |ms| {
+            let baseline = answered(start, Ok(Some(Signature::Markers(1))), 20);
+            Baseline {
+                copy: baseline.answer(start, true, after_ms(start, ms)),
+                ..baseline
+            }
+        };
+        assert_eq!(
+            baseline_line(Some(&copied_at(22)), end, &after, Some(true)),
+            "selection read: the selection before the drag and now: same (asked 14 ms after the \
+             press, answer took 6 ms); Copy on before and on after; cursor at the first drag \
+             arrow; pointer after the answer moved far"
+        );
+        let late_copy = baseline_line(Some(&copied_at(201)), end, &after, Some(false));
+        assert!(
+            late_copy.contains("; Copy unknown before and off after;"),
+            "{late_copy}"
+        );
+        let silent = answered(start, Err(NoAnswer), 114);
+        assert_eq!(
+            baseline_line(Some(&silent), end, &after, None),
+            "selection read: the selection before the drag and now: late (asked 14 ms after the \
+             press, no answer yet); Copy unknown before and unknown after; cursor at the first \
+             drag arrow; pointer after the answer not known"
         );
     }
 }

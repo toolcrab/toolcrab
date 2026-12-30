@@ -3,6 +3,7 @@
 
 use std::ffi::c_void;
 use std::ptr;
+use std::time::Duration;
 
 use objc2_foundation::{NSString, ns_string};
 
@@ -187,6 +188,33 @@ pub(super) fn attribute(element: &Owned, name: &'static NSString) -> Option<Owne
     let error = unsafe { AXUIElementCopyAttributeValue(element.0, key(name), &raw mut out) };
     let value = Owned::new(out)?;
     (error == AX_SUCCESS).then_some(value)
+}
+
+/// The app did not answer in the time it was given.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct NoAnswer;
+
+/// [`attribute`] that waits at most `within` for the app instead of [`TIMEOUT`], and asks nothing
+/// when that is zero. The limit stays on this `element` and its clones.
+pub(super) fn attribute_within(
+    element: &Owned,
+    name: &'static NSString,
+    within: Duration,
+) -> Result<Option<Owned>, NoAnswer> {
+    if within.is_zero() {
+        return Err(NoAnswer);
+    }
+    // SAFETY: `element` is a live AXUIElement.
+    unsafe { AXUIElementSetMessagingTimeout(element.0, within.as_secs_f32()) };
+    let mut out: CFTypeRef = ptr::null();
+    // SAFETY: as in `attribute`.
+    let error = unsafe { AXUIElementCopyAttributeValue(element.0, key(name), &raw mut out) };
+    let value = Owned::new(out);
+    match error {
+        AX_SUCCESS => Ok(value),
+        AX_CANNOT_COMPLETE => Err(NoAnswer),
+        _ => Ok(None),
+    }
 }
 
 /// Attribute `name` of `element` as an element.
