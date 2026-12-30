@@ -1840,9 +1840,11 @@ fn an_end_wakes_a_paused_feeder_at_once() {
 fn an_output_error_while_paused_ends_the_playback_within_the_paused_wait() {
     let output = FakeOutput::new(RATE);
     let (player, rx) = start(&output, 1.0);
-    player.push(clip(&[tone(48_000, 8_000.0)], &[], false));
-    output.take(1_000);
-    pause_and_settle(&player);
+    player.push(clip(&[tone(4_800, 8_000.0)], &[], false));
+    output.take(4_800 + UNIT_PAUSE);
+    until_waiting(&rx, true);
+    player.pause();
+    until_waiting(&rx, false);
     rx.try_iter().for_each(drop);
     let failed = Instant::now();
     output.fail("device unplugged");
