@@ -5,7 +5,7 @@ use std::time::{Duration, SystemTime};
 use toolcrab_ui::{QuickKind, QuickShape, i18n, t, tn, tokens};
 
 use crate::service::duration::{DurationError, format_remaining};
-use crate::service::timers::{State, Timer, system_time};
+use crate::service::timers::{MAX_TIMERS, State, Timer, system_time};
 
 pub const ROW_HEIGHT: f32 = 44.0;
 pub const PRESET_HEIGHT: f32 = 26.0;
@@ -65,6 +65,25 @@ pub fn pin_tooltip(pinned: bool) -> String {
         t!("timer.action.unpin")
     } else {
         t!("timer.action.pin")
+    }
+}
+
+/// Why the section started no timer.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Hint {
+    /// The typed time is not valid.
+    Time(DurationError),
+    /// The list holds [`MAX_TIMERS`].
+    ListFull,
+}
+
+impl Hint {
+    /// The line under the input.
+    pub fn text(&self) -> String {
+        match self {
+            Self::Time(error) => hint_text(error),
+            Self::ListFull => t!("timer.hint.list_full", count = MAX_TIMERS),
+        }
     }
 }
 

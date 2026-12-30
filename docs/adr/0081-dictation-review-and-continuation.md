@@ -22,6 +22,13 @@ Continuation:
 - The edit field keeps its text while the new words are decoded. The words are in once the review
   waits again, and `sync_field` then brings them with a refill.
 
+An edit from outside the panel (the list, the CLI, an agent):
+
+- The field follows it while the user has typed nothing in the panel since the field last held the
+  dictation's text; a typed text wins. Otherwise the next paste, copy or close would save the old
+  text over the edit, and a dictation without versions has no undo for that. While an action or a
+  continuation runs, the field waits for its end.
+
 Closing:
 
 - An edited text that may not be saved (empty, or still transcribing) is dropped, and the review
@@ -42,3 +49,4 @@ Closing:
   (`Call::ReviewClose`).
 - `crates/toolcrab_dictation_service/src/review.rs`: `Controller::review_continue`.
 - `crates/toolcrab_dictation/src/ui/panel.rs`: `PanelView::sync_field`, `PanelView::review`.
+- `crates/toolcrab_dictation/src/ui/panel_actions.rs`: `edited_outside`.

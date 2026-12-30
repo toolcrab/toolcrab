@@ -1992,6 +1992,124 @@ mod tests {
         );
     }
 
+    fn moves(calls: &[String]) -> Vec<String> {
+        let mut moves = changes(calls);
+        moves.retain(|call| call.starts_with("move-"));
+        moves
+    }
+
+    /// The moves of the two streams of pid 42 to `sink`.
+    fn both_to(sink: &str) -> [String; 2] {
+        [80, 81].map(|index| format!("move-sink-input {index} {sink}"))
+    }
+
+    /// Where the streams of pid 42, on the speakers, go when a tap towards the headphones ends:
+    /// the default was `first` when it started and is `last` (none: not readable) at its end.
+    fn moves_at_the_end(first: &str, last: Option<&str>) -> Vec<String> {
+        let fake = tap_fake();
+        fake.answer("info", Answer::Info(info_with(first, "mic")));
+        let file = MemoryFile::default();
+        let source = source_with(&fake, file.clone());
+        let level = TapGain::centred(1.0);
+        let tap = source
+            .start_tap(&[crate::Pid(42)], level, EqCurve::flat(), HEADPHONES)
+            .unwrap();
+        assert_eq!(moves(&fake.calls()), both_to(HEADPHONES));
+        fake.answer("streams", Answer::Streams(tap_streams_on(61)));
+        match last {
+            Some(last) => fake.answer("info", Answer::Info(info_with(last, "mic"))),
+            None => fake.fail("info", "Timeout"),
+        }
+        let before = fake.calls().len();
+        drop(tap);
+        assert_eq!(file.read(), None, "given back");
+        moves(&fake.calls()[before..])
+    }
+
+    #[test]
+    fn a_routed_app_goes_back_to_the_default_device_of_now() {
+        assert_eq!(
+            moves_at_the_end(SPEAKERS, Some(HEADPHONES)),
+            both_to(HEADPHONES)
+        );
+        assert_eq!(
+            moves_at_the_end(SPEAKERS, Some(SPEAKERS)),
+            both_to(SPEAKERS)
+        );
+    }
+
+    #[test]
+    fn a_routed_app_goes_back_to_its_noted_device_without_a_default_to_go_to() {
+        for last in [None, Some("gone"), Some("--server=evil")] {
+            assert_eq!(
+                moves_at_the_end(SPEAKERS, last),
+                both_to(SPEAKERS),
+                "{last:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_routed_app_that_was_not_on_the_default_device_goes_back_to_its_own() {
+        for last in [HEADPHONES, SPEAKERS] {
+            assert_eq!(
+                moves_at_the_end(HEADPHONES, Some(last)),
+                both_to(SPEAKERS),
+                "{last}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_app_routed_to_the_old_default_device_goes_back_to_the_default_of_now() {
+        let fake = tap_fake();
+        let source = source(&fake);
+        let start = |output| {
+            let level = TapGain::centred(1.0);
+            source
+                .start_tap(&[crate::Pid(42)], level, EqCurve::flat(), output)
+                .unwrap()
+        };
+        let first = start(HEADPHONES);
+        fake.answer("streams", Answer::Streams(tap_streams_on(61)));
+        fake.answer("info", Answer::Info(info_with(HEADPHONES, "mic")));
+        let second = start(SPEAKERS);
+        drop(first);
+        fake.answer("streams", tap_streams());
+        let before = fake.calls().len();
+        drop(second);
+        assert_eq!(moves(&fake.calls()[before..]), both_to(HEADPHONES));
+    }
+
+    #[test]
+    fn a_crashed_route_goes_back_to_the_default_device_of_now_when_its_home_was_the_default() {
+        for (noted, back) in [
+            (r#","home_was_default":true"#, HEADPHONES),
+            (r#","home_was_default":false"#, SPEAKERS),
+            (r#","home_was_default":"yes""#, SPEAKERS),
+            ("", SPEAKERS),
+        ] {
+            let fake = tap_fake();
+            fake.answer("info", Answer::Info(info_with(HEADPHONES, "mic")));
+            fake.answer("streams", Answer::Streams(tap_streams_on(61)));
+            let file = MemoryFile::default();
+            *lock(&file.text) = Some(format!(
+                r#"{{"server":"pw|1:2","streams":[
+                    {{"index":80,"pid":42,"volumes":[1000,2000],"sink":"{SPEAKERS}"{noted}}}]}}"#
+            ));
+            source_with(&fake, file.clone()).hub().recover();
+            assert_eq!(
+                changes(&fake.calls()),
+                [
+                    format!("move-sink-input 80 {back}"),
+                    "set-sink-input-volume 80 1000 2000".into(),
+                ],
+                "{noted:?}"
+            );
+            assert_eq!(file.read(), None);
+        }
+    }
+
     #[test]
     fn a_failed_give_back_stays_listed_and_is_retried_at_the_next_start() {
         let fake = tap_fake();

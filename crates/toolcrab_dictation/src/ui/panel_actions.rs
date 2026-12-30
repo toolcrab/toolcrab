@@ -18,7 +18,9 @@ use crate::DictationSettings;
 use crate::commands::{ACTION_CANCEL, ACTION_RUN, REVIEW_CLOSE, UNDO};
 use crate::service::actions::TRANSLATE;
 use crate::service::rewrite::{source_language, tagged_language};
-use crate::service::{ActionFailure, Dictation, RewriteError, RewriterState, Running, Snapshot};
+use crate::service::{
+    ActionFailure, Dictation, ReviewState, RewriteError, RewriterState, Running, Snapshot,
+};
 
 /// Opens the settings page of the module that owns the text model, with the dictation panel aside
 /// while a session runs.
@@ -222,6 +224,17 @@ pub fn refills(filled: Stamp, reviewed: &Reviewed) -> bool {
     reviewed.text.is_some() && refreshed(filled, &reviewed.actions)
 }
 
+/// The dictation's text once it was edited outside the panel, for a field that holds `field` and
+/// last agreed with the dictation on `agreed`; `None` when nothing changed, when the user typed in
+/// the field since, and while an action runs or the review is [`ReviewState::Continuing`].
+///
+/// Decision record: `docs/adr/0081-dictation-review-and-continuation.md`.
+pub fn edited_outside<'a>(agreed: &str, field: &str, reviewed: &'a Reviewed) -> Option<&'a str> {
+    let busy = reviewed.actions.acting() || reviewed.review.state == ReviewState::Continuing;
+    let text = reviewed.text.as_deref()?;
+    (!busy && field == agreed && text != agreed).then_some(text)
+}
+
 /// Whether a copy of the text taken at `taken` is stale: an action or an undo changed it since,
 /// and no action runs.
 pub fn refreshed(taken: Stamp, actions: &ReviewActions) -> bool {
@@ -272,7 +285,7 @@ mod tests {
 
     use super::*;
     use crate::service::actions::{AS_PROMPT, CLEAN_UP, SUMMARIZE};
-    use crate::service::{ActionFailure, Dictation, Review, ReviewState, State, Version};
+    use crate::service::{ActionFailure, Dictation, Review, State, Version};
 
     /// The settings pages the test host opened, in order.
     #[derive(Default)]

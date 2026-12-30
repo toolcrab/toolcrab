@@ -1608,6 +1608,8 @@ struct Continued {
 struct Field {
     id: String,
     stamp: Stamp,
+    /// The dictation's text the field last held: filled with it, or typed and then saved.
+    agreed: String,
     state: Entity<TextareaState>,
     /// Its cursor is where the user or a continuation put it; a fill puts it at the start.
     placed: bool,
@@ -2013,10 +2015,16 @@ impl PanelView {
         )
     }
 
-    /// The field's text for review `id`; `None` before it is filled.
+    /// The field's text for review `id`, an edit from outside included before the field draws it
+    /// ([`panel_actions::edited_outside`]); `None` before it is filled.
     fn text(&self, id: &str, cx: &App) -> Option<String> {
         let field = self.field.as_ref().filter(|field| field.id == id)?;
-        Some(field.state.read(cx).value().to_string())
+        let value = field.state.read(cx).value();
+        let review = self.model.read(cx).review.as_ref();
+        let edited = review
+            .filter(|r| r.review.id == id)
+            .and_then(|r| panel_actions::edited_outside(&field.agreed, &value, r));
+        Some(edited.unwrap_or(&value).to_string())
     }
 
     /// Drops the field of a review that ended and fills the field of the one open ([`fills`]).
@@ -2039,13 +2047,20 @@ impl PanelView {
             c.began && reviewed.text.is_some() && reviewed.review.state != ReviewState::Continuing
         });
         let stamp = reviewed.actions.stamp();
-        if let Some(field) = self
-            .field
-            .as_mut()
-            .filter(|f| panel_actions::refills(f.stamp, &reviewed))
+        if let Some(field) = &mut self.field
+            && let Some(text) = &reviewed.text
+            && field.state.read(cx).value().trim() == text
         {
+            field.agreed.clone_from(text);
+        }
+        if let Some(field) = self.field.as_mut().filter(|f| {
+            let value = f.state.read(cx).value();
+            panel_actions::refills(f.stamp, &reviewed)
+                || panel_actions::edited_outside(&f.agreed, &value, &reviewed).is_some()
+        }) {
             field.stamp = stamp;
             let text = reviewed.text.unwrap_or_default();
+            field.agreed.clone_from(&text);
             let cursor = continued
                 .filter(|c| c.id == reviewed.review.id)
                 .map(|c| caret_after(&c.text, c.at, &text));
@@ -2066,7 +2081,7 @@ impl PanelView {
         }
         let text = reviewed.text.unwrap_or_default();
         let state = cx.new(|cx| TextareaState::new(window, cx));
-        state.update(cx, |input, cx| input.set_value(text, window, cx));
+        state.update(cx, |input, cx| input.set_value(text.clone(), window, cx));
         let changes = cx.subscribe(&state, |view, state, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
                 let field = state.read(cx).value().to_string();
@@ -2082,6 +2097,7 @@ impl PanelView {
         self.field = Some(Field {
             id: reviewed.review.id,
             stamp,
+            agreed: text,
             state,
             placed: false,
             _changes: changes,
@@ -6350,6 +6366,164 @@ mod tests {
             Vec::<String>::new(),
             "clicks 2 and 3 on Keep reach no button of the row that came back"
         );
+    }
+
+    /// The panel in review of "a", its field filled with `text`, over a host that keeps the text
+    /// each command carries.
+    fn panel_that_sends_text<'a>(
+        text: &str,
+        cx: &'a mut gpui::TestAppContext,
+    ) -> &'a mut gpui::VisualTestContext {
+        let review = reviewed(ReviewState::Open, true, Some(text));
+        let window = listened_panel(Phase::Review { decoding: false }, Some(review), cx);
+        window.update(|_, cx| {
+            cx.global_mut::<host::Host>().dispatch = |command, _| {
+                ask(format!("{} {}", command.name, command.args["text"]));
+                true
+            };
+        });
+        assert_eq!(field_text(window).as_deref(), Some(text), "filled");
+        window
+    }
+
+    /// The text of review "a"'s field as every command of the panel takes it.
+    fn field_text(window: &mut gpui::VisualTestContext) -> Option<String> {
+        let view = view(window);
+        window.update(|_, cx| view.read(cx).text("a", cx))
+    }
+
+    /// The text the field of the review draws.
+    fn drawn_text(window: &mut gpui::VisualTestContext) -> String {
+        let view = view(window);
+        window.update(|_, cx| {
+            let field = view.read(cx).field.as_ref().expect("a filled field");
+            field.state.read(cx).value().to_string()
+        })
+    }
+
+    /// The user makes the field hold `text`.
+    fn type_text(window: &mut gpui::VisualTestContext, text: &str) {
+        let view = view(window);
+        window.update(|window, cx| {
+            let state = view.read(cx).field.as_ref().unwrap().state.clone();
+            state.update(cx, |input, cx| {
+                input.set_value(text.to_string(), window, cx)
+            });
+            view.update(cx, |_, cx| cx.notify());
+        });
+        window.run_until_parked();
+    }
+
+    /// A snapshot changes the review the panel shows by `change`.
+    fn arrives(window: &mut gpui::VisualTestContext, change: impl FnOnce(&mut Reviewed)) {
+        let model = view(window).read_with(window, |view, _| view.model.clone());
+        window.update(|_, cx| {
+            model.update(cx, |model, cx| {
+                change(model.review.as_mut().expect("a review"));
+                cx.notify();
+            })
+        });
+        window.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn an_edit_from_outside_reaches_the_untouched_field_and_what_it_sends(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let window = panel_that_sends_text("old text", cx);
+        arrives(window, |r| r.text = Some("new text".into()));
+        for (selector, command) in [
+            ("dictation-review-paste-tip", REVIEW_PASTE),
+            ("dictation-review-copy-tip", REVIEW_COPY),
+            ("dictation-review-close-tip", REVIEW_CLOSE),
+        ] {
+            ASKED.take();
+            click_at(middle(selector, window), 1, window);
+            window.run_until_parked();
+            assert_eq!(
+                ASKED.take(),
+                [format!("{command} \"new text\"")],
+                "{selector}: the edited text is sent, not the one before it"
+            );
+        }
+        assert_eq!(drawn_text(window), "new text");
+        arrives(window, |r| r.text = Some("newer text".into()));
+        assert_eq!(drawn_text(window), "newer text", "the next edit too");
+    }
+
+    #[gpui::test]
+    fn an_edit_from_outside_is_sent_before_the_panel_is_drawn_again(cx: &mut gpui::TestAppContext) {
+        let window = panel_that_sends_text("old text", cx);
+        let view = view(window);
+        let sent = window.update(|_, cx| {
+            let model = view.read(cx).model.clone();
+            model.update(cx, |model, _| {
+                model.review.as_mut().unwrap().text = Some("new text".into());
+            });
+            view.read(cx).text("a", cx)
+        });
+        assert_eq!(sent.as_deref(), Some("new text"));
+    }
+
+    #[gpui::test]
+    fn an_edit_from_outside_never_replaces_what_the_user_typed(cx: &mut gpui::TestAppContext) {
+        let window = panel_that_sends_text("old text", cx);
+        type_text(window, "typed");
+        arrives(window, |r| r.text = Some("new text".into()));
+        assert_eq!(drawn_text(window), "typed");
+        assert_eq!(field_text(window).as_deref(), Some("typed"), "sent too");
+    }
+
+    #[gpui::test]
+    fn a_typed_text_once_saved_can_be_typed_back_and_follows_the_next_edit(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let window = panel_that_sends_text("old text", cx);
+        type_text(window, "typed");
+        arrives(window, |r| {
+            r.text = Some("typed".into());
+            r.review.state = ReviewState::Failed(ReviewFailure::NotInFront);
+        });
+        type_text(window, "old text");
+        assert_eq!(
+            drawn_text(window),
+            "old text",
+            "typed back after a paste that saved and failed: not the saved text again"
+        );
+        type_text(window, "typed");
+        arrives(window, |r| r.text = Some("new text".into()));
+        assert_eq!(drawn_text(window), "new text", "nothing typed since saved");
+    }
+
+    #[gpui::test]
+    fn an_edit_from_outside_waits_for_an_action_or_a_continuation_to_end(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let window = panel_that_sends_text("old text", cx);
+        let running = Running {
+            id: "a".into(),
+            action: "clean-up".into(),
+            partial: String::new(),
+            chain_left: 0,
+            cancelling: false,
+        };
+        arrives(window, |r| {
+            r.actions.running = Some(running);
+            r.text = Some("new text".into());
+        });
+        assert_eq!(drawn_text(window), "old text", "an action runs");
+        assert_eq!(field_text(window).as_deref(), Some("old text"));
+        arrives(window, |r| r.actions.running = None);
+        assert_eq!(drawn_text(window), "new text", "it ended without a text");
+
+        arrives(window, |r| {
+            r.review.state = ReviewState::Continuing;
+            r.text = Some("newer text".into());
+        });
+        assert_eq!(drawn_text(window), "new text", "a continuation records");
+        assert_eq!(field_text(window).as_deref(), Some("new text"));
+        arrives(window, |r| r.review.state = ReviewState::Open);
+        assert_eq!(drawn_text(window), "newer text", "it was cancelled");
     }
 
     #[gpui::test]

@@ -2353,6 +2353,7 @@ timer:
     not_a_unit: "“%{unit}” bir birim değil. h, m veya s kullanın."
     unit_order: "“%{text}”: her birimi bir kez yazın, saati dakikadan önce."
     no_unit_at_end: "“%{text}” birim olmadan bitiyor."
+    list_full: "Sınır %{count} zamanlayıcı. Önce birini kaldırın."
   row:
     untitled: "Zamanlayıcı"
     done: "Bitti"

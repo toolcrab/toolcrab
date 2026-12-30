@@ -46,6 +46,9 @@ pub struct Touched {
     pub volumes: Vec<u32>,
     /// The sink it played on before it was moved, when it was.
     pub sink: Option<String>,
+    /// Whether `sink` was the default sink when the stream was moved off it. Then the stream goes
+    /// back to the sink that is the default at the give-back ([`give_back`]).
+    pub home_was_default: bool,
     /// What the server may remember its volume by ([`memory_keys`]).
     pub keys: Vec<String>,
     /// The volumes a relative tap set on it last; empty once an absolute tap set some (those
@@ -349,16 +352,24 @@ impl Ledger {
         true
     }
 
-    /// Notes that stream `index` moves from `from` to `to`: the first sink it left is where it
-    /// goes back, and once it is back there it has nothing to go back to.
-    pub fn moved(&mut self, index: u32, from: Option<&str>, to: &str) {
+    /// Notes that stream `index` moves from `from` to `to` while `default` is the default sink:
+    /// the first sink it left is where it goes back, and once it is back there it has nothing to
+    /// go back to, unless that sink was the default one and no longer is.
+    pub fn moved(&mut self, index: u32, from: Option<&str>, to: &str, default: Option<&str>) {
         let Some(touched) = self.streams.get_mut(&index) else {
             return;
         };
+        let stays_home = !touched.home_was_default || default == Some(to);
         match touched.sink.as_deref() {
-            Some(home) if home == to => touched.sink = None,
+            Some(home) if home == to && stays_home => {
+                touched.sink = None;
+                touched.home_was_default = false;
+            }
             Some(_) => return,
-            None => touched.sink = from.map(str::to_owned),
+            None => {
+                touched.sink = from.map(str::to_owned);
+                touched.home_was_default = from.is_some() && from == default;
+            }
         }
         self.save();
     }
@@ -650,6 +661,7 @@ fn encode(
                 "pid": touched.pid,
                 "volumes": touched.volumes,
                 "sink": touched.sink,
+                "home_was_default": touched.home_was_default,
                 "keys": touched.keys,
                 "lowered": touched.lowered,
             })
@@ -685,7 +697,8 @@ fn read_volumes(value: Option<&Value>) -> Option<Vec<u32>> {
 
 /// The list in `text`; `None` when it is not one. Entries that do not read are left out; a
 /// list without remembered apps, or streams without keys or lowered volumes (an older file),
-/// remembers none.
+/// remembers none. A stream that does not say whether its home was the default sink goes back to
+/// its noted sink.
 pub fn decode(text: &str) -> Option<LeftOver> {
     let value: Value = serde_json::from_str(text).ok()?;
     let server = value.get("server")?.as_str()?.to_owned();
@@ -708,6 +721,7 @@ pub fn decode(text: &str) -> Option<LeftOver> {
                 pid: number(entry, "pid").filter(|pid| *pid > 0)?,
                 volumes,
                 sink,
+                home_was_default: entry.get("home_was_default") == Some(&Value::Bool(true)),
                 keys: keys
                     .map(str::trim)
                     .filter(|key| !key.is_empty())
@@ -745,18 +759,26 @@ pub fn decode(text: &str) -> Option<LeftOver> {
     })
 }
 
-/// The calls that give `touched` back to stream `index`: the sink first (when it was moved,
-/// `sink_exists` and its name is a device name), then the volumes.
-pub fn give_back(index: u32, touched: &Touched, sink_exists: bool) -> Vec<Call> {
+/// The calls that give `touched` back to stream `index`: the sink first (when it was moved), then
+/// the volumes. A stream whose home was the default sink goes to `default`, the default sink now;
+/// any other one, or when `default` is not usable, to its home. A sink is usable when it is in
+/// `sinks` and its name is a device name; without a usable one there is no move.
+///
+/// Decision record: `docs/adr/0008-linux-audio-streams.md`.
+pub fn give_back(
+    index: u32,
+    touched: &Touched,
+    sinks: &[String],
+    default: Option<&str>,
+) -> Vec<Call> {
     let mut calls = Vec::new();
-    if let Some(sink) = touched
-        .sink
-        .as_ref()
-        .filter(|sink| sink_exists && checked_name(sink).is_ok())
-    {
+    let there = |sink: &&str| sinks.iter().any(|name| name == sink) && checked_name(sink).is_ok();
+    let home = touched.sink.as_deref();
+    let default = default.filter(|_| home.is_some() && touched.home_was_default);
+    if let Some(sink) = default.filter(there).or(home.filter(there)) {
         calls.push(Call::MoveStream {
             index,
-            sink: sink.clone(),
+            sink: sink.to_owned(),
         });
     }
     calls.push(Call::StreamVolume {
@@ -1383,9 +1405,11 @@ pub(crate) mod tests {
             Some(&[40000, 40000])
         ));
         assert!(ledger.claim(1, 81, 42, &keys(None), &[65536], Some(&[40000])));
-        ledger.moved(81, Some("speakers"), "desk");
-        ledger.moved(81, Some("desk"), "hdmi");
+        ledger.moved(81, Some("speakers"), "desk", Some("speakers"));
+        ledger.moved(81, Some("desk"), "hdmi", Some("desk"));
         let left = decode(&file.read().unwrap()).unwrap();
+        assert!(left.streams[&81].home_was_default);
+        assert!(!left.streams[&80].home_was_default, "never moved");
         assert_eq!(left.server, "pw|1:2");
         assert_eq!(left.streams[&80].volumes, [60000, 50000]);
         assert_eq!(left.streams[&81].sink.as_deref(), Some("speakers"));
@@ -1401,17 +1425,34 @@ pub(crate) mod tests {
     fn a_stream_moved_back_home_has_no_sink_to_go_back_to() {
         let (mut ledger, _) = ledger();
         ledger.claim(1, 80, 42, &keys(None), &[60000], Some(&[30000]));
-        ledger.moved(80, None, "desk");
+        ledger.moved(80, None, "desk", None);
         assert_eq!(
             ledger.get(80).unwrap().sink,
             None,
             "an unknown sink is no home"
         );
-        ledger.moved(80, Some("speakers"), "desk");
-        ledger.moved(80, Some("desk"), "speakers");
-        assert_eq!(ledger.get(80).unwrap().sink, None);
-        ledger.moved(81, Some("speakers"), "desk");
+        assert!(!ledger.get(80).unwrap().home_was_default);
+        for default in ["speakers", "desk"] {
+            ledger.moved(80, Some("speakers"), "desk", Some(default));
+            ledger.moved(80, Some("desk"), "speakers", Some(default));
+            assert_eq!(ledger.get(80).unwrap().sink, None, "{default}");
+            assert!(!ledger.get(80).unwrap().home_was_default, "{default}");
+        }
+        ledger.moved(81, Some("speakers"), "desk", None);
         assert_eq!(ledger.get(81), None, "an unlisted stream is not noted");
+    }
+
+    #[test]
+    fn a_stream_moved_to_its_home_that_is_no_longer_the_default_keeps_the_note() {
+        for default in [Some("desk"), None] {
+            let (mut ledger, _) = ledger();
+            ledger.claim(1, 80, 42, &keys(None), &[60000], Some(&[30000]));
+            ledger.moved(80, Some("speakers"), "desk", Some("speakers"));
+            ledger.moved(80, Some("desk"), "speakers", default);
+            let touched = ledger.get(80).unwrap();
+            assert_eq!(touched.sink.as_deref(), Some("speakers"), "{default:?}");
+            assert!(touched.home_was_default, "{default:?}");
+        }
     }
 
     #[test]
@@ -1513,6 +1554,7 @@ pub(crate) mod tests {
             "pid": 42,
             "volumes": [60000],
             "sink": null,
+            "home_was_default": false,
             "keys": ["Player"],
             "lowered": [30000],
         });
@@ -1578,7 +1620,7 @@ pub(crate) mod tests {
             volumes: vec![60000, 50000],
         };
         assert_eq!(
-            give_back(80, &touched, true),
+            give_back(80, &touched, &["speakers".into()], Some("speakers")),
             [
                 Call::MoveStream {
                     index: 80,
@@ -1588,17 +1630,46 @@ pub(crate) mod tests {
             ]
         );
         assert_eq!(
-            give_back(80, &touched, false),
+            give_back(80, &touched, &[], Some("speakers")),
             std::slice::from_ref(&volume),
             "a sink that is gone is not moved to"
         );
         for odd_name in ["", "-h", "a\nb"] {
             touched.sink = Some(odd_name.into());
             assert_eq!(
-                give_back(80, &touched, true),
+                give_back(80, &touched, &[odd_name.into()], None),
                 std::slice::from_ref(&volume),
                 "{odd_name:?} is no device name"
             );
+        }
+    }
+
+    #[test]
+    fn only_a_moved_stream_whose_home_was_the_default_goes_to_the_default_of_now() {
+        for (home, home_was_default, default, sinks, back) in [
+            (Some("old"), true, Some("new"), &["old", "new"][..], "new"),
+            (Some("old"), true, Some("new"), &["new"], "new"),
+            (Some("old"), true, Some("new"), &["old"], "old"),
+            (Some("old"), true, Some("-h"), &["old", "-h"], "old"),
+            (Some("old"), true, None, &["old", "new"], "old"),
+            (Some("old"), false, Some("new"), &["old", "new"], "old"),
+            (Some("old"), false, Some("new"), &["new"], ""),
+            (None, true, Some("new"), &["new"], ""),
+        ] {
+            let touched = Touched {
+                volumes: vec![60000],
+                sink: home.map(str::to_owned),
+                home_was_default,
+                ..Touched::default()
+            };
+            let names: Vec<String> = sinks.iter().map(|name| (*name).to_owned()).collect();
+            let calls = give_back(80, &touched, &names, default);
+            let to = match &calls[0] {
+                Call::MoveStream { sink, .. } => sink.as_str(),
+                _ => "",
+            };
+            let case = format!("{home:?} {home_was_default} {default:?} {sinks:?}");
+            assert_eq!(to, back, "{case}");
         }
     }
 

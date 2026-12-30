@@ -2353,6 +2353,7 @@ timer:
     not_a_unit: "„%{unit}“ ist keine Einheit. h, m oder s verwenden."
     unit_order: "„%{text}“: jede Einheit einmal schreiben, Stunden vor Minuten."
     no_unit_at_end: "„%{text}“ endet ohne Einheit."
+    list_full: "Mehr als %{count} Timer gehen nicht. Entferne zuerst einen."
   row:
     untitled: "Timer"
     done: "Fertig"

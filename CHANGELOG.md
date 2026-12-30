@@ -134,6 +134,8 @@ pre-release.
 - Dictation: with “Show the text before sending” on, a text that is changed from outside the
   panel during the preview, by an agent, a text action or you, is no longer sent at once: the preview
   waits.
+- Dictation: an edit you save in the list while the same dictation is open in the review panel is no
+  longer lost when you paste, copy or close there: the panel shows the new text, unless you typed in it.
 - Dictation: deleting a dictation, a speech model, a tag or all finished prompts says why when it
   fails. Before, nothing was said. A discarded recording that could not be deleted is shown in the
   list at once, with the reason; before, it came back only after a restart.
@@ -186,6 +188,11 @@ pre-release.
   could not be started, the reason. Before, only the failure was shown.
 - Processes: stopping a process that listens on several ports asks once, in the row you clicked.
   Before, the question stood in each of its rows, and confirming it in the lower one did nothing.
+- Processes: a Stop question left open in one view no longer keeps the other view from showing new
+  servers or processes and removing ended ones.
+- Timer: when the list already holds 20 timers, starting another one says so. Before, nothing
+  happened.
+- Timer: a message under the time field that needs two lines no longer covers the first timer.
 - Per-app audio: without an output or input device, the quick mute buttons say “No output” or “No
   input” instead of that the device has no mute control.
 - Per-app audio: the master slider no longer keeps the volume of the device before when the volume of
@@ -196,7 +203,12 @@ pre-release.
   makes its volume slider too short; the row takes two lines there.
 - Per-app audio: with “Playing apps first” on, an app that only follows the master equalizer is no
   longer sorted as if you had changed it.
+- Per-app audio (Linux): an app you no longer send to another device goes back to the device that is
+  the default now. Before, it went back to the one that was the default when you sent it away.
 - Per-app audio (Linux): an app gets its own volume back also after a change of its volume failed.
+- The buttons at a selection and copy on select (macOS): after a drag that the app says selected
+  nothing new, for example of a tab in a browser's side list or of a 3D view, the buttons no longer
+  appear and copy on select no longer copies.
 - macOS: showing a file in Finder or opening a link no longer freezes Toolcrab for as long as the
   system does not answer; it waits at most two seconds.
 - Linux: the library Toolcrab talks to the desktop with (zbus) is updated to fix RUSTSEC-2026-0724:

@@ -18,6 +18,8 @@ therefore be a sample old. The views can also hold the rows drawn last.
 - A one-off CPU reading measures the second reading against the first one itself. The sampler,
   waking without a lease, may clear the stored times in between.
 - A new filter shows its rows at once, whether the list is held or not.
+- An open stop holds a list only while a row of that list shows it, so that a question left open in
+  one view does not stop the other view from updating.
 
 ## Consequences
 
@@ -30,3 +32,4 @@ therefore be a sample old. The views can also hold the rows drawn last.
 - `crates/toolcrab_processes/src/lib.rs`: `stop_value`, `ProcessesFeature::prepare`.
 - `crates/toolcrab_processes/src/service/mod.rs`: `Shared::read_now`.
 - `crates/toolcrab_processes/src/ui/mod.rs`: `ProcessesSection::new`.
+- `crates/toolcrab_processes/src/ui/logic.rs`: `shows_a_stop`.

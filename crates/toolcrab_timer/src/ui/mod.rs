@@ -29,8 +29,8 @@ use toolcrab_ui::permission::AskNotifications;
 use toolcrab_ui::scroll::ChainScroll as _;
 use toolcrab_ui::{Lucide, QuickItem, Section, ShowSection, icon_button, t, tn, tokens};
 
-use crate::service::duration::{DurationError, parse_start};
-use crate::service::timers::{State, Timer};
+use crate::service::duration::parse_start;
+use crate::service::timers::{MAX_TIMERS, State, Timer};
 use crate::{TimerHandle, TimerSettings};
 use logic::*;
 
@@ -266,8 +266,8 @@ pub struct TimerSection {
     input: Entity<InputState>,
     /// The input's placeholder as last set; set again when the language changes.
     placeholder: String,
-    /// Why the typed time was refused.
-    hint: Option<DurationError>,
+    /// Why the last start was refused.
+    hint: Option<Hint>,
     _tick: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
@@ -282,7 +282,12 @@ impl TimerSection {
         let placeholder = t!("timer.section.input_placeholder");
         let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder.clone()));
         let subscriptions = vec![
-            cx.observe(&model, |_, _, cx| cx.notify()),
+            cx.observe(&model, |this, _, cx| {
+                if this.hint == Some(Hint::ListFull) && !this.is_full(cx) {
+                    this.hint = None;
+                }
+                cx.notify();
+            }),
             cx.subscribe(&input, |this, _, event: &InputEvent, cx| match event {
                 InputEvent::PressEnter { .. } => this.start_typed(cx),
                 InputEvent::Change if this.hint.take().is_some() => cx.notify(),
@@ -300,24 +305,31 @@ impl TimerSection {
         }
     }
 
-    fn start(&self, duration: Duration, label: Option<String>, cx: &mut App) {
+    /// Whether the list takes no more timers.
+    fn is_full(&self, cx: &App) -> bool {
+        self.model.read(cx).handle.shared().timers().len() >= MAX_TIMERS
+    }
+
+    /// Starts a timer; the hint says why when the full list refuses it, else it goes away.
+    fn start(&mut self, duration: Duration, label: Option<String>, cx: &mut Context<Self>) {
         let mut args = json!({ "duration": format!("{}s", duration.as_secs()) });
         if let Some(label) = label {
             args["label"] = json!(label);
         }
-        (self.dispatch)(command(crate::START, args), cx);
+        let started = (self.dispatch)(command(crate::START, args), cx);
+        self.hint = (!started && self.is_full(cx)).then_some(Hint::ListFull);
+        cx.notify();
     }
 
     fn start_typed(&mut self, cx: &mut Context<Self>) {
         let text = self.input.read(cx).value().to_string();
         match parse_start(&text) {
-            Ok((duration, label)) => {
-                self.hint = None;
-                self.start(duration, label, cx);
+            Ok((duration, label)) => self.start(duration, label, cx),
+            Err(error) => {
+                self.hint = Some(Hint::Time(error));
+                cx.notify();
             }
-            Err(error) => self.hint = Some(error),
         }
-        cx.notify();
     }
 
     /// Decision record: `docs/adr/0096-section-and-row-layout.md`.
@@ -584,9 +596,10 @@ impl Render for TimerSection {
                             }),
                     ),
             )
-            .children(self.hint.as_ref().map(logic::hint_text).map(|hint| {
+            .children(self.hint.as_ref().map(Hint::text).map(|hint| {
                 div()
-                    .h(px(HINT_HEIGHT))
+                    .debug_selector(|| "timer-hint".into())
+                    .line_height(px(HINT_HEIGHT))
                     .text_size(px(tokens::TEXT_SMALL))
                     .text_color(theme.danger)
                     .child(hint)
@@ -604,6 +617,7 @@ impl Render for TimerSection {
         } else {
             div()
                 .id("timer-rows")
+                .debug_selector(|| "timer-rows".into())
                 .flex_1()
                 .min_h_0()
                 .flex()
@@ -815,6 +829,7 @@ mod tests {
     use toolcrab_core::notice::{Glance, Notifier};
     use toolcrab_core::testing::TempDir;
 
+    use crate::service::duration::DurationError;
     use crate::service::store::Store;
     use crate::service::tests::rig;
     use crate::service::timers::tests::at;
@@ -1038,6 +1053,9 @@ mod tests {
                 }
                 other => Err(format!("unexpected {other}")),
             });
+            if command.name == crate::START && changed.is_err() {
+                return false;
+            }
             changed.unwrap();
             log.borrow_mut().push(command.name);
             true
@@ -1136,6 +1154,98 @@ mod tests {
                 click_at(position, click_count, cx);
                 assert_eq!(rig.shared.timers().len(), count, "{button}, {click_count}");
             }
+        }
+    }
+
+    /// Starts timers of five minutes until the list holds as many as it can.
+    fn fill(rig: &crate::service::tests::Rig, cx: &mut VisualTestContext) {
+        while rig.shared.timers().len() < MAX_TIMERS {
+            rig.shared
+                .change(|timers, now| timers.start(Duration::from_secs(300), None, now))
+                .unwrap();
+        }
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn a_start_with_a_full_list_says_why(cx: &mut TestAppContext) {
+        let dir = TempDir::new("timer-full-list");
+        let rig = rig();
+        let (section, sent, cx) = section_over(&rig, &dir, cx);
+        fill(&rig, cx);
+        let hint = |cx: &mut VisualTestContext| {
+            section.read_with(cx, |it, _| it.hint.as_ref().map(Hint::text))
+        };
+        assert_eq!(hint(cx), None, "a full list alone is no refusal");
+        let why = Some("The limit is 20 timers. Remove one first.".to_string());
+        click_at(center("timer-preset-5".into(), cx), 1, cx);
+        assert_eq!(rig.shared.timers().len(), MAX_TIMERS);
+        assert!(sent.borrow().is_empty(), "the start was refused");
+        assert_eq!(hint(cx), why, "a refused preset says why");
+
+        section.update_in(cx, |section, window, cx| {
+            section
+                .input
+                .update(cx, |input, cx| input.set_value("5m", window, cx));
+            section.hint = None;
+        });
+        click_at(center("timer-start".into(), cx), 1, cx);
+        assert_eq!(hint(cx), why, "a refused typed time says why");
+    }
+
+    #[gpui::test]
+    fn the_full_list_hint_goes_once_a_row_goes(cx: &mut TestAppContext) {
+        let dir = TempDir::new("timer-full-hint-goes");
+        let rig = rig();
+        let (section, _, cx) = section_over(&rig, &dir, cx);
+        fill(&rig, cx);
+        let shown = |cx: &mut VisualTestContext| section.read_with(cx, |it, _| it.hint.is_some());
+        click_at(center("timer-preset-5".into(), cx), 1, cx);
+        assert!(shown(cx));
+        let id = rig.shared.timers()[0].id;
+        rig.shared
+            .change(|timers, now| timers.pause(id, now))
+            .unwrap();
+        cx.run_until_parked();
+        assert!(shown(cx), "the list is still full");
+        rig.shared.change(|timers, _| timers.cancel(id)).unwrap();
+        cx.run_until_parked();
+        assert!(!shown(cx), "a row is free");
+        click_at(center("timer-preset-5".into(), cx), 1, cx);
+        assert_eq!(rig.shared.timers().len(), MAX_TIMERS);
+        assert!(!shown(cx), "the start worked");
+    }
+
+    #[gpui::test]
+    fn a_wrapped_hint_pushes_the_rows_down(cx: &mut TestAppContext) {
+        let dir = TempDir::new("timer-wrapped-hint");
+        let rig = rig();
+        let (section, _, cx) = section_over(&rig, &dir, cx);
+        rig.shared
+            .change(|timers, now| timers.start(Duration::from_secs(300), None, now))
+            .unwrap();
+        let mut show = |hint: Hint, height: f32| {
+            cx.simulate_resize(gpui::size(px(308.0), px(height)));
+            section.update(cx, |section, cx| {
+                section.hint = Some(hint);
+                cx.notify();
+            });
+            cx.run_until_parked();
+            ["timer-hint", "timer-rows"].map(|name| cx.debug_bounds(name).expect(name))
+        };
+        for height in [600.0, 130.0] {
+            let [hint, rows] = show(Hint::Time(DurationError::NotANumber("".into())), height);
+            assert_eq!(hint.size.height, px(HINT_HEIGHT), "one line");
+            assert_eq!(rows.top() - hint.top(), px(HINT_HEIGHT + tokens::GAP));
+            let long = Hint::Time(DurationError::UnitOrder("5m1h".repeat(5)));
+            let [hint, rows] = show(long, height);
+            assert!(
+                hint.bottom() <= rows.top(),
+                "the hint ends at {:?}, the rows start at {:?}",
+                hint.bottom(),
+                rows.top()
+            );
+            assert_eq!(hint.size.height, px(2.0 * HINT_HEIGHT), "two lines");
         }
     }
 

@@ -26,6 +26,10 @@ exactly once: by a tap that covers the app, or by the hub.
 - Registering before the first read also means that a stream that starts during it wakes the
   worker.
 - The lock order is the ledger, then the wakers.
+- A stream moved off the default device goes back to the device that is the default at the
+  give-back, as it would have followed the default without Toolcrab. A stream moved off another
+  device goes back to that one. The state file keeps which of the two it is; without that, or when
+  the default cannot be read or is gone, the stream goes back to the device it was moved off.
 
 **Values and names**
 
@@ -44,6 +48,7 @@ exactly once: by a tap that covers the app, or by the hub.
 
 Paths are under `crates/toolcrab_platform/src/`.
 
+- `linux/audio/restore.rs`: `give_back`.
 - `linux/audio/source.rs`: `PulseAudioSource::set_volume`, `subscribe_loop`.
 - `linux/audio/system.rs`: `NativeServer::record`.
 - `linux/audio/tap.rs`: `Hub::wake`, `start`.

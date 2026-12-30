@@ -2406,6 +2406,7 @@ timer:
     not_a_unit: “%{unit}” non è un'unità. Usa h, m o s.
     unit_order: "“%{text}”: scrivi ogni unità una sola volta, le ore prima dei minuti."
     no_unit_at_end: “%{text}” termina senza un'unità.
+    list_full: "Il massimo è di %{count} timer. Eliminane prima uno."
   row:
     untitled: Timer
     done: Finito

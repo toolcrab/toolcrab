@@ -2303,6 +2303,7 @@ timer:
     not_a_unit: "「%{unit}」は単位ではありません。h、m、sを使用してください。"
     unit_order: "「%{text}」：各単位は1回ずつ、時間を分より前に書いてください。"
     no_unit_at_end: "「%{text}」の末尾に単位がありません。"
+    list_full: "タイマーは%{count}個が上限です。先に1個削除してください。"
   row:
     untitled: "タイマー"
     done: "完了"

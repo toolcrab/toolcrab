@@ -254,13 +254,16 @@ impl Hub {
             .unwrap_or_default()
     }
 
-    /// Runs the give-back of stream `index`; true when every call went through.
-    fn give_back(&self, index: u32, touched: &Touched, sinks: &[String]) -> bool {
-        let sink_exists = touched
-            .sink
-            .as_ref()
-            .is_some_and(|sink| sinks.contains(sink));
-        restore::give_back(index, touched, sink_exists)
+    /// Runs the give-back of stream `index` ([`restore::give_back`]); true when every call went
+    /// through.
+    fn give_back(
+        &self,
+        index: u32,
+        touched: &Touched,
+        sinks: &[String],
+        default: Option<&str>,
+    ) -> bool {
+        restore::give_back(index, touched, sinks, default)
             .iter()
             .filter(|call| self.server.call(call).is_err())
             .count()
@@ -338,7 +341,7 @@ impl Hub {
         for (index, touched) in orphans {
             if !restore::still_there(index, &touched, &streams) {
                 ledger.ended(restore::ORPHAN, index);
-            } else if self.give_back(index, &touched, &sinks) {
+            } else if self.give_back(index, &touched, &sinks, info.default_sink.as_deref()) {
                 ledger.release(restore::ORPHAN, index);
             }
         }
@@ -359,6 +362,8 @@ struct Route {
     sinks: BTreeMap<u32, String>,
     /// The index of the tap's output.
     output: Option<u32>,
+    /// The name of the default sink.
+    default: Option<String>,
 }
 
 struct Tracked {
@@ -602,6 +607,7 @@ impl Worker {
         Ok(Route {
             sinks: by_index,
             output: sink.index,
+            default: info.default_sink,
         })
     }
 
@@ -759,7 +765,7 @@ impl Worker {
             return;
         }
         let home = on.and_then(|name| super::source::checked_name(name).ok());
-        lock(&self.hub.ledger).moved(index, home, output);
+        lock(&self.hub.ledger).moved(index, home, output, route.default.as_deref());
         let _ = self.hub.server.call(&Call::MoveStream {
             index,
             sink: output.to_owned(),
@@ -847,9 +853,16 @@ impl Worker {
         } else {
             Vec::new()
         };
+        let default = if held.iter().any(|(_, touched)| touched.home_was_default) {
+            let info = self.hub.server.info().ok();
+            info.and_then(|info| info.default_sink)
+        } else {
+            None
+        };
         let mut failed = Vec::new();
         for (index, touched) in held {
-            if self.hub.give_back(index, &touched, &sinks) {
+            let default = default.as_deref();
+            if self.hub.give_back(index, &touched, &sinks, default) {
                 lock(&self.hub.ledger).release(self.owner, index);
             } else {
                 failed.push((index, touched));

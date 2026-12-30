@@ -2403,6 +2403,7 @@ timer:
     not_a_unit: "« %{unit} » n’est pas une unité. Utilisez h, m ou s."
     unit_order: "« %{text} » : écrivez chaque unité une seule fois, les heures avant les minutes."
     no_unit_at_end: "« %{text} » se termine sans unité."
+    list_full: "Le maximum est de %{count} minuteurs. Supprimez-en un."
   row:
     untitled: "Minuteur"
     done: "Terminé"

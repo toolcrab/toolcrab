@@ -1,6 +1,7 @@
 //! The processes section (popover and island): a Ports / Processes switch, a filter field and
 //! rows with an inline Stop confirm (gpui + gpui-component). A drawn section renews the
-//! sampler's lease; rows hold their places while the pointer is over the list or a stop runs.
+//! sampler's lease; rows hold their places while the pointer is over the list or one of them
+//! shows an open stop.
 
 pub mod contract;
 pub mod logic;
@@ -757,7 +758,15 @@ impl Render for ProcessesSection {
                 )
                 .into_any_element();
         }
-        let held = self.hovered || !self.flows.is_empty();
+        let held = self.hovered
+            || match view {
+                View::Ports => shows_a_stop(&self.shown_ports, &self.flows, |port| {
+                    (port.pid, port.started_us)
+                }),
+                View::Processes => shows_a_stop(&self.shown_rows, &self.flows, |row| {
+                    (row.pid, row.started_us)
+                }),
+            };
         let on_hover = cx.listener(|this, hovered: &bool, _, cx| {
             if this.hovered != *hovered {
                 this.hovered = *hovered;
@@ -1374,5 +1383,106 @@ mod tests {
         assert!(moved.bottom() <= place("processes-stop-12", cx).top());
         assert_eq!(moved.size.height, row.size.height);
         assert_eq!(height(cx), grown - ROW_HEIGHT, "a port less, one sentence");
+    }
+
+    /// Asks to stop `pid` of the fake system, with the pointer off the list.
+    fn ask_to_stop(section: &Entity<ProcessesSection>, pid: i32, cx: &mut VisualTestContext) {
+        section.update(cx, |section, cx| {
+            assert!(!section.hovered);
+            let flow = StopFlow::ask(pid, 1_000 + i64::from(pid), "node");
+            section.flows.push(flow);
+            cx.notify();
+        });
+        cx.run_until_parked();
+    }
+
+    fn show(section: &Entity<ProcessesSection>, view: View, cx: &mut VisualTestContext) {
+        section.update(cx, |section, cx| section.choose(view, Sort::Cpu, cx));
+        cx.run_until_parked();
+    }
+
+    /// Takes a new snapshot of the fake system and draws it.
+    fn sample_again(section: &Entity<ProcessesSection>, cx: &mut VisualTestContext) {
+        section.update(cx, |section, cx| {
+            section.model.update(cx, |model, cx| {
+                freeze(model.handle.shared());
+                cx.notify();
+            });
+        });
+        cx.run_until_parked();
+    }
+
+    fn listen(source: &FakeSource, port: u16, pid: u32) {
+        source.sockets.lock().unwrap().push(ListeningPort {
+            port,
+            address: "127.0.0.1".into(),
+            pid: Pid(pid),
+        });
+    }
+
+    fn ports(section: &Entity<ProcessesSection>, cx: &VisualTestContext) -> Vec<(u16, bool)> {
+        section.read_with(cx, |section, _| {
+            let ports = section.shown_ports.iter();
+            ports.map(|(port, gone)| (port.port, *gone)).collect()
+        })
+    }
+
+    #[gpui::test]
+    fn a_question_in_the_processes_view_does_not_hold_the_ports(cx: &mut TestAppContext) {
+        let (section, source, _, cx) = drawn(None, cx);
+        show(&section, View::Processes, cx);
+        ask_to_stop(&section, 13, cx);
+        assert!(cx.debug_bounds("processes-confirm").is_some());
+        show(&section, View::Ports, cx);
+        assert!(cx.debug_bounds("processes-confirm").is_none());
+        assert_eq!(ports(&section, cx), [(3000, false), (8080, false)]);
+        source.sockets.lock().unwrap().retain(|s| s.port != 8080);
+        listen(&source, 5173, 12);
+        sample_again(&section, cx);
+        assert_eq!(ports(&section, cx), [(3000, false), (5173, false)]);
+        show(&section, View::Processes, cx);
+        assert!(
+            cx.debug_bounds("processes-confirm").is_some(),
+            "the question waits in its view"
+        );
+    }
+
+    #[gpui::test]
+    fn a_question_holds_the_ports_that_show_it(cx: &mut TestAppContext) {
+        let (section, source, _, cx) = drawn(None, cx);
+        ask_to_stop(&section, 11, cx);
+        source.sockets.lock().unwrap().retain(|s| s.port != 3000);
+        listen(&source, 2000, 12);
+        for _ in 0..2 {
+            sample_again(&section, cx);
+            assert_eq!(ports(&section, cx), [(3000, true), (8080, false)]);
+            assert!(cx.debug_bounds("processes-confirm").is_some());
+        }
+        section.update(cx, |section, cx| section.cancel(11, 1_011, cx));
+        cx.run_until_parked();
+        assert_eq!(ports(&section, cx), [(2000, false), (8080, false)]);
+    }
+
+    #[gpui::test]
+    fn a_question_holds_the_processes_that_show_it(cx: &mut TestAppContext) {
+        let (section, source, _, cx) = drawn(None, cx);
+        show(&section, View::Processes, cx);
+        ask_to_stop(&section, 13, cx);
+        let pids = |cx: &VisualTestContext| -> Vec<i32> {
+            section.read_with(cx, |section, _| {
+                section.shown_rows.iter().map(|(row, _)| row.pid).collect()
+            })
+        };
+        let before = pids(cx);
+        assert!(before.contains(&13));
+        let new = crate::service::tests::sample(14, 1, "vite", 0);
+        source.processes.lock().unwrap().insert(0, new);
+        for _ in 0..2 {
+            sample_again(&section, cx);
+            assert_eq!(pids(cx), before);
+        }
+        section.update(cx, |section, cx| section.cancel(13, 1_013, cx));
+        cx.run_until_parked();
+        assert!(pids(cx).contains(&14));
     }
 }

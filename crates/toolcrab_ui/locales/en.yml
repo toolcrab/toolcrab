@@ -2384,6 +2384,7 @@ timer:
     not_a_unit: “%{unit}” is not a unit. Use h, m or s.
     unit_order: "“%{text}”: write each unit once, hours before minutes."
     no_unit_at_end: “%{text}” ends without a unit.
+    list_full: "The limit is %{count} timers. Remove one first."
   row:
     untitled: Timer
     done: Done

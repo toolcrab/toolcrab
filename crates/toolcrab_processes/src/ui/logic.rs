@@ -10,7 +10,7 @@ use toolcrab_ui::i18n::{bytes as format_bytes, text_in};
 use toolcrab_ui::{key, t};
 
 use crate::service::list::{Port, Row, Sort};
-use crate::service::stop::Reason;
+use crate::service::stop::{Reason, StopFlow};
 
 /// Sub-views of the section.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -264,6 +264,21 @@ pub fn hold<T: Clone, K: Eq + Hash>(
             None => (old.clone(), true),
         })
         .collect()
+}
+
+/// Whether a row of `shown`, gone or not, belongs to one of the open `stops`. `run` gives the pid
+/// and the start time of a row.
+///
+/// Decision record: `docs/adr/0090-process-lists-and-stop.md`.
+pub fn shows_a_stop<T>(
+    shown: &[(T, bool)],
+    stops: &[StopFlow],
+    run: impl Fn(&T) -> (i32, i64),
+) -> bool {
+    shown.iter().any(|(row, _)| {
+        let run = run(row);
+        stops.iter().any(|stop| (stop.pid, stop.started_us) == run)
+    })
 }
 
 /// The index in `shown` of the one row that shows the stop of `run` (pid, start time): the row of
@@ -531,6 +546,29 @@ mod tests {
         let shown = vec![((1, 10), false)];
         let held = hold(&shown, vec![(1, 11), (1, 12)], |row| row.0, true);
         assert_eq!(held, [((1, 11), false)]);
+    }
+
+    #[test]
+    fn only_a_row_of_the_same_run_shows_a_stop() {
+        let shown = [((11, 5), false), ((12, 6), true)];
+        let shows = |stops: &[(i32, i64)]| {
+            let stops: Vec<_> = stops
+                .iter()
+                .map(|&(pid, started_us)| StopFlow::ask(pid, started_us, "node"))
+                .collect();
+            shows_a_stop(&shown, &stops, |run| *run)
+        };
+        assert!(!shows(&[]));
+        assert!(shows(&[(11, 5)]));
+        assert!(shows(&[(12, 6)]), "a gone row still shows it");
+        assert!(!shows(&[(13, 5)]), "in the other view");
+        assert!(!shows(&[(11, 4)]), "an older run");
+        assert!(shows(&[(13, 5), (11, 5)]));
+        assert!(!shows_a_stop(
+            &[],
+            &[StopFlow::ask(11, 5, "node")],
+            |run: &(i32, i64)| *run
+        ));
     }
 
     #[test]
