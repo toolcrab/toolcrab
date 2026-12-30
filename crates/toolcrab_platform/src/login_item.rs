@@ -25,7 +25,8 @@ pub const ENTRY_ID: &str = "org.toolcrab.Toolcrab";
 /// Decision record: `docs/adr/0140-failures-say-why-in-the-apps-language.md`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ProgramProblem {
-    /// Its file is no longer at this path: moved, replaced or deleted while it runs.
+    /// No file is at this path, or only one that goes away with this process: the program, or the
+    /// AppImage it runs from, was moved, replaced or deleted while it runs.
     Gone(PathBuf),
     /// macOS runs it from a copy that is gone after a restart.
     TemporaryCopy,
@@ -71,8 +72,8 @@ impl LoginCommand {
             .with_context(|| format!("the path {} is not Unicode", self.program.display()))
     }
 
-    /// [`ProgramProblem::Gone`] unless the program is a file now (`is_file`): this program's path
-    /// goes stale when it is replaced or moved while it runs, and an entry must never start nothing.
+    /// [`ProgramProblem::Gone`] unless `is_file` accepts the program. This program's path goes stale
+    /// when it is replaced or moved while it runs, and an entry must never start nothing.
     pub fn check_program(&self, is_file: impl Fn(&Path) -> bool) -> Result<()> {
         if !is_file(&self.program) {
             return Err(ProgramProblem::Gone(self.program.clone()).into());
@@ -135,9 +136,10 @@ pub fn login_action(wanted: bool, item: LoginItem) -> LoginAction {
 }
 
 /// The action of a recheck while the app runs: only a wanted entry that is missing is written.
-/// A stale entry and an unwanted one are left for the next start or change of the setting, since
-/// another copy of Toolcrab (another path, its own setting) may have written them, and two copies
-/// would rewrite each other's entry at every recheck.
+/// A stale entry and an unwanted one are left for the next start or change of the setting (or for
+/// the round that repeats such a change after a failed read), since another copy of Toolcrab
+/// (another path, its own setting) may have written them, and two copies would rewrite each other's
+/// entry at every recheck.
 pub fn login_recheck_action(wanted: bool, item: LoginItem) -> LoginAction {
     match login_action(wanted, item) {
         LoginAction::Write if item == LoginItem::Off => LoginAction::Write,
@@ -208,12 +210,21 @@ pub fn entry_file() -> Result<Option<PathBuf>> {
     Ok(None)
 }
 
+/// Whether `error` proves that nothing is at the path asked for: it is missing, or one of its
+/// parents is a plain file.
+pub(crate) fn is_missing(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+    )
+}
+
 /// The entry in the file `path`, read with `parse`; `None` when there is no file. A file that
 /// is not UTF-8 is read as far as it is, so it shows as stale and is rewritten.
 pub fn read_entry<T>(path: &Path, parse: fn(&str) -> T) -> Result<Option<T>> {
     match std::fs::read(path) {
         Ok(bytes) => Ok(Some(parse(&String::from_utf8_lossy(&bytes)))),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) if is_missing(&error) => Ok(None),
         Err(error) => Err(error).with_context(|| format!("cannot read {}", path.display())),
     }
 }
@@ -226,7 +237,7 @@ pub fn write_entry(path: &Path, text: &str) -> Result<()> {
 /// Removes the file `path`; none there is no error.
 pub fn remove_entry(path: &Path) -> Result<()> {
     match std::fs::remove_file(path) {
-        Err(error) if error.kind() != io::ErrorKind::NotFound => {
+        Err(error) if !is_missing(&error) => {
             Err(error).with_context(|| format!("cannot remove {}", path.display()))
         }
         _ => Ok(()),
@@ -463,6 +474,50 @@ mod tests {
         assert!(read_entry(&folder, parse_lines).is_err());
         assert!(remove_entry(&folder).is_err());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A path with a plain file where one of its parent folders should be.
+    fn under_a_file(dir: &Path) -> PathBuf {
+        std::fs::create_dir_all(dir).unwrap();
+        let file = dir.join("LaunchAgents");
+        std::fs::write(&file, "a file").unwrap();
+        file.join("org.toolcrab.Toolcrab.plist")
+    }
+
+    #[test]
+    fn reading_under_a_plain_file_finds_no_entry() {
+        let dir = temp_dir("read-under-file");
+        let read = read_entry(&under_a_file(&dir), parse_lines);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(read.unwrap(), None);
+    }
+
+    #[test]
+    fn removing_under_a_plain_file_is_no_error_and_keeps_that_file() {
+        let dir = temp_dir("remove-under-file");
+        let path = under_a_file(&dir);
+        let removed = remove_entry(&path);
+        let file = std::fs::read_to_string(path.parent().unwrap());
+        std::fs::remove_dir_all(&dir).unwrap();
+        removed.unwrap();
+        assert_eq!(file.unwrap(), "a file");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_entry_in_a_folder_that_may_not_be_entered_is_an_error() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = temp_dir("locked");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("entry");
+        let lock =
+            |mode| std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(mode)).unwrap();
+        lock(0o000);
+        let (read, removed) = (read_entry(&path, parse_lines), remove_entry(&path));
+        lock(0o700);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(read.is_err(), "{read:?}");
+        assert!(removed.is_err(), "{removed:?}");
     }
 
     #[test]

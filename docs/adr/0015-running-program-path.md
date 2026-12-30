@@ -15,6 +15,9 @@ can run the program from another place than the file the user installed.
   asks the user to move the app to the Applications folder.
 - On Linux `$APPDIR` is made canonical before the running binary is looked for under it. The mount
   path in `$APPDIR` may run through a link; the running binary's path does not.
+- On Linux no login entry is written for a program inside the mount of an AppImage whose file is gone. The
+  program is a file only while the app runs, so the entry would start nothing after it. Removing the entry
+  stays allowed.
 
 ## Consequences
 
@@ -26,4 +29,4 @@ can run the program from another place than the file the user installed.
 Paths are under `crates/toolcrab_platform/src/`.
 
 - `macos/login_item.rs`: `render`.
-- `own_program.rs`: `own_appimage`, `appimage_program`.
+- `own_program.rs`: `own_appimage`, `appimage_program`, `in_lost_appimage`.

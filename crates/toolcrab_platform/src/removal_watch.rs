@@ -1,5 +1,5 @@
 //! Decides what the kept copy of Toolcrab does after the system reports that the program may have
-//! been removed without its Uninstall button. Pure: the caller reads the [`Facts`] and the clock,
+//! been deleted by hand. Pure: the caller reads the [`Facts`] and the clock,
 //! and carries out each [`Step`]. Every step holds the only value that can go on from it, so a
 //! step cannot be skipped or taken twice.
 //!
@@ -64,7 +64,8 @@ pub struct Facts {
     pub program: Presence,
     /// The file with the file id that the installed program had.
     pub same_file: Lookup<Place>,
-    /// Any Toolcrab program at a place where one is normally installed, outside a Trash.
+    /// Any Toolcrab program at a place where one is normally installed, outside a Trash, or another
+    /// Toolcrab AppImage in the folder where the installed AppImage was.
     pub app_at_known_place: Lookup<PathBuf>,
     /// The copy that an update of Toolcrab moved aside and did not put back.
     pub stranded: Lookup<PathBuf>,

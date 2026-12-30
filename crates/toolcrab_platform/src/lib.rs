@@ -1347,11 +1347,12 @@ pub fn frontmost_app() -> Option<AppId> {
     None
 }
 
-/// Starts what pasting needs where it is offered and is not ready at once (the Linux paste thread,
-/// for the app `app_id`); `on_permission_change` then runs, on any thread, whenever
-/// [`accessibility`] changed without a redraw seeing it (a grant or a refusal at the portal). macOS
-/// reads its permission live and needs nothing. On Linux it also keeps `app_id` for the other
-/// portal calls (keep awake, the colour picker). Main thread, once at start.
+/// Keeps what pasting needs (on Linux the paste thread, for the app `app_id`, which starts at the
+/// first paste, Enter or permission request while pasting is offered); `on_permission_change` then
+/// runs, on any thread, whenever [`accessibility`] changed without a redraw seeing it (a grant or a
+/// refusal at the portal). macOS reads its permission live and needs nothing. On Linux it also
+/// keeps `app_id` for the other portal calls (keep awake, the colour picker). Main thread, once at
+/// start.
 pub fn prepare_paste(app_id: &str, on_permission_change: Box<dyn Fn() + Send>) {
     #[cfg(target_os = "linux")]
     linux::portal::remember_app_id(app_id);
@@ -3302,8 +3303,8 @@ pub fn request_launch_at_login(command: &LoginCommand) -> bool {
 }
 
 /// Writes the entry that starts `command` at login (`enabled`), or removes it. It takes effect
-/// at the next login; nothing is started now. A program that is not a file now is an error and
-/// leaves the entry as it was.
+/// at the next login; nothing is started now. To write a program that is not a file now, or that
+/// goes away with this process, is [`ProgramProblem::Gone`] and leaves the entry as it was.
 pub fn set_launch_at_login(enabled: bool, command: &LoginCommand) -> Result<()> {
     if !login_item::support().usable() {
         return Err(Unsupported("launching at login").into());
@@ -3316,7 +3317,7 @@ pub fn set_launch_at_login(enabled: bool, command: &LoginCommand) -> Result<()> 
     use windows::autostart as os;
     #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
     return if enabled {
-        command.check_program(std::path::Path::is_file)?;
+        command.check_program(own_program::is_lasting_file)?;
         os::write(command)
     } else {
         os::remove()

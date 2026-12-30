@@ -4,6 +4,7 @@
 //! Decision record: `docs/adr/0139-removal-watcher-asks-never-acts-alone.md`.
 
 use std::collections::BTreeSet;
+use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
@@ -80,6 +81,9 @@ pub(crate) trait System {
 
     /// Whether `path` is in a Trash of any volume, at any depth; `None` when it cannot be told.
     fn in_trash(&self, path: &Path) -> Option<bool>;
+
+    /// As the function [`file_in`].
+    fn file_in(&self, folder: &Path, wanted: &dyn Fn(&OsStr) -> bool) -> Lookup<PathBuf>;
 }
 
 fn this_system() -> Result<Box<dyn System>> {
@@ -118,6 +122,31 @@ pub(crate) fn file_id(path: &Path) -> Lookup<FileId> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Lookup::Nothing,
         Err(_) => Lookup::Unreadable,
     }
+}
+
+/// A file directly in `folder`, or a link there to a file, with a `wanted` name. `Nothing` also
+/// when there is no such folder.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub(crate) fn file_in(folder: &Path, wanted: &dyn Fn(&OsStr) -> bool) -> Lookup<PathBuf> {
+    use std::io::ErrorKind;
+
+    let entries = match fs::read_dir(folder) {
+        Ok(entries) => entries,
+        Err(error) if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
+            return Lookup::Nothing;
+        }
+        Err(_) => return Lookup::Unreadable,
+    };
+    first_found(entries.map(|entry| match entry {
+        Ok(entry) if wanted(&entry.file_name()) => match fs::metadata(entry.path()) {
+            Ok(meta) if meta.is_file() => Lookup::Found(entry.path()),
+            Ok(_) => Lookup::Nothing,
+            Err(error) if error.kind() == ErrorKind::NotFound => Lookup::Nothing,
+            Err(_) => Lookup::Unreadable,
+        },
+        Ok(_) => Lookup::Nothing,
+        Err(_) => Lookup::Unreadable,
+    }))
 }
 
 /// The answer of [`System::device`], from the calls that give the mount point and the UUID of the
@@ -230,6 +259,8 @@ fn warn_once(warned: &Mutex<BTreeSet<String>>, error: &anyhow::Error, log: impl 
 /// - `stranded_at`: looks for the copy that an update moved aside from the given app path. It is
 ///   asked for the installed path and for each known place.
 ///
+/// For an AppImage, another Toolcrab AppImage in its folder counts as an app at a known place.
+///
 /// Nothing inside `folder` is ever reported. When the program is at its path, nothing else is
 /// searched and the searches are `Unreadable`. When the saved file cannot be used, every fact is
 /// `Unreadable`.
@@ -289,7 +320,13 @@ fn read_facts_with(
             Lookup::Found(device) => same_file(system, folder, &identity, device),
             Lookup::Nothing | Lookup::Unreadable => Lookup::Unreadable,
         },
-        app_at_known_place: first_found(places().map(|place| app_at(system, place, &identity))),
+        app_at_known_place: first_found(
+            places()
+                .map(|place| app_at(system, place, &identity))
+                .chain(std::iter::once_with(|| {
+                    outside(folder, appimage_beside(system, known_places, &identity))
+                })),
+        ),
         stranded: first_found(
             std::iter::once(identity.app.as_path())
                 .chain(places())
@@ -352,6 +389,35 @@ fn app_at(system: &dyn System, place: &Path, identity: &Identity) -> Lookup<Path
         Presence::Missing => Lookup::Nothing,
         Presence::Unreadable => Lookup::Unreadable,
     }
+}
+
+/// Another Toolcrab AppImage in the folder of the saved app. `Nothing` for an app that is a folder
+/// or was at one of `known_places`: that one was no AppImage.
+///
+/// Decision record: `docs/adr/0139-removal-watcher-asks-never-acts-alone.md`.
+fn appimage_beside(
+    system: &dyn System,
+    known_places: &[PathBuf],
+    identity: &Identity,
+) -> Lookup<PathBuf> {
+    let app = &identity.app;
+    if identity.program != *app || known_places.contains(app) {
+        return Lookup::Nothing;
+    }
+    let Some(folder) = app.parent() else {
+        return Lookup::Nothing;
+    };
+    system.file_in(folder, &|name| {
+        app.file_name() != Some(name) && is_appimage_name(name)
+    })
+}
+
+/// Whether `name` is `Toolcrab.AppImage` or that with more after the word `Toolcrab`, as in the
+/// release name `Toolcrab-<version>-linux-<arch>.AppImage`. Upper and lower case count.
+fn is_appimage_name(name: &OsStr) -> bool {
+    name.to_str()
+        .and_then(|name| name.strip_prefix("Toolcrab")?.strip_suffix(".AppImage"))
+        .is_some_and(|rest| !rest.starts_with(char::is_alphanumeric))
 }
 
 /// The first result that was found, without the searches after it. `Nothing` only when every

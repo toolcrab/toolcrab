@@ -587,6 +587,18 @@ fn from_inside_the_files_go_first_and_the_job_ends_last() {
 }
 
 #[test]
+fn from_inside_the_files_can_go_before_the_job_ends() {
+    let setup = setup("trigger-inside-early");
+    let system = setup.installed();
+    delete_from_inside(&setup.places).unwrap();
+    assert!(!setup.places.job_files[0].exists() && !setup.places.kept_folder.exists());
+    assert!(system.calls().is_empty() && *system.loaded.borrow());
+
+    remove_from_inside(&setup.places, &system).unwrap();
+    assert_eq!(system.calls(), ["unload own"]);
+}
+
+#[test]
 fn from_inside_a_job_file_that_stays_keeps_the_watcher_whole() {
     let setup = setup("trigger-inside-stays");
     let system = setup.installed();

@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 
-use crate::login_item::{LoginCommand, read_entry, remove_entry};
+use crate::login_item::{LoginCommand, is_missing, read_entry, remove_entry};
 use crate::os_entry::{EntryProgram, EntryRemoval, remove_own};
 
 const TEMPLATE: &str = include_str!("../../../../bundle/linux/org.toolcrab.Toolcrab.desktop");
@@ -66,7 +66,7 @@ pub fn has_icon(data_home: &Path, app_id: &str) -> Result<bool> {
     let icon = icon_file(data_home, app_id);
     match std::fs::symlink_metadata(&icon) {
         Ok(_) => Ok(true),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) if is_missing(&error) => Ok(false),
         Err(error) => Err(error).with_context(|| format!("cannot look at {}", icon.display())),
     }
 }
@@ -90,7 +90,7 @@ pub fn remove(data_home: &Path, app_id: &str, program: &Path) -> EntryRemoval {
 fn remove_lone_icon(icon: &Path) -> EntryRemoval {
     match std::fs::remove_file(icon) {
         Ok(()) => EntryRemoval::Removed,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => EntryRemoval::NothingThere,
+        Err(error) if is_missing(&error) => EntryRemoval::NothingThere,
         Err(error) => EntryRemoval::Failed(
             anyhow::Error::new(error).context(format!("cannot remove {}", icon.display())),
         ),
@@ -422,13 +422,40 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn an_icon_that_cannot_be_looked_at_is_an_error() {
+        use std::os::unix::fs::PermissionsExt;
         let dir = test_dir("menu-icon-unseen");
-        fs::write(dir.join("icons"), "a file").unwrap();
-        let error = format!("{:#}", has_icon(&dir, APP_ID).unwrap_err());
+        let icons = dir.join("icons");
+        fs::create_dir(&icons).unwrap();
+        let lock = |mode| fs::set_permissions(&icons, fs::Permissions::from_mode(mode)).unwrap();
+        lock(0o000);
+        let seen = has_icon(&dir, APP_ID);
+        let removed = remove(&dir, APP_ID, &dir.join("toolcrab"));
+        lock(0o700);
+        let error = format!("{:#}", seen.unwrap_err());
         let icon = icon_file(&dir, APP_ID).display().to_string();
         assert!(error.contains(&icon), "{error}");
-        let removed = remove(&dir, APP_ID, &dir.join("toolcrab"));
         assert!(matches!(removed, EntryRemoval::Failed(_)), "{removed:?}");
+    }
+
+    #[test]
+    fn no_icon_is_seen_under_a_plain_file() {
+        let dir = test_dir("menu-icon-under-file");
+        fs::write(dir.join("icons"), "a file").unwrap();
+        assert!(!has_icon(&dir, APP_ID).unwrap());
+    }
+
+    #[test]
+    fn under_plain_files_there_is_no_menu_entry_and_no_icon_to_remove() {
+        let dir = test_dir("menu-under-files");
+        for folder in ["applications", "icons"] {
+            fs::write(dir.join(folder), "a file").unwrap();
+        }
+        assert_eq!(read_program(&dir, APP_ID).unwrap(), None);
+        let removed = remove(&dir, APP_ID, &dir.join("toolcrab"));
+        assert!(matches!(removed, EntryRemoval::NothingThere), "{removed:?}");
+        for folder in ["applications", "icons"] {
+            assert_eq!(fs::read_to_string(dir.join(folder)).unwrap(), "a file");
+        }
     }
 
     #[test]

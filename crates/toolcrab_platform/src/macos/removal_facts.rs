@@ -112,6 +112,10 @@ impl System for MacOs {
             Some(relationship == NSURLRelationship::Contains)
         })
     }
+
+    fn file_in(&self, folder: &Path, wanted: &dyn Fn(&OsStr) -> bool) -> Lookup<PathBuf> {
+        reader::file_in(folder, wanted)
+    }
 }
 
 fn file_url(path: &Path) -> Result<Retained<NSURL>> {

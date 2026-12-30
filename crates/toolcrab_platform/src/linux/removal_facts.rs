@@ -244,6 +244,10 @@ mod system {
             let trashes = self.trashes(path).ok()?;
             Some(trashes.iter().any(|trash| trash.holds(path)))
         }
+
+        fn file_in(&self, folder: &Path, wanted: &dyn Fn(&OsStr) -> bool) -> Lookup<PathBuf> {
+            reader::file_in(folder, wanted)
+        }
     }
 
     fn mounts() -> io::Result<Vec<Mount>> {

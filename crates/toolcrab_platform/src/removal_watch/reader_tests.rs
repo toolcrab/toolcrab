@@ -9,6 +9,9 @@ const KNOWN: &str = "/known/Toolcrab.app";
 const KNOWN_PROGRAM: &str = "/known/Toolcrab.app/Contents/MacOS/toolcrab";
 const ELSEWHERE: &str = "/elsewhere/Renamed.app";
 const TRASHED: &str = "/trash/Toolcrab 2.app";
+const APPIMAGE: &str = "/apps/Toolcrab-0.5.0-linux-x86_64.AppImage";
+const NEW_APPIMAGE: &str = "Toolcrab-0.6.0-linux-x86_64.AppImage";
+const PACKAGED: &str = "/usr/bin/toolcrab";
 const INODE: u64 = 7;
 const DEVICE: u64 = 3;
 const OURS: FileId = FileId {
@@ -25,6 +28,8 @@ struct Fake {
     resolved: Lookup<PathBuf>,
     by_id: Lookup<PathBuf>,
     trash_unreadable: bool,
+    /// The files in [`APPIMAGE`]'s folder.
+    files: Lookup<Vec<&'static str>>,
     calls: RefCell<Vec<&'static str>>,
 }
 
@@ -37,6 +42,7 @@ impl Fake {
             resolved: Lookup::Nothing,
             by_id: Lookup::Nothing,
             trash_unreadable: false,
+            files: Lookup::Nothing,
             calls: RefCell::default(),
         }
     }
@@ -105,13 +111,29 @@ impl System for Fake {
     fn path_of(&self, id: FileId, app: &Path) -> Lookup<PathBuf> {
         self.note("path_of");
         assert_eq!(id, OURS);
-        assert!(app.starts_with("/apps"), "{app:?}");
+        assert!(
+            app.starts_with("/apps") || app == Path::new(PACKAGED),
+            "{app:?}"
+        );
         self.by_id.clone()
     }
 
     fn in_trash(&self, path: &Path) -> Option<bool> {
         self.note("in_trash");
         (!self.trash_unreadable).then(|| path.starts_with("/trash"))
+    }
+
+    fn file_in(&self, folder: &Path, wanted: &dyn Fn(&OsStr) -> bool) -> Lookup<PathBuf> {
+        self.note("file_in");
+        assert_eq!(Some(folder), Path::new(APPIMAGE).parent());
+        match &self.files {
+            Lookup::Found(names) => names
+                .iter()
+                .find(|name| wanted(OsStr::new(name)))
+                .map_or(Lookup::Nothing, |name| Lookup::Found(folder.join(name))),
+            Lookup::Nothing => Lookup::Nothing,
+            Lookup::Unreadable => Lookup::Unreadable,
+        }
     }
 }
 
@@ -346,6 +368,112 @@ fn an_app_that_is_a_single_file_is_found_at_a_known_place() {
         panic!("{facts:?}");
     };
     assert_eq!(found.as_os_str(), known.as_os_str());
+}
+
+/// What the watcher concludes on Linux after the single file `app` was deleted, with `files` in the
+/// folder of [`APPIMAGE`], and the calls it made.
+fn after_deleting(
+    app: &str,
+    files: Lookup<Vec<&'static str>>,
+) -> (crate::removal_watch::Verdict, Vec<&'static str>) {
+    let folder = Folder::new(&app.replace('/', "-"));
+    let saving = Fake::gone()
+        .program(app, Presence::Present)
+        .id(app, Lookup::Found(OURS));
+    save_with(&saving, &folder.0, app.as_ref(), app.as_ref()).unwrap();
+    let mut system = Fake::gone();
+    system.files = files;
+    let facts = read_facts_with(&system, &folder.0, &[PACKAGED.into()], &|_| Lookup::Nothing);
+    let calls = system.calls.take();
+    (crate::removal_watch::classify(&facts), calls)
+}
+
+#[test]
+fn only_another_toolcrab_appimage_beside_a_deleted_one_keeps_the_question_away() {
+    use crate::removal_watch::{NotRemoved, Removal, Verdict};
+
+    let gone = || Verdict::Removed(Removal::Gone);
+    let own_name = APPIMAGE.strip_prefix("/apps/").unwrap();
+    for (files, expected) in [
+        (
+            Lookup::Found(vec!["notes.txt", NEW_APPIMAGE]),
+            Verdict::NotRemoved(NotRemoved::Moved(Path::new("/apps").join(NEW_APPIMAGE))),
+        ),
+        (
+            Lookup::Found(vec!["notes.txt", "Other-1.0-linux-x86_64.AppImage"]),
+            gone(),
+        ),
+        (Lookup::Found(vec![own_name]), gone()),
+        (Lookup::Nothing, gone()),
+        (Lookup::Unreadable, Verdict::NotRemoved(NotRemoved::Unknown)),
+    ] {
+        let (verdict, _) = after_deleting(APPIMAGE, files.clone());
+        assert_eq!(verdict, expected, "{files:?}");
+    }
+}
+
+#[test]
+fn nothing_is_searched_beside_a_packaged_program_or_an_app_folder() {
+    use crate::removal_watch::{Removal, Verdict};
+
+    let (verdict, calls) = after_deleting(PACKAGED, Lookup::Found(vec![NEW_APPIMAGE]));
+    assert_eq!(verdict, Verdict::Removed(Removal::Gone));
+    assert!(!calls.contains(&"file_in"));
+
+    let mut system = Fake::gone();
+    system.files = Lookup::Found(vec![NEW_APPIMAGE]);
+    assert_eq!(Folder::saved("beside-bundle").read(&system), gone());
+    assert!(!system.calls.borrow().contains(&"file_in"));
+}
+
+#[test]
+fn an_appimage_is_known_by_its_name() {
+    for (name, ours) in [
+        (NEW_APPIMAGE, true),
+        ("Toolcrab-1.1.0-beta.3-linux-aarch64.AppImage", true),
+        ("Toolcrab-0.6.0-linux-x86_64 (1).AppImage", true),
+        ("Toolcrab.AppImage", true),
+        ("Toolcrabs-1.0.AppImage", false),
+        ("toolcrab-0.6.0-linux-x86_64.AppImage", false),
+        ("Toolcrab-0.6.0-linux-x86_64.appimage", false),
+        ("Toolcrab-0.6.0-linux-x86_64.AppImage.part", false),
+        (
+            ".toolcrab-update-Toolcrab-0.6.0-linux-x86_64.AppImage",
+            false,
+        ),
+        ("My Toolcrab.AppImage", false),
+        ("Toolcrab-0.6.0-linux-x86_64.deb", false),
+        ("Toolcrab", false),
+        ("", false),
+    ] {
+        assert_eq!(is_appimage_name(OsStr::new(name)), ours, "{name}");
+    }
+}
+
+#[test]
+fn only_a_file_or_a_link_to_one_is_found_in_a_folder() {
+    let folder = Folder::new("file-in");
+    let find = |name: &str| file_in(&folder.0, &|entry| entry == name);
+    let path = |name: &str| folder.0.join(name);
+    fs::write(path("file"), "program").unwrap();
+    fs::create_dir(path("folder")).unwrap();
+    std::os::unix::fs::symlink(path("file"), path("link")).unwrap();
+    std::os::unix::fs::symlink(path("missing"), path("dead-link")).unwrap();
+    std::os::unix::fs::symlink(path("loop"), path("loop")).unwrap();
+    for (name, expected) in [
+        ("file", Lookup::Found(path("file"))),
+        ("link", Lookup::Found(path("link"))),
+        ("folder", Lookup::Nothing),
+        ("dead-link", Lookup::Nothing),
+        ("missing", Lookup::Nothing),
+        ("loop", Lookup::Unreadable),
+    ] {
+        assert_eq!(find(name), expected, "{name}");
+    }
+    let any = |_: &OsStr| true;
+    assert_eq!(file_in(&path("missing"), &any), Lookup::Nothing);
+    assert_eq!(file_in(&path("file"), &any), Lookup::Nothing);
+    assert_eq!(file_in(&path("loop"), &any), Lookup::Unreadable);
 }
 
 #[test]
@@ -741,6 +869,22 @@ mod on_this_linux {
         assert_eq!(installed.read(), gone());
         fs::remove_dir_all(installed.system.home.join("Apps")).unwrap();
         assert_eq!(installed.read(), gone());
+    }
+
+    #[test]
+    fn another_toolcrab_appimage_beside_the_deleted_one_is_found() {
+        let installed = Installed::new("linux-beside");
+        let new = installed.app.with_file_name(NEW_APPIMAGE);
+        fs::write(&new, "new program").unwrap();
+        fs::remove_file(&installed.app).unwrap();
+        let facts = read_facts_with(&installed.system, &installed.removal(), &[], &|_| {
+            Lookup::Nothing
+        });
+        let expected = Facts {
+            app_at_known_place: Lookup::Found(new),
+            ..gone()
+        };
+        assert_eq!(facts, expected);
     }
 
     #[test]

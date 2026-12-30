@@ -13,7 +13,7 @@ use super::reader;
 use crate::login_item::{read_entry, remove_entry, write_entry};
 use crate::os_entry::{self, EntryProgram, EntryRemoval};
 use crate::plist::{array_string, document, xml_text};
-use crate::{RunningBundle, Support};
+use crate::{RunningBundle, Support, own_program};
 
 #[cfg(target_os = "linux")]
 pub use crate::linux::removal_units::Systemd;
@@ -54,7 +54,7 @@ pub fn installed_app(version: &str) -> Option<InstalledApp> {
     let support = crate::login_item::support();
     let development = cfg!(debug_assertions);
     if cfg!(target_os = "linux") {
-        let mount = std::env::var_os("APPDIR").and_then(|dir| std::fs::canonicalize(dir).ok());
+        let mount = own_program::appdir();
         let kept = kept_folder(&crate::app_dirs().ok()?.data);
         let lasting = lasts(&program, mount.as_deref(), &kept, Path::is_file);
         return watchable_file(program, version, support, development, lasting);
@@ -76,8 +76,7 @@ fn lasts(
     kept: &Path,
     is_file: impl Fn(&Path) -> bool,
 ) -> bool {
-    let mounted = mount.is_some_and(|dir| dir.parent().is_some() && program.starts_with(dir));
-    is_file(program) && !mounted && !program.starts_with(kept)
+    is_file(program) && !own_program::in_lost_appimage(program, mount) && !program.starts_with(kept)
 }
 
 fn watchable_file(
@@ -348,17 +347,27 @@ pub fn remove_from_outside(places: &WatcherPlaces, system: &impl WatcherSystem) 
     results.into_iter().collect()
 }
 
-/// Removes the watcher from its own process, as the last thing that process does: it may end
-/// inside this call. If it returns, also with an error, the process must end at once with the exit
-/// code 0. When a job file cannot be deleted, that is the error, and the watcher stays for the next
-/// login. A kept copy that cannot be deleted is only logged.
-pub fn remove_from_inside(places: &WatcherPlaces, system: &impl WatcherSystem) -> Result<()> {
+/// Deletes the watcher's files from its own process, which runs on: the system still holds the job,
+/// but does not start it at the next login. Call [`remove_from_inside`] at the end. When a job file
+/// cannot be deleted, that is the error, and the watcher stays for the next login. A kept copy that
+/// cannot be deleted is only logged. Nothing there is a success.
+///
+/// Decision record: `docs/adr/0139-removal-watcher-asks-never-acts-alone.md`.
+pub fn delete_from_inside(places: &WatcherPlaces) -> Result<()> {
     for file in &places.job_files {
         remove_entry(file)?;
     }
     if let Err(error) = remove_folder(&places.kept_folder) {
         log::warn!("removal watcher: the kept copy stays: {error:#}");
     }
+    Ok(())
+}
+
+/// Removes the watcher from its own process, as the last thing that process does: it may end
+/// inside this call. If it returns, also with an error, the process must end at once with the exit
+/// code 0. An error of [`delete_from_inside`], which goes first, leaves the job in the system.
+pub fn remove_from_inside(places: &WatcherPlaces, system: &impl WatcherSystem) -> Result<()> {
+    delete_from_inside(places)?;
     system.unload_own(&places.job_files)
 }
 

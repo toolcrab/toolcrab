@@ -21,15 +21,36 @@ pub fn lasting_program() -> io::Result<PathBuf> {
 /// Decision record: `docs/adr/0015-running-program-path.md`.
 pub fn own_appimage() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
-    let appdir = std::env::var_os("APPDIR")
-        .map(|dir| std::fs::canonicalize(&dir).map_or(dir, PathBuf::into_os_string));
     appimage_program(
         cfg!(target_os = "linux"),
         std::env::var_os("APPIMAGE").as_deref(),
-        appdir.as_deref(),
+        appdir().as_deref().map(Path::as_os_str),
         &exe,
         Path::is_file,
     )
+}
+
+/// `$APPDIR` with its links resolved: the mount of the AppImage that started this process or one
+/// of its parents.
+pub(crate) fn appdir() -> Option<PathBuf> {
+    let dir = PathBuf::from(std::env::var_os("APPDIR")?);
+    Some(std::fs::canonicalize(&dir).unwrap_or(dir))
+}
+
+/// Whether `program` is a file now that is still there after this process ends
+/// ([`in_lost_appimage`]).
+pub(crate) fn is_lasting_file(program: &Path) -> bool {
+    let lost = cfg!(target_os = "linux") && in_lost_appimage(program, appdir().as_deref());
+    program.is_file() && !lost
+}
+
+/// Whether `program`, a path from [`lasting_program`], lies in the AppImage mount `mount`
+/// ([`appdir`]). That path is the AppImage file while there is one, so a program in the mount
+/// means that the file is gone, and the mount goes away with the process.
+///
+/// Decision record: `docs/adr/0015-running-program-path.md`.
+pub(crate) fn in_lost_appimage(program: &Path, mount: Option<&Path>) -> bool {
+    mount.is_some_and(|dir| dir.parent().is_some() && program.starts_with(dir))
 }
 
 /// The AppImage file that `appimage` (`$APPIMAGE`) names, when `linux`, it is an absolute path
@@ -183,6 +204,47 @@ mod tests {
             ours,
             "binary at the mount's top"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_a_program_in_the_mount_of_a_gone_appimage_is_lost() {
+        let lost = |appimage: Option<&str>, mount: Option<&str>, exe: &str, exists: bool| {
+            let program =
+                pick_in(appimage, mount, exe, true, exists).unwrap_or_else(|| PathBuf::from(exe));
+            in_lost_appimage(&program, mount.map(Path::new))
+        };
+        let deb = "/usr/bin/toolcrab";
+        let other = Some("/home/ann/Apps/Editor.AppImage");
+        let other_mount = Some("/tmp/.mount_EditorAb");
+        assert!(
+            lost(Some(APPIMAGE), Some(MOUNT), EXE, false),
+            "the AppImage file is gone"
+        );
+        assert!(
+            !lost(Some(APPIMAGE), Some(MOUNT), EXE, true),
+            "the AppImage file is there"
+        );
+        for exists in [true, false] {
+            assert!(!lost(other, other_mount, deb, exists), "another AppImage");
+            assert!(
+                !lost(other, Some("/tmp/.mount_Toolcr"), EXE, exists),
+                "a name prefix is not a folder"
+            );
+            assert!(!lost(None, None, deb, exists), "no AppImage");
+            assert!(
+                !lost(Some(APPIMAGE), Some("/"), deb, exists),
+                "the root holds every program"
+            );
+            assert!(!lost(Some(APPIMAGE), Some(""), deb, exists), "empty mount");
+        }
+    }
+
+    #[test]
+    fn a_lasting_file_is_a_file_that_is_there() {
+        assert!(is_lasting_file(&std::env::current_exe().unwrap()));
+        assert!(!is_lasting_file(&std::env::temp_dir()), "a folder");
+        assert!(!is_lasting_file(Path::new("/nowhere/toolcrab")), "gone");
     }
 
     #[test]
