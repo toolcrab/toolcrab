@@ -3801,6 +3801,7 @@ fn a_text_a_chip_an_opening_a_day_and_the_search_off_end_a_mass(cx: &mut TestApp
         rig.wait("all times", |rig| {
             rig.is_answered(None) && rig.mass().is_some()
         });
+        rig.settle_disk();
         rig.settle();
         rig.rig.advance(OPEN_GUARD);
         let best = rig.narrow_to_mass();

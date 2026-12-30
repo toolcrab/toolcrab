@@ -670,8 +670,12 @@ fn under_all_no_card_stands_under_files_that_are_still_listed(cx: &mut TestAppCo
     let folders = NAMES.map(|name| dir.join(name));
     let folders: Vec<&Path> = folders.iter().map(PathBuf::as_path).collect();
     rig.set(true, &folders);
+    rig.settle_disk();
+    rig.settle();
     rig.rig.window.simulate_input("report");
-    rig.wait("the files", |rig| rig.titles().len() == NAMES.len());
+    rig.wait("the files", |rig| {
+        rig.is_answered(None) && rig.titles().len() == NAMES.len()
+    });
 
     rig.set(true, &[]);
     rig.settle();

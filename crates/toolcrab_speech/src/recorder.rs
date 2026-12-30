@@ -359,6 +359,17 @@ impl<W: Write + Seek> Writer<W> {
             if writing {
                 made += out.len() as u32;
             }
+            let dropped = self.signals.dropped.load(Ordering::Relaxed);
+            let glitches = self.signals.glitches.load(Ordering::Relaxed);
+            if dropped > dropped_seen || glitches > glitches_seen {
+                let per_second = u64::from(self.format.rate) * u64::from(self.format.channels);
+                let ms = ((dropped - dropped_seen) * 1000 / per_second) as u32;
+                dropped_seen = dropped;
+                glitches_seen = glitches;
+                if writing {
+                    self.send(RecEvent::Gap { at: made, ms });
+                }
+            }
             if pausing && self.settle(Some(made)) {
                 paused = true;
                 heard = Heard::default();
@@ -372,17 +383,6 @@ impl<W: Write + Seek> Writer<W> {
                 }
             }
 
-            let dropped = self.signals.dropped.load(Ordering::Relaxed);
-            let glitches = self.signals.glitches.load(Ordering::Relaxed);
-            if dropped > dropped_seen || glitches > glitches_seen {
-                let per_second = u64::from(self.format.rate) * u64::from(self.format.channels);
-                let ms = ((dropped - dropped_seen) * 1000 / per_second) as u32;
-                dropped_seen = dropped;
-                glitches_seen = glitches;
-                if writing {
-                    self.send(RecEvent::Gap { at: made, ms });
-                }
-            }
             let quiet = last_audio.elapsed();
             if !stalled && !stopping && !paused && quiet >= STALL {
                 stalled = true;
